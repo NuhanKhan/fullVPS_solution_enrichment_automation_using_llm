@@ -1,6 +1,6 @@
 import unittest
 
-from cache import cache_key, text_key
+from enrichment.cache import cache_key, text_key
 
 
 class TestCacheKey(unittest.TestCase):

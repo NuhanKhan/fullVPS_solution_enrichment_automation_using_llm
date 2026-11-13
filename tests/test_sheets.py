@@ -1,6 +1,12 @@
 import unittest
 
-from sheets import chunk_rows, dicts_to_rows, merge_header, quote_tab, rows_to_dicts
+from enrichment.sheets import (
+    chunk_rows,
+    dicts_to_rows,
+    merge_header,
+    quote_tab,
+    rows_to_dicts,
+)
 
 
 class TestRowsToDicts(unittest.TestCase):
@@ -174,7 +180,7 @@ class TestQuoteTab(unittest.TestCase):
         self.assertEqual(quote_tab("Final"), "'Final'")
 
     def test_name_with_spaces_is_quoted(self):
-        self.assertEqual(quote_tab("Jason Leads"), "'Jason Leads'")
+        self.assertEqual(quote_tab("Client Leads"), "'Client Leads'")
 
     def test_single_quote_in_name_is_doubled(self):
-        self.assertEqual(quote_tab("Jason's Leads"), "'Jason''s Leads'")
+        self.assertEqual(quote_tab("Client's Leads"), "'Client''s Leads'")

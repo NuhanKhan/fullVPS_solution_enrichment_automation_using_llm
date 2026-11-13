@@ -1,7 +1,7 @@
 import unittest
 from types import SimpleNamespace
 
-from llm import parse_json_response, reply_cost
+from enrichment.llm import parse_json_response, reply_cost
 
 
 class TestParseJsonResponse(unittest.TestCase):

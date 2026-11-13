@@ -82,7 +82,7 @@ To check a link without processing anything, use `--dry-run`. The log shows whic
 plan for prompt 9f3bd9581a55: 248 rows, 60 cached (free), 180 prompt changed, 8 new, 0 lookup owed. Estimated cost about $2.26
 ```
 
-The estimate is rough: $0.012 per row that needs the LLM (`ESTIMATED_COST_PER_ROW` in `config.py`, the average of past runs). Use `--max-cost` when it matters.
+The estimate is rough: $0.012 per row that needs the LLM (`ESTIMATED_COST_PER_ROW` in `enrichment/config.py`, the average of past runs). Use `--max-cost` when it matters.
 
 ## The input sheet
 
@@ -138,7 +138,7 @@ uv run python cache_tool.py prune --yes                    delete entries not wr
 uv run python cache_tool.py prune --older-than-days 30 --yes
 ```
 
-Age counts from when an entry was last written or used by a run, so a complaint that keeps coming up is never pruned. The default of 90 days is `CACHE_MAX_AGE_DAYS` in `config.py`. A pruned document is simply paid for again if it shows up later. Unreadable entries, leftover `.tmp` files and kept OCR texts are pruned by the same age rule. Copying `.cache/` without keeping file times (plain `cp` instead of `cp -p`) resets every entry's age.
+Age counts from when an entry was last written or used by a run, so a complaint that keeps coming up is never pruned. The default of 90 days is `CACHE_MAX_AGE_DAYS` in `enrichment/config.py`. A pruned document is simply paid for again if it shows up later. Unreadable entries, leftover `.tmp` files and kept OCR texts are pruned by the same age rule. Copying `.cache/` without keeping file times (plain `cp` instead of `cp -p`) resets every entry's age.
 
 ## Changing a prompt
 
@@ -177,7 +177,7 @@ A missing or extra placeholder stops the row with a `prompt:` error instead of s
 
 ## Models
 
-Set in `config.py`:
+Set in `enrichment/config.py`:
 
 - Extraction: `deepseek/deepseek-v4.1-flash` via OpenRouter.
 - Email lookup: `perplexity/sonar` via OpenRouter.
@@ -195,21 +195,23 @@ The unit tests make no network calls and cost nothing.
 ## Layout
 
 ```
-main.py             command line options, logging, builds the API clients
-pipeline.py         the loop: open the sheet, process each row, write results
-sheet_link.py       read the sheet id and tab from --link
-sheets.py           Google Sheets: list tabs, read rows, create a tab, append rows
-pdf_text.py         download, strip the amlaw wrapper, text layer, OCR fallback
-extract.py          the expert prompt LLM call and checks on its reply
-email_lookup.py     Perplexity lookup and the email_source / email_check flags
-format_output.py    one flat output row per attorney
-cache.py            the .cache/ files
-cache_maintenance.py  cache stats and age based pruning
-cache_tool.py       command line for cache stats and prune
-run_plan.py         what a run will do per row (new, cached, prompt changed) and its rough cost
-llm.py              OpenRouter client and JSON reply parsing
-prompt_template.py  load prompts and fill {{placeholders}}
-config.py           keys from .env, models, prices, defaults
-prompts/            expert and lookup prompts
-test_*.py           one test file per module
+main.py                  command line options, logging, builds the API clients
+cache_tool.py            command line for cache stats and prune
+enrichment/              the pipeline code, one job per file
+  pipeline.py            the loop: open the sheet, process each row, write results
+  sheet_link.py          read the sheet id and tab from --link
+  sheets.py              Google Sheets: list tabs, read rows, create a tab, append rows
+  pdf_text.py            download, strip the amlaw wrapper, text layer, OCR fallback
+  extract.py             the expert prompt LLM call and checks on its reply
+  email_lookup.py        Perplexity lookup and the email_source / email_check flags
+  format_output.py       one flat output row per attorney
+  cache.py               the .cache/ files
+  cache_maintenance.py   cache stats and age based pruning
+  run_plan.py            what a run will do per row (new, cached, prompt changed) and its rough cost
+  llm.py                 OpenRouter client and JSON reply parsing
+  prompt_template.py     load prompts and fill {{placeholders}}
+  config.py              keys from .env, models, prices, defaults
+prompts/                 expert and lookup prompts
+tests/                   one test_*.py file per module in enrichment/
+private/                 local notes, never committed (git-ignored)
 ```

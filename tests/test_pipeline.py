@@ -1,6 +1,6 @@
 import unittest
 
-from pipeline import (
+from enrichment.pipeline import (
     row_failed,
     row_warned,
     select_rows,

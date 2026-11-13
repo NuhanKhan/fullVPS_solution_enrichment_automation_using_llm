@@ -2,11 +2,11 @@ import argparse
 import logging
 import sys
 
-from config import OUTPUT_TAB
-from llm import get_openrouter_client
-from pdf_text import get_mistral_client
-from pipeline import run_pipeline
-from sheets import get_service
+from enrichment.config import OUTPUT_TAB
+from enrichment.llm import get_openrouter_client
+from enrichment.pdf_text import get_mistral_client
+from enrichment.pipeline import run_pipeline
+from enrichment.sheets import get_service
 
 
 def parse_args() -> argparse.Namespace:

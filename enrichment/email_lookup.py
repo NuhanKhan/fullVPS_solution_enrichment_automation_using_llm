@@ -2,14 +2,14 @@ import re
 
 from openai import OpenAI
 
-from config import (
+from enrichment.config import (
     EMAIL_LOOKUP_FITS,
     EMAIL_LOOKUP_MODEL,
     FIRM_NAME_STOPWORDS,
     GENERIC_EMAIL_PREFIXES,
 )
-from llm import chat, parse_json_response
-from prompt_template import fill_template
+from enrichment.llm import chat, parse_json_response
+from enrichment.prompt_template import fill_template
 
 EMAIL_PATTERN = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 WORD = re.compile(r"[a-z0-9]+")

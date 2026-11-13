@@ -1,6 +1,6 @@
 import unittest
 
-from pdf_text import cap_text, needs_ocr, strip_wrapper
+from enrichment.pdf_text import cap_text, needs_ocr, strip_wrapper
 
 
 class TestStripWrapper(unittest.TestCase):

@@ -3,7 +3,12 @@ import logging
 
 from openai import APIError, OpenAI
 
-from config import LLM_MAX_RETRIES, LLM_TIMEOUT, OPENROUTER_API_KEY, OPENROUTER_BASE_URL
+from enrichment.config import (
+    LLM_MAX_RETRIES,
+    LLM_TIMEOUT,
+    OPENROUTER_API_KEY,
+    OPENROUTER_BASE_URL,
+)
 
 
 def get_openrouter_client() -> OpenAI:

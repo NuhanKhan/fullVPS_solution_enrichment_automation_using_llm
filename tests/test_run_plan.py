@@ -1,6 +1,6 @@
 import unittest
 
-from run_plan import (
+from enrichment.run_plan import (
     count_statuses,
     estimate_cost,
     lookup_still_owed,

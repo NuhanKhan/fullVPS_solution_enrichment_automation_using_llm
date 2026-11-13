@@ -1,8 +1,8 @@
 from openai import OpenAI
 
-from config import EXTRACT_MODEL
-from llm import chat, parse_json_response
-from prompt_template import fill_template
+from enrichment.config import EXTRACT_MODEL
+from enrichment.llm import chat, parse_json_response
+from enrichment.prompt_template import fill_template
 
 
 def pick_opener(row_index: int) -> int:

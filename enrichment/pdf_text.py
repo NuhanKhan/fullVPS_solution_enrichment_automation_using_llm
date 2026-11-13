@@ -7,7 +7,7 @@ import requests
 from mistralai.client import Mistral
 from pypdf import PdfReader
 
-from config import (
+from enrichment.config import (
     DOWNLOAD_TIMEOUT,
     MAX_TEXT_CHARS,
     MIN_CHARS_PER_PAGE,

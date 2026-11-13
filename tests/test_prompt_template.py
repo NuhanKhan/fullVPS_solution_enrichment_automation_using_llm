@@ -1,6 +1,6 @@
 import unittest
 
-from prompt_template import fill_template, prompt_version
+from enrichment.prompt_template import fill_template, prompt_version
 
 
 class TestFillTemplate(unittest.TestCase):

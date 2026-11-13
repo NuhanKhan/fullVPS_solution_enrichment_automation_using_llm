@@ -27,6 +27,9 @@ output/
 CLAUDE.md
 .claude/
 
+# Private notes: client meetings, contract terms, plans (never pushed)
+private/
+
 # Tool caches
 .ruff_cache/
 

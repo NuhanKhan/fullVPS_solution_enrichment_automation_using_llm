@@ -1,6 +1,6 @@
 import unittest
 
-from email_lookup import (
+from enrichment.email_lookup import (
     build_lookup_messages,
     email_check,
     fill_missing_emails,
@@ -68,7 +68,7 @@ class TestParseLookupEmail(unittest.TestCase):
         self.assertEqual(parse_lookup_email('{"emails": ["mailto:ana@ruizlaw.com"]}'), ("ana@ruizlaw.com", None))
 
     def test_cloudflare_protected_placeholder_means_not_found(self):
-        # Real reply for Jason Earley: the firm site hides emails behind Cloudflare
+        # Real reply seen for a firm whose site hides emails behind Cloudflare
         self.assertEqual(parse_lookup_email('{"emails":["mailto:[email\u00a0protected]"]}'), ("", None))
 
     def test_reply_wrapped_in_fences_is_read(self):

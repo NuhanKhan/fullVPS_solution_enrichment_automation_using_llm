@@ -4,14 +4,14 @@ import os
 import sys
 import time
 
-from cache_maintenance import (
+from enrichment.cache_maintenance import (
     current_prompt_versions,
     delete_files,
     scan_cache,
     select_older_than,
     summarize_cache,
 )
-from config import CACHE_DIR, CACHE_MAX_AGE_DAYS, PROMPTS_DIR
+from enrichment.config import CACHE_DIR, CACHE_MAX_AGE_DAYS, PROMPTS_DIR
 
 
 def positive_days(value: str) -> int:

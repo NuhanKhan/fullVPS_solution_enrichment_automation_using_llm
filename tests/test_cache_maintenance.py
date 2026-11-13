@@ -1,6 +1,6 @@
 import unittest
 
-from cache_maintenance import select_older_than, summarize_cache
+from enrichment.cache_maintenance import select_older_than, summarize_cache
 
 DAY = 86400
 NOW = 1_800_000_000.0

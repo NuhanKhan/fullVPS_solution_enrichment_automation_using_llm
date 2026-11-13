@@ -5,9 +5,9 @@ import os
 import re
 import unittest
 
-from config import PROMPTS_DIR
-from extract import build_extract_prompt
-from format_output import build_output_rows, format_value
+from enrichment.config import PROMPTS_DIR
+from enrichment.extract import build_extract_prompt
+from enrichment.format_output import build_output_rows, format_value
 
 INPUT_ROW = {"row_index": 7, "Complaint Link": "https://x.com/a.pdf", "Case Name": "Smith"}
 PDF_OK = {"text": "body", "source": "native", "error": None}

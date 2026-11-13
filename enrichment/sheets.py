@@ -6,7 +6,7 @@ from google.oauth2 import service_account
 from googleapiclient.discovery import Resource, build
 from googleapiclient.errors import HttpError
 
-from config import GOOGLE_SERVICE_ACCOUNT_JSON, SHEETS_BATCH_SIZE
+from enrichment.config import GOOGLE_SERVICE_ACCOUNT_JSON, SHEETS_BATCH_SIZE
 
 SCOPES = ["https://www.googleapis.com/auth/spreadsheets"]
 

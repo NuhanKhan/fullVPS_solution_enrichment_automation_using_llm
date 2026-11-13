@@ -1,8 +1,8 @@
 import unittest
 
-from sheet_link import parse_sheet_link, pick_input_tab
+from enrichment.sheet_link import parse_sheet_link, pick_input_tab
 
-SHEET_ID = "1NGQlX4TBc9C3Z0N2UpIPmXqU33PAn5cea9VZBFGWF5A"
+SHEET_ID = "1AbCdEfGhIjKlMnOpQrStUvWxYz0123456789-_abcde"
 
 TABS = [
     {"title": "Final", "sheetId": 2010309802},

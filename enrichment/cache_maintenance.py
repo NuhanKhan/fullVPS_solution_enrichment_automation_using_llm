@@ -3,7 +3,7 @@ import json
 import logging
 import os
 
-from prompt_template import load_prompt, prompt_version
+from enrichment.prompt_template import load_prompt, prompt_version
 
 SECONDS_PER_DAY = 86400
 

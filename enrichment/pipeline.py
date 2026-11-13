@@ -5,8 +5,8 @@ from googleapiclient.discovery import Resource
 from mistralai.client import Mistral
 from openai import OpenAI
 
-from cache import cache_key, load_cached, save_cached, text_key, touch_cached
-from config import (
+from enrichment.cache import cache_key, load_cached, save_cached, text_key, touch_cached
+from enrichment.config import (
     CACHE_DIR,
     COMPLAINT_LINK_COLUMN,
     ESTIMATED_COST_PER_ROW,
@@ -14,12 +14,12 @@ from config import (
     PROMPTS_DIR,
     WRITE_EVERY_ROWS,
 )
-from email_lookup import fill_missing_emails
-from extract import extract_case
-from format_output import build_output_rows
-from pdf_text import get_pdf_text
-from prompt_template import load_prompt, prompt_version
-from run_plan import (
+from enrichment.email_lookup import fill_missing_emails
+from enrichment.extract import extract_case
+from enrichment.format_output import build_output_rows
+from enrichment.pdf_text import get_pdf_text
+from enrichment.prompt_template import load_prompt, prompt_version
+from enrichment.run_plan import (
     count_statuses,
     estimate_cost,
     lookup_still_owed,
@@ -27,8 +27,8 @@ from run_plan import (
     prompt_change_error,
     row_status,
 )
-from sheet_link import parse_sheet_link, pick_input_tab
-from sheets import (
+from enrichment.sheet_link import parse_sheet_link, pick_input_tab
+from enrichment.sheets import (
     ensure_tab,
     get_service_account_email,
     get_sheet_values,

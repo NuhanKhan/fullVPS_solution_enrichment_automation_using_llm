@@ -1,6 +1,11 @@
 import unittest
 
-from extract import build_extract_prompt, clean_attorneys, pick_opener, validate_extract
+from enrichment.extract import (
+    build_extract_prompt,
+    clean_attorneys,
+    pick_opener,
+    validate_extract,
+)
 
 
 def attorney(first=None, last=None, email=None, phone=None, address=None):
