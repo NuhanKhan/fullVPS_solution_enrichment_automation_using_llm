@@ -265,7 +265,7 @@ def resume_run(pool: ConnectionPool, mistral_client: Mistral, openrouter_client:
 
 def run_pipeline(pool: ConnectionPool, service: Resource, mistral_client: Mistral,
                  openrouter_client: OpenAI, link: str, expert: str, input_tab: str | None,
-                 output_tab: str, start_row: int, limit: int | None, lookup_enabled: bool,
+                 output_tab: str | None, start_row: int, limit: int | None, lookup_enabled: bool,
                  prompt_change: str, dry_run: bool, max_cost: float | None,
                  workers: int) -> tuple[dict | None, str | None]:
     """Open the sheet, queue the selected rows, and process them with parallel workers.
@@ -287,9 +287,12 @@ def run_pipeline(pool: ConnectionPool, service: Resource, mistral_client: Mistra
         return (None, error)
     sheet_id = sheet["sheet_id"]
     input_tab = sheet["input_tab"]
-    if input_tab == output_tab:
+    if output_tab is not None and input_tab == output_tab:
         return (None, f"input and output tab are both {input_tab!r}, the results would be appended to the input")
-    logging.info(f"sheet {sheet_id}, input tab {input_tab!r}, output tab {output_tab!r}")
+    output_tab_label = "default, one tab per run"
+    if output_tab is not None:
+        output_tab_label = repr(output_tab)
+    logging.info(f"sheet {sheet_id}, input tab {input_tab!r}, output tab {output_tab_label}")
 
     values, error = get_sheet_values(service, sheet_id, quote_tab(input_tab))
     if error:

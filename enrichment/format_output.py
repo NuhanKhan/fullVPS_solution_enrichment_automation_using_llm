@@ -1,5 +1,19 @@
 import json
 
+# Base keys of every output row, in the order the export and the sheet use. jsonb does not keep
+# key order, so the order comes from here, not from the stored dict.
+BASE_COLUMNS = [
+    "row_index",
+    "expert",
+    "complaint_cell_value",
+    "pdf_url",
+    "pdf_downloaded",
+    "download_error",
+    "extract_error",
+    "extract_warning",
+    "ocr_used",
+]
+
 # Extract fields written in this order after the attorney columns. Anything else the LLM
 # returns is appended after these, so a new expert field is never silently dropped.
 CASE_FIELDS = [
@@ -26,6 +40,12 @@ ATTORNEY_FIELDS = {
 
 # Added by email_lookup.py, written after the case fields
 LOOKUP_FIELDS = ["needs_email_search", "search_query", "email_source", "email_check"]
+
+
+def default_columns() -> list[str]:
+    """Every output column a run has, in its fixed order, before any expert-specific extra."""
+
+    return BASE_COLUMNS + list(ATTORNEY_FIELDS.values()) + CASE_FIELDS + LOOKUP_FIELDS
 
 
 def format_value(value: object) -> object:
@@ -56,7 +76,7 @@ def build_output_rows(expert: str, input_row: dict, link_column: str, pdf_result
     """One flat row per attorney. A failed or empty case still gives exactly one row."""
 
     link = input_row.get(link_column, "")
-    base = {
+    base_values = {
         "row_index": input_row["row_index"],
         "expert": expert,
         "complaint_cell_value": link,
@@ -67,6 +87,9 @@ def build_output_rows(expert: str, input_row: dict, link_column: str, pdf_result
         "extract_warning": "",
         "ocr_used": format_value(pdf_result["source"] == "ocr"),
     }
+    base = {}
+    for column in BASE_COLUMNS:
+        base[column] = base_values[column]
 
     for column in ATTORNEY_FIELDS.values():
         base[column] = ""

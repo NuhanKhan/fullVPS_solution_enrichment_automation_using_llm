@@ -13,6 +13,7 @@ from enrichment.job_queue import (
     finish_run,
     get_run,
     requeue_stale,
+    run_jobs,
     run_output,
     run_progress,
 )
@@ -214,6 +215,22 @@ class TestQueue(unittest.TestCase):
         self.assertIsNone(error)
         self.assertEqual(output, [{"name": "a"}, {"name": "b"}, {"name": "c"}])
 
+    def test_run_jobs_returns_input_output_and_error_in_row_order(self):
+        self.add_rows(2)
+        first, _ = claim_job(self.pool, self.run_id)
+        second, _ = claim_job(self.pool, self.run_id)
+        finish_job(self.pool, first["id"], [{"name": "a"}], 0.1, None)
+        finish_job(self.pool, second["id"], None, 0.0, "worker: row failed")
+
+        jobs, error = run_jobs(self.pool, self.run_id)
+
+        self.assertIsNone(error)
+        self.assertEqual(jobs, [
+            {"output_rows": [{"name": "a"}], "input_row": {"row_index": 2, "value": "row-2"}, "error": None},
+            {"output_rows": None, "input_row": {"row_index": 3, "value": "row-3"},
+             "error": "worker: row failed"},
+        ])
+
     def test_finish_run_sets_status_and_finished_at(self):
         finished, error = finish_run(self.pool, self.run_id, "finished")
 
@@ -250,6 +267,7 @@ class TestQueueErrors(unittest.TestCase):
             "run_progress": lambda: run_progress(bad_pool, 1),
             "finish_run": lambda: finish_run(bad_pool, 1, "finished"),
             "run_output": lambda: run_output(bad_pool, 1),
+            "run_jobs": lambda: run_jobs(bad_pool, 1),
         }
         try:
             for name, call in calls.items():

@@ -57,11 +57,13 @@ FIRM_NAME_STOPWORDS = (
 )
 
 # Sheet defaults. The sheet itself comes from --link, the input tab from the link's gid or --input-tab.
-OUTPUT_TAB = "Output"
+# Each run gets its own tab unless --output-tab names one.
+OUTPUT_TAB_PATTERN = "Output run {run_id}"
 COMPLAINT_LINK_COLUMN = "Complaint Link"
 WRITE_EVERY_ROWS = 10
 
 # Local paths
+OUTPUT_DIR = "output"
 PROMPTS_DIR = "prompts"
 CACHE_DIR = ".cache"
 CACHE_MAX_AGE_DAYS = 90  # cache_tool.py prune default: entries not written or used for this many days
