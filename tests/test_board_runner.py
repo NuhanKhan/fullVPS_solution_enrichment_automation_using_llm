@@ -46,6 +46,12 @@ PROMPTS = {
     "expert_version": "v1",
     "lookup_system": "look up the email",
     "lookup_user": "{{first_name}} {{last_name}} {{firm}} {{address}} {{phone}}",
+    "oneliner_rules": {
+        "openers": ["I came across", "I stumbled upon"],
+        "tail": "and wanted to connect about expert review.",
+        "generic_issue": "the issues alleged",
+        "generic_suits": ["other", "non_relevant_case"],
+    },
 }
 
 STATUS_COLUMN = 2

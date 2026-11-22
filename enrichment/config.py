@@ -44,6 +44,8 @@ STALE_JOB_MINUTES = 15  # a working job older than this was left by a crashed ru
 
 # Email lookup only runs for cases the expert would actually be pitched on
 EMAIL_LOOKUP_FITS = ("strong_fit", "possible_fit")
+# "fit_only" looks up the fits above; "all_named" looks up every named attorney without an email
+EMAIL_LOOKUP_SCOPE = "fit_only"
 
 # email_check on looked up emails. A flag for review, nothing is rejected.
 GENERIC_EMAIL_PREFIXES = (
@@ -75,6 +77,7 @@ BOARD_STATUS_ERROR = "ERROR"
 # Local paths
 OUTPUT_DIR = "output"
 PROMPTS_DIR = "prompts"
+ONELINER_FALLBACKS_PATH = "prompts/oneliner_fallbacks.json"
 CACHE_DIR = ".cache"
 CACHE_MAX_AGE_DAYS = 90  # cache_tool.py prune default: entries not written or used for this many days
 OCR_CACHE_DIR = ".cache/ocr"  # OCR text by PDF link, reused when a prompt changes so OCR is never paid twice

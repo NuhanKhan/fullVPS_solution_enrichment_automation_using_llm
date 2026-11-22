@@ -1,4 +1,5 @@
 import unittest
+from unittest.mock import patch
 
 from enrichment.email_lookup import (
     build_lookup_messages,
@@ -31,6 +32,21 @@ class TestNeedsLookup(unittest.TestCase):
 
     def test_last_name_alone_is_enough_to_look_up(self):
         self.assertTrue(needs_lookup(attorney(first=None), "strong_fit"))
+
+
+class TestLookupScope(unittest.TestCase):
+
+    def test_lookup_scope_fit_only_skips_not_fit(self):
+        with patch("enrichment.email_lookup.EMAIL_LOOKUP_SCOPE", "fit_only"):
+            self.assertFalse(needs_lookup(attorney(), "not_fit"))
+            self.assertTrue(needs_lookup(attorney(), "strong_fit"))
+            self.assertTrue(needs_lookup(attorney(), "possible_fit"))
+
+    def test_lookup_scope_all_named_looks_up_not_fit_attorneys(self):
+        with patch("enrichment.email_lookup.EMAIL_LOOKUP_SCOPE", "all_named"):
+            self.assertTrue(needs_lookup(attorney(), "not_fit"))
+            self.assertFalse(needs_lookup(attorney(email="ana@firm.com"), "not_fit"))
+            self.assertFalse(needs_lookup(attorney(first=None, last=None), "not_fit"))
 
 
 class TestBuildLookupMessages(unittest.TestCase):

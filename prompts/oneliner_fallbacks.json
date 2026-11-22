@@ -1,0 +1,8 @@
+{
+  "default": {
+    "openers": ["I came across", "I stumbled upon"],
+    "tail": "and wanted to connect regarding expert review.",
+    "generic_issue": "the issues alleged",
+    "generic_suits": ["other", "non_relevant_case"]
+  }
+}

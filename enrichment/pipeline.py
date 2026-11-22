@@ -10,13 +10,21 @@ from enrichment import runner
 from enrichment.config import (
     COMPLAINT_LINK_COLUMN,
     ESTIMATED_COST_PER_ROW,
+    ONELINER_FALLBACKS_PATH,
     PROMPTS_DIR,
     STALE_JOB_MINUTES,
 )
 from enrichment.email_lookup import fill_missing_emails
 from enrichment.extract import extract_case
+from enrichment.firm_contacts import fill_from_complaint, share_firm_contacts
 from enrichment.format_output import build_output_rows
 from enrichment.job_queue import add_jobs, create_run, get_run, requeue_stale
+from enrichment.oneliner_fallback import (
+    FALLBACK_WARNING,
+    load_fallbacks,
+    resolve_one_liner,
+    rules_for_expert,
+)
 from enrichment.pdf_text import get_pdf_text
 from enrichment.prompt_template import load_prompt, prompt_version
 from enrichment.run_plan import (
@@ -82,11 +90,31 @@ def load_prompts(expert: str) -> tuple[dict | None, str | None]:
             return (None, f"prompt {path}: {error}")
         prompts[name] = text
     prompts["expert_version"] = prompt_version(prompts["expert"])
+
+    fallbacks, error = load_fallbacks(ONELINER_FALLBACKS_PATH)
+    if error:
+        return (None, f"prompt {ONELINER_FALLBACKS_PATH}: {error}")
+    prompts["oneliner_rules"] = rules_for_expert(fallbacks, expert)
+
     return (prompts, None)
 
 
 def row_warned(output_rows: list[dict]) -> bool:
     return bool(output_rows[0].get("extract_warning"))
+
+
+def correct_extract(extract: dict, row_index: int, rules: dict) -> dict:
+    """Apply n8n's post-processing to a fresh extract: a usable one-liner and shared firm contacts."""
+
+    one_liner, used_fallback = resolve_one_liner(extract, row_index, rules)
+    warning = extract.get("extract_warning")
+    if used_fallback:
+        warning = FALLBACK_WARNING
+
+    attorneys = share_firm_contacts(extract["attorneys"])
+    attorneys = fill_from_complaint(attorneys)
+
+    return {**extract, "outreach_one_liner": one_liner, "extract_warning": warning, "attorneys": attorneys}
 
 
 def lookup_and_cache(pool: ConnectionPool, openrouter_client: OpenAI, prompts: dict, row_index: int,
@@ -180,6 +208,7 @@ def process_row(pool: ConnectionPool, mistral_client: Mistral, openrouter_client
     if error:
         logging.error(f"row {row_index}: extract: {error} (${cost:.4f} spent)")
         return (build_output_rows(expert, row, COMPLAINT_LINK_COLUMN, pdf_result, None, error), cost)
+    extract = correct_extract(extract, row_index, prompts["oneliner_rules"])
     logging.info(f"row {row_index}: {extract.get('expert_fit')}, {len(extract['attorneys'])} attorneys")
     if extract["extract_warning"]:
         logging.warning(f"row {row_index}: {extract['extract_warning']}, data kept")
