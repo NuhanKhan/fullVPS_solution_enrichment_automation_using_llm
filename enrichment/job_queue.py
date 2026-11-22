@@ -44,6 +44,11 @@ RUN_PROGRESS_SQL = (
 
 FINISH_RUN_SQL = "UPDATE runs SET status = %s, finished_at = now() WHERE id = %s"
 
+GET_RUN_SQL = (
+    "SELECT id, sheet_id, input_tab, output_tab, expert, settings, status "
+    "FROM runs WHERE id = %s"
+)
+
 RUN_OUTPUT_SQL = "SELECT output_rows FROM jobs WHERE run_id = %s ORDER BY row_index"
 
 
@@ -140,6 +145,30 @@ def finish_run(pool: ConnectionPool, run_id: int, status: str) -> tuple[bool | N
     except psycopg.Error as exc:
         return None, f"db: finish run: {exc}"
     return True, None
+
+
+def get_run(pool: ConnectionPool, run_id: int) -> tuple[dict | None, str | None]:
+    """One run with the expert and settings it was created with. (None, None) for an unknown id."""
+
+    try:
+        with pool.connection() as conn:
+            row = conn.execute(GET_RUN_SQL, (run_id,)).fetchone()
+    except psycopg.Error as exc:
+        return None, f"db: get run: {exc}"
+
+    if row is None:
+        return None, None
+
+    run = {
+        "id": row[0],
+        "sheet_id": row[1],
+        "input_tab": row[2],
+        "output_tab": row[3],
+        "expert": row[4],
+        "settings": row[5],
+        "status": row[6],
+    }
+    return run, None
 
 
 def run_output(pool: ConnectionPool, run_id: int) -> tuple[list[dict] | None, str | None]:

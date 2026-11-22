@@ -11,6 +11,7 @@ from enrichment.job_queue import (
     create_run,
     finish_job,
     finish_run,
+    get_run,
     requeue_stale,
     run_output,
     run_progress,
@@ -76,6 +77,24 @@ class TestQueue(unittest.TestCase):
 
         self.assertIsNone(error)
         self.assertEqual(added, 0)
+
+    def test_get_run_returns_the_stored_run(self):
+        run, error = get_run(self.pool, self.run_id)
+
+        self.assertIsNone(error)
+        self.assertEqual(run["id"], self.run_id)
+        self.assertEqual(run["sheet_id"], "sheet")
+        self.assertEqual(run["input_tab"], "Input")
+        self.assertEqual(run["output_tab"], "Output")
+        self.assertEqual(run["expert"], "expert")
+        self.assertEqual(run["settings"], {"lookup": True})
+        self.assertEqual(run["status"], "running")
+
+    def test_get_run_of_unknown_id_is_none(self):
+        run, error = get_run(self.pool, 999999)
+
+        self.assertIsNone(run)
+        self.assertIsNone(error)
 
     def test_claim_takes_lowest_row_first(self):
         self.add_rows(3)
@@ -226,6 +245,7 @@ class TestQueueErrors(unittest.TestCase):
             "add_jobs": lambda: add_jobs(bad_pool, 1, [{"row_index": 2}]),
             "claim_job": lambda: claim_job(bad_pool, 1),
             "finish_job": lambda: finish_job(bad_pool, 1, [], 0.0, None),
+            "get_run": lambda: get_run(bad_pool, 1),
             "requeue_stale": lambda: requeue_stale(bad_pool, 1, 5),
             "run_progress": lambda: run_progress(bad_pool, 1),
             "finish_run": lambda: finish_run(bad_pool, 1, "finished"),

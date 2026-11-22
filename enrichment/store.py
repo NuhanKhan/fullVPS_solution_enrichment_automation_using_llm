@@ -15,6 +15,11 @@ SAVE_EXTRACT_SQL = (
     "email_lookup = EXCLUDED.email_lookup, extract = EXCLUDED.extract, used_at = now()"
 )
 
+PEEK_EXTRACT_SQL = (
+    "SELECT url, expert, prompt_version, source, cost, email_lookup, extract "
+    "FROM extracts WHERE expert = %s AND url = %s"
+)
+
 LOAD_OCR_TEXT_SQL = (
     "UPDATE ocr_texts SET used_at = now() WHERE url = %s RETURNING url, cost, text"
 )
@@ -23,6 +28,20 @@ SAVE_OCR_TEXT_SQL = (
     "INSERT INTO ocr_texts (url, text, cost) VALUES (%s, %s, %s) "
     "ON CONFLICT (url) DO UPDATE SET text = EXCLUDED.text, cost = EXCLUDED.cost, used_at = now()"
 )
+
+
+def extract_entry(row: tuple) -> dict:
+    """Row from extracts in the same shape the JSON cache used."""
+
+    return {
+        "url": row[0],
+        "expert": row[1],
+        "prompt_version": row[2],
+        "source": row[3],
+        "cost": float(row[4]) if row[4] is not None else 0.0,
+        "email_lookup": True if row[5] is None else row[5],
+        "extract": row[6],
+    }
 
 
 def load_extract(pool: ConnectionPool, expert: str, url: str) -> tuple[dict | None, str | None]:
@@ -40,16 +59,25 @@ def load_extract(pool: ConnectionPool, expert: str, url: str) -> tuple[dict | No
     if row is None:
         return None, None
 
-    entry = {
-        "url": row[0],
-        "expert": row[1],
-        "prompt_version": row[2],
-        "source": row[3],
-        "cost": float(row[4]) if row[4] is not None else 0.0,
-        "email_lookup": True if row[5] is None else row[5],
-        "extract": row[6],
-    }
-    return entry, None
+    return extract_entry(row), None
+
+
+def peek_extract(pool: ConnectionPool, expert: str, url: str) -> tuple[dict | None, str | None]:
+    """Read an entry without marking it as used. For the free plan, a dry run must not write.
+
+    Returns (entry, None) on a hit, (None, None) on a miss, (None, "db: ...") on a database error.
+    """
+
+    try:
+        with pool.connection() as conn:
+            row = conn.execute(PEEK_EXTRACT_SQL, (expert, url.strip())).fetchone()
+    except psycopg.Error as exc:
+        return None, f"db: peek extract: {exc}"
+
+    if row is None:
+        return None, None
+
+    return extract_entry(row), None
 
 
 def save_extract(pool: ConnectionPool, entry: dict) -> tuple[bool | None, str | None]:

@@ -39,6 +39,8 @@ LLM_MAX_RETRIES = 0  # one attempt per paid call, a retry can double the bill
 
 # Database
 DB_POOL_SIZE = 12
+WORKERS = 10  # parallel row workers; each one waits on HTTP most of the time
+STALE_JOB_MINUTES = 15  # a working job older than this was left by a crashed run and is requeued on --resume
 
 # Email lookup only runs for cases the expert would actually be pitched on
 EMAIL_LOOKUP_FITS = ("strong_fit", "possible_fit")
