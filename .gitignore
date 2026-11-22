@@ -23,8 +23,7 @@ output/
 *.tmp
 *.log
 
-# Claude Code: project memory and local settings
-CLAUDE.md
+# Claude Code: local settings (CLAUDE.md is committed since 2026-11-22; client notes are in private/)
 .claude/
 
 # Private notes: client meetings, contract terms, plans (never pushed)
