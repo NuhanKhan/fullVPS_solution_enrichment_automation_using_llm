@@ -23,6 +23,9 @@ output/
 *.tmp
 *.log
 
+# Database dumps from backup.sh (client case data)
+backups/
+
 # Claude Code: local settings (CLAUDE.md is committed since 2026-11-22; client notes are in private/)
 .claude/
 
