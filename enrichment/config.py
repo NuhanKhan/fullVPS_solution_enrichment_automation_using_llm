@@ -18,6 +18,10 @@ OPENROUTER_API_KEY = os.getenv("OPENROUTER_API_KEY")
 if not OPENROUTER_API_KEY:
     raise ValueError("OPENROUTER_API_KEY environment variable is not set.")
 
+DATABASE_URL = os.getenv("DATABASE_URL")
+if not DATABASE_URL:
+    raise ValueError("DATABASE_URL environment variable is not set.")
+
 # ---------- Settings ----------
 
 DOWNLOAD_TIMEOUT = 30
@@ -31,6 +35,9 @@ EXTRACT_MODEL = "deepseek/deepseek-v4.1-flash"
 EMAIL_LOOKUP_MODEL = "perplexity/sonar"
 LLM_TIMEOUT = 180
 LLM_MAX_RETRIES = 0  # one attempt per paid call, a retry can double the bill
+
+# Database
+DB_POOL_SIZE = 12
 
 # Email lookup only runs for cases the expert would actually be pitched on
 EMAIL_LOOKUP_FITS = ("strong_fit", "possible_fit")

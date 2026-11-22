@@ -28,10 +28,22 @@ Fill in `.env`:
 | `OPENROUTER_API_KEY` | OpenRouter key. Used for both the extraction model and the Perplexity email lookup. |
 | `MISTRAL_API_KEY` | Mistral key, for OCR of scanned PDFs. |
 | `GOOGLE_SERVICE_ACCOUNT_JSON` | Path to a Google service account key file with the Sheets API enabled. |
+| `DATABASE_URL` | PostgreSQL connection string, `postgresql://user:password@127.0.0.1:5433/database`. Holds the cache and the job queue. |
 
 The program stops at startup if any key is missing.
 
 **Share every sheet with the service account.** Open the sheet, click Share, and add the `client_email` address from the service account JSON file as an **Editor** (it creates and writes the output tab). Without this, the run stops with a 403 error that names the address.
+
+## Database
+
+The cache and the job queue live in PostgreSQL. Locally it runs in Docker on port 5433:
+
+```
+docker compose up -d db          # start it; it restarts with Docker unless stopped
+uv run python db_tool.py init    # create the four tables; safe to run again
+```
+
+`db_tool.py init` reads `DATABASE_URL` from `.env` and applies `enrichment/schema.sql`. `docker-compose.yml` takes `POSTGRES_USER`, `POSTGRES_PASSWORD` and `POSTGRES_DB` from the same `.env`, so the two must agree. The data lives in the `pgdata` Docker volume; `docker compose down -v` deletes it.
 
 ## Running
 
@@ -197,6 +209,8 @@ The unit tests make no network calls and cost nothing.
 ```
 main.py                  command line options, logging, builds the API clients
 cache_tool.py            command line for cache stats and prune
+db_tool.py               command line for the PostgreSQL schema
+docker-compose.yml       local PostgreSQL on port 5433
 enrichment/              the pipeline code, one job per file
   pipeline.py            the loop: open the sheet, process each row, write results
   sheet_link.py          read the sheet id and tab from --link
@@ -207,6 +221,8 @@ enrichment/              the pipeline code, one job per file
   format_output.py       one flat output row per attorney
   cache.py               the .cache/ files
   cache_maintenance.py   cache stats and age based pruning
+  db.py                  PostgreSQL pool, schema apply, table list
+  schema.sql             the four tables
   run_plan.py            what a run will do per row (new, cached, prompt changed) and its rough cost
   llm.py                 OpenRouter client and JSON reply parsing
   prompt_template.py     load prompts and fill {{placeholders}}
