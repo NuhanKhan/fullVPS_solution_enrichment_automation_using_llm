@@ -16,6 +16,7 @@ from enrichment.job_queue import (
     run_jobs,
     run_output,
     run_progress,
+    set_run_output_tab,
 )
 
 TEST_DATABASE_URL = os.getenv("TEST_DATABASE_URL")
@@ -96,6 +97,15 @@ class TestQueue(unittest.TestCase):
 
         self.assertIsNone(run)
         self.assertIsNone(error)
+
+    def test_set_output_tab_replaces_the_tab_stored_on_the_run(self):
+        changed, error = set_run_output_tab(self.pool, self.run_id, "Output run 7")
+
+        self.assertIsNone(error)
+        self.assertTrue(changed)
+        run, get_error = get_run(self.pool, self.run_id)
+        self.assertIsNone(get_error)
+        self.assertEqual(run["output_tab"], "Output run 7")
 
     def test_claim_takes_lowest_row_first(self):
         self.add_rows(3)
@@ -266,6 +276,7 @@ class TestQueueErrors(unittest.TestCase):
             "requeue_stale": lambda: requeue_stale(bad_pool, 1, 5),
             "run_progress": lambda: run_progress(bad_pool, 1),
             "finish_run": lambda: finish_run(bad_pool, 1, "finished"),
+            "set_run_output_tab": lambda: set_run_output_tab(bad_pool, 1, "Output run 1"),
             "run_output": lambda: run_output(bad_pool, 1),
             "run_jobs": lambda: run_jobs(bad_pool, 1),
         }

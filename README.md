@@ -100,6 +100,48 @@ plan for prompt 9f3bd9581a55: 248 rows, 60 cached (free), 180 prompt changed, 8 
 
 The estimate is rough: $0.012 per row that needs the LLM (`ESTIMATED_COST_PER_ROW` in `enrichment/config.py`, the average of past runs). Use `--max-cost` when it matters.
 
+## Running a week from the job board
+
+One command processes a whole week. The week tab has a header row `EXPERT | FILE | STATUS | Deadline` (more columns after `Deadline` are fine) and one row per expert file:
+
+- `EXPERT` is the label in `prompts/expert_map.csv` (`board_label,prompt_key`), which says which prompt runs that file.
+- `FILE` is the text `Open file`, hyperlinked to that expert's input sheet.
+- `STATUS` is `NOT STARTED` for a row that is waiting. Rows with any other value are left alone.
+
+Copy the link of the week tab and run:
+
+```
+uv run python main.py --board "<link to the week tab>"
+```
+
+| Option | Default | Meaning |
+|---|---|---|
+| `--board` | required | Link to the week tab. Processes every `NOT STARTED` row. |
+| `--files` | `5` | Files processed at the same time. Each one gets its own Sheets service. |
+| `--workers` | `10` | Row workers inside each file. |
+| `--max-cost` | no cap | One total for the whole board. No new file starts and running files stop claiming rows once it is spent. |
+| `--dry-run` | off | Show one plan line per waiting file and a total, then stop. Nothing is paid for or written. |
+| `--no-email-lookup` | lookup on | Skip the paid Perplexity email lookup. |
+| `--redo-changed` | | After a prompt change: extract the affected rows of every file again (paid). |
+| `--keep-old` | | After a prompt change: use the cached answers from the older prompt (free). Without either flag, a file with such rows stays `NOT STARTED`. |
+
+Rows that cannot run are logged once and skipped (`skip row 7: no prompt for '...'`): a status other than `NOT STARTED`, no spreadsheet link in `FILE`, or an `EXPERT` label with no prompt file.
+
+If a file has rows scored with an older version of its prompt and neither `--redo-changed` nor `--keep-old` is given, the file is left `NOT STARTED` and `Progress` says how many rows are affected. Nothing is paid for or written to that file. Use `--dry-run` to see this before a real run.
+
+For each waiting file the runner sets `STATUS` to `IN PROGRESS` and `Progress` to `starting`, then reads `Final` and runs it as a normal run. Progress becomes `run <id>: <done>/<rows>` and is written at most once per 25 finished rows. When the run ends it is exported to the sheet's `Output` tab (use `Output run <id>` when an earlier run already filled `Output`) and the CSV in `output/`. Then `STATUS` becomes `DONE`, `Progress` says `run <id>: <rows> rows, $<cost>`, and `Output` links to the written tab.
+
+A file that cannot be opened, has no `Complaint Link` column, or fails in the database or the export gets `STATUS` `ERROR` and a `Progress` message with the step that failed. Its processed rows stay in the database, and the message says `--resume <id>` or `--export <id>`. The other files keep running. A file stopped by `--max-cost` stays `IN PROGRESS` with `Progress` `stopped at cost limit, run <id>: <done>/<rows>, resume with --resume <id>`.
+
+The dry run prints one line per waiting file:
+
+```
+row 12: Dr. Kathryn Maxwell -> katie_maxwell_family_medicine, 312 rows, 40 cached, 8 prompt changed, about $3.26
+board: 3 files, 412 rows, 90 cached, 20 prompt changed, about $4.10
+```
+
+With the default prompt mode, the dry run also warns which files a real run would leave `NOT STARTED`, for example `a real run would leave 1 files NOT STARTED (row 12); use --redo-changed (paid) or --keep-old (free)`.
+
 ## Running on a server
 
 The VPS runs everything in Docker: PostgreSQL in the `db` service, the pipeline in the `app` image built from this repo. The database data lives in the `pgdata` Docker volume, so it survives restarts and image rebuilds. Secrets stay outside the image and are mounted at run time.

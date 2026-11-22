@@ -1,5 +1,6 @@
 import logging
 import threading
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 
 from mistralai.client import Mistral
@@ -12,15 +13,44 @@ from enrichment.job_queue import claim_job, finish_job, finish_run, run_progress
 PROGRESS_EVERY_JOBS = 25
 
 
+class CostGate:
+    """A dollars total and its limit, shared by the runs of one job board.
+
+    A board uses one gate for all its files, so the --max-cost total is the whole board's.
+    run_workers makes its own gate when none is passed, which is the single run case.
+    """
+
+    def __init__(self, max_cost: float | None):
+        self.max_cost = max_cost
+        self.spent = 0.0
+        self.lock = threading.Lock()
+
+    def total(self) -> float:
+        with self.lock:
+            return self.spent
+
+    def add(self, cost: float) -> None:
+        with self.lock:
+            self.spent += cost
+
+    def reached(self, projected: float) -> bool:
+        return self.max_cost is not None and projected >= self.max_cost
+
+
 def run_workers(pool: ConnectionPool, mistral_client: Mistral, openrouter_client: OpenAI, prompts: dict,
                 expert: str, run_id: int, workers: int, lookup_enabled: bool, redo_changed: bool,
-                max_cost: float | None) -> tuple[dict | None, str | None]:
+                max_cost: float | None, on_progress: Callable[[int, int], None] | None = None,
+                gate: CostGate | None = None) -> tuple[dict | None, str | None]:
     """Process the queued jobs of a run with `workers` threads.
 
     Each worker claims one job at a time, runs pipeline.process_row on its input row, and finishes the job.
     The cost is a shared total behind a lock. A worker also reserves the jobs still running at the average
     cost of the rows done so far, so with a max_cost the workers stop claiming before the total passes it;
     the jobs already started finish and the run ends "stopped". The Google Sheets client is never used here.
+
+    A job board passes one CostGate to every file it runs, so the limit is the board's total. on_progress
+    is called after every finished job with (done, total jobs) and is behind no lock of ours: the caller
+    decides how often to write.
 
     Returns (summary, None) or (None, error) when the database fails.
     """
@@ -29,20 +59,23 @@ def run_workers(pool: ConnectionPool, mistral_client: Mistral, openrouter_client
     if error:
         return (None, error)
     total_jobs = progress["queued"] + progress["working"] + progress["done"]
+    if gate is None:
+        gate = CostGate(max_cost)
 
     lock = threading.Lock()
     state = {"spent": 0.0, "processed": 0, "failed": 0, "warnings": 0, "in_flight": 0}
     errors = []
 
     def reserve_job() -> bool:
-        """Count this worker as in flight, unless max_cost says the run is done."""
+        """Count this worker as in flight, unless max_cost says the run (or the board) is done."""
 
         with lock:
-            if max_cost is not None and state["processed"] > 0:
+            average = 0.0
+            if state["processed"] > 0:
                 average = state["spent"] / state["processed"]
-                projected = state["spent"] + state["in_flight"] * average
-                if projected >= max_cost:
-                    return False
+            projected = gate.total() + state["in_flight"] * average
+            if gate.reached(projected):
+                return False
             state["in_flight"] += 1
             return True
 
@@ -64,9 +97,11 @@ def run_workers(pool: ConnectionPool, mistral_client: Mistral, openrouter_client
             state["failed"] += 1
             return state["processed"]
 
-    def log_progress(processed: int, spent: float) -> None:
+    def report_progress(processed: int, spent: float) -> None:
         if processed % PROGRESS_EVERY_JOBS == 0:
             logging.info(f"{processed}/{total_jobs} jobs done, ${spent:.4f} so far")
+        if on_progress is not None:
+            on_progress(processed, total_jobs)
 
     def worker() -> None:
         while True:
@@ -98,14 +133,15 @@ def run_workers(pool: ConnectionPool, mistral_client: Mistral, openrouter_client
                 processed = count_worker_error()
                 with lock:
                     spent = state["spent"]
-                log_progress(processed, spent)
+                report_progress(processed, spent)
                 continue
 
             _, finish_error = finish_job(pool, job["id"], output_rows, cost, None)
             if finish_error:
                 logging.error(f"row {row_index}: {finish_error}")
             processed, spent = count_output(output_rows, cost)
-            log_progress(processed, spent)
+            gate.add(cost)
+            report_progress(processed, spent)
 
     with ThreadPoolExecutor(max_workers=workers) as executor:
         futures = [executor.submit(worker) for _ in range(workers)]

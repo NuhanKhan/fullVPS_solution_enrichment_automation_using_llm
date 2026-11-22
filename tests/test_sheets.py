@@ -5,10 +5,14 @@ from googleapiclient.errors import HttpError
 
 from enrichment.sheets import (
     chunk_rows,
+    column_letter,
     dicts_to_rows,
+    get_sheet_links,
     merge_header,
     quote_tab,
     rows_to_dicts,
+    update_cell,
+    update_row,
     write_table,
 )
 
@@ -329,3 +333,114 @@ class TestWriteTable(unittest.TestCase):
 
         self.assertEqual((written, error), (0, None))
         self.assertEqual(service.calls, [])
+
+
+class TestColumnLetter(unittest.TestCase):
+
+    def test_first_columns_are_single_letters(self):
+        self.assertEqual(column_letter(0), "A")
+        self.assertEqual(column_letter(2), "C")
+        self.assertEqual(column_letter(25), "Z")
+
+    def test_columns_after_z_use_two_letters(self):
+        self.assertEqual(column_letter(26), "AA")
+        self.assertEqual(column_letter(51), "AZ")
+        self.assertEqual(column_letter(52), "BA")
+
+    def test_columns_after_zz_use_three_letters(self):
+        self.assertEqual(column_letter(701), "ZZ")
+        self.assertEqual(column_letter(702), "AAA")
+
+
+class FakeGridSpreadsheets:
+
+    def __init__(self, row_data: list | None = None, error: Exception | None = None):
+        self.row_data = row_data or []
+        self.error = error
+
+    def get(self, spreadsheetId: str, ranges: list[str], includeGridData: bool,
+            fields: str) -> FakeRequest:
+        if self.error:
+            raise self.error
+        return FakeRequest({"sheets": [{"data": [{"rowData": self.row_data}]}]})
+
+
+class FakeGridService:
+
+    def __init__(self, row_data: list | None = None, error: Exception | None = None):
+        self.row_data = row_data
+        self.error = error
+
+    def spreadsheets(self) -> FakeGridSpreadsheets:
+        return FakeGridSpreadsheets(self.row_data, self.error)
+
+
+class TestGetSheetLinks(unittest.TestCase):
+
+    def test_hyperlinks_come_back_aligned_with_the_values_grid(self):
+        row_data = [
+            {"values": [{"formattedValue": "EXPERT"}, {"formattedValue": "FILE"}]},
+            {"values": [{"formattedValue": "Dr. X"}, {"formattedValue": "Open file",
+                                                       "hyperlink": "https://example.com/file"}]},
+        ]
+        service = FakeGridService(row_data)
+
+        links, error = get_sheet_links(service, "sheet-id", "'Week'")
+
+        self.assertIsNone(error)
+        self.assertEqual(links, [["", ""], ["", "https://example.com/file"]])
+
+    def test_a_cell_without_a_hyperlink_is_an_empty_string(self):
+        row_data = [{"values": [{"formattedValue": "a"}, {"formattedValue": "b"}]}]
+        service = FakeGridService(row_data)
+
+        links, error = get_sheet_links(service, "sheet-id", "'Week'")
+
+        self.assertIsNone(error)
+        self.assertEqual(links, [["", ""]])
+
+    def test_google_error_returns_an_error(self):
+        service = FakeGridService(error=http_error())
+
+        links, error = get_sheet_links(service, "sheet-id", "'Week'")
+
+        self.assertIsNone(links)
+        self.assertIsNotNone(error)
+
+
+class TestUpdateCell(unittest.TestCase):
+
+    def test_one_cell_is_written_with_a1_notation(self):
+        service = FakeService(tabs=["Week"])
+
+        written, error = update_cell(service, "sheet-id", "Week", 7, 2, "DONE")
+
+        self.assertIsNone(error)
+        self.assertTrue(written)
+        self.assertEqual(service.calls, [{
+            "range": "'Week'!C7",
+            "valueInputOption": "RAW",
+            "values": [["DONE"]],
+        }])
+
+    def test_google_error_returns_an_error(self):
+        service = FakeService(tabs=["Week"], error=http_error())
+
+        written, error = update_cell(service, "sheet-id", "Week", 7, 2, "DONE")
+
+        self.assertIsNone(written)
+        self.assertIsNotNone(error)
+
+
+class TestUpdateRow(unittest.TestCase):
+
+    def test_a_row_is_written_from_column_a(self):
+        service = FakeService(tabs=["Week"])
+        row = ["EXPERT", "FILE", "STATUS", "Progress", "Output"]
+
+        written, error = update_row(service, "sheet-id", "Week", 1, row)
+
+        self.assertIsNone(error)
+        self.assertTrue(written)
+        self.assertEqual(service.calls[0]["range"], "'Week'!A1")
+        self.assertEqual(service.calls[0]["values"], [row])

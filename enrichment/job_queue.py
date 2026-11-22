@@ -44,6 +44,8 @@ RUN_PROGRESS_SQL = (
 
 FINISH_RUN_SQL = "UPDATE runs SET status = %s, finished_at = now() WHERE id = %s"
 
+SET_RUN_OUTPUT_TAB_SQL = "UPDATE runs SET output_tab = %s WHERE id = %s"
+
 GET_RUN_SQL = (
     "SELECT id, sheet_id, input_tab, output_tab, expert, settings, status "
     "FROM runs WHERE id = %s"
@@ -146,6 +148,17 @@ def finish_run(pool: ConnectionPool, run_id: int, status: str) -> tuple[bool | N
             conn.execute(FINISH_RUN_SQL, (status, run_id))
     except psycopg.Error as exc:
         return None, f"db: finish run: {exc}"
+    return True, None
+
+
+def set_run_output_tab(pool: ConnectionPool, run_id: int, output_tab: str) -> tuple[bool | None, str | None]:
+    """Change where the export writes before it runs. The job board uses it to spare an old Output tab."""
+
+    try:
+        with pool.connection() as conn:
+            conn.execute(SET_RUN_OUTPUT_TAB_SQL, (output_tab, run_id))
+    except psycopg.Error as exc:
+        return None, f"db: set run output tab: {exc}"
     return True, None
 
 

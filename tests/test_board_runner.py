@@ -1,0 +1,701 @@
+import json
+import os
+import re
+import tempfile
+import threading
+import time
+import unittest
+from types import SimpleNamespace
+from unittest.mock import patch
+
+from googleapiclient.errors import HttpError
+from psycopg_pool import ConnectionPool
+
+from enrichment.board_runner import prompt_keys, read_expert_map, run_board
+from enrichment.db import apply_schema
+from enrichment.store import save_extract
+
+TEST_DATABASE_URL = os.getenv("TEST_DATABASE_URL")
+
+TEST_DB_POOL_SIZE = 4
+COST_PER_CALL = 0.01
+NATIVE_TEXT_COST = 0.0
+
+DROP_TABLES = "DROP TABLE IF EXISTS jobs, runs, ocr_texts, extracts CASCADE"
+
+BOARD_SHEET = "board-sheet"
+BOARD_TAB = "Week"
+BOARD_GID = 100
+HEADERS = ["EXPERT", "FILE", "STATUS", "Deadline"]
+
+LABEL = "Dr. Kathryn Maxwell - Family Medicine Telemedicine Urgent Care"
+EXPERT = "expert-a"
+
+EXTRACT_REPLY = {
+    "attorneys": [
+        {"first_name": "Ann", "last_name": "Lee", "email": "ann@example.com", "phone": "", "address": ""},
+    ],
+    "case_name_short": "A v B",
+    "summary": "A short summary.",
+    "expert_fit": "not_fit",
+    "outreach_one_liner": "A useful opening line.",
+}
+
+PROMPTS = {
+    "expert": "{{pdf_text}} opener {{opener_number}}",
+    "expert_version": "v1",
+    "lookup_system": "look up the email",
+    "lookup_user": "{{first_name}} {{last_name}} {{firm}} {{address}} {{phone}}",
+}
+
+STATUS_COLUMN = 2
+PROGRESS_COLUMN = 4
+OUTPUT_COLUMN = 5
+
+CELL = re.compile(r"^([A-Z]+)(\d+)$")
+
+
+class FakeResponse:
+    status = 500
+    reason = "Server Error"
+
+
+def http_error() -> HttpError:
+    return HttpError(FakeResponse(), b'{"error": {"message": "boom"}}')
+
+
+class FakeRequest:
+
+    def __init__(self, result: dict | None = None):
+        self.result = result or {}
+
+    def execute(self) -> dict:
+        return self.result
+
+
+def column_index(letters: str) -> int:
+    index = 0
+    for letter in letters:
+        index = index * 26 + (ord(letter) - 64)
+    return index - 1
+
+
+def parse_range(range_name: str) -> tuple[str, str | None]:
+    if "!" in range_name:
+        title_part, cell = range_name.split("!", 1)
+    else:
+        title_part, cell = range_name, None
+    return title_part.strip("'").replace("''", "'"), cell
+
+
+def parse_start(cell: str | None) -> tuple[int, int]:
+    if cell is None or cell == "":
+        return (0, 0)
+    match = CELL.match(cell)
+    if not match:
+        return (0, 0)
+    return (int(match.group(2)) - 1, column_index(match.group(1)))
+
+
+class FakeService:
+    """A Google Sheets service over plain dicts, shared by the tests.
+
+    sheets is {spreadsheet id: {tab title: rows}}. A cell value is a str. links is
+    {(spreadsheet id, tab title, zero based row, zero based column): url}.
+    """
+
+    def __init__(self, sheets: dict[str, dict[str, list[list]]] | None = None,
+                 links: dict[tuple[str, str, int, int], str] | None = None):
+        self.sheets = sheets if sheets is not None else {}
+        self.links = links if links is not None else {}
+        self.gids = {}
+        self.next_gid = 200
+        self.writes = []
+        self.reads = []
+        self.threads = set()
+        self.on_write = None
+        for sheet_id, tabs in self.sheets.items():
+            for title in tabs:
+                self.add_gid(sheet_id, title)
+
+    def add_gid(self, sheet_id: str, title: str) -> int:
+        gid = self.next_gid
+        self.next_gid += 1
+        self.gids[(sheet_id, title)] = gid
+        return gid
+
+    def tab(self, sheet_id: str, title: str):
+        return self.sheets.get(sheet_id, {}).get(title)
+
+    def spreadsheets(self) -> "FakeSpreadsheets":
+        return FakeSpreadsheets(self)
+
+
+class FakeSpreadsheets:
+
+    def __init__(self, service: FakeService):
+        self.service = service
+
+    def values(self) -> "FakeValues":
+        return FakeValues(self.service)
+
+    def get(self, spreadsheetId: str, fields: str, ranges: list[str] | None = None,
+            includeGridData: bool | None = None) -> FakeRequest:
+        self.service.threads.add(threading.get_ident())
+        tabs = self.service.sheets.get(spreadsheetId)
+        if tabs is None:
+            raise http_error()
+        if "rowData" in fields:
+            title, _cell = parse_range(ranges[0])
+            rows = tabs.get(title)
+            if rows is None:
+                raise http_error()
+            row_data = []
+            for row_number, row in enumerate(rows):
+                cells = []
+                for column, value in enumerate(row):
+                    cell = {"formattedValue": value}
+                    link = self.service.links.get((spreadsheetId, title, row_number, column))
+                    if link:
+                        cell["hyperlink"] = link
+                    cells.append(cell)
+                row_data.append({"values": cells})
+            return FakeRequest({"sheets": [{"data": [{"rowData": row_data}]}]})
+        sheets = []
+        for title in tabs:
+            gid = self.service.gids[(spreadsheetId, title)]
+            sheets.append({"properties": {"title": title, "sheetId": gid}})
+        return FakeRequest({"sheets": sheets})
+
+    def batchUpdate(self, spreadsheetId: str, body: dict) -> FakeRequest:
+        self.service.threads.add(threading.get_ident())
+        title = body["requests"][0]["addSheet"]["properties"]["title"]
+        self.service.sheets[spreadsheetId][title] = []
+        self.service.add_gid(spreadsheetId, title)
+        return FakeRequest()
+
+
+class FakeValues:
+
+    def __init__(self, service: FakeService):
+        self.service = service
+
+    def get(self, spreadsheetId: str, range: str) -> FakeRequest:
+        self.service.threads.add(threading.get_ident())
+        title, _cell = parse_range(range)
+        rows = self.service.tab(spreadsheetId, title)
+        if rows is None:
+            raise http_error()
+        self.service.reads.append({"range": range, "values": [list(row) for row in rows]})
+        return FakeRequest({"values": [list(row) for row in rows]})
+
+    def update(self, spreadsheetId: str, range: str, valueInputOption: str, body: dict) -> FakeRequest:
+        self.service.threads.add(threading.get_ident())
+        title, cell = parse_range(range)
+        rows = self.service.tab(spreadsheetId, title)
+        if rows is None:
+            raise http_error()
+        start_row, start_column = parse_start(cell)
+        values = body["values"]
+        for row_offset, row_values in enumerate(values):
+            row_number = start_row + row_offset
+            while len(rows) <= row_number:
+                rows.append([])
+            row = rows[row_number]
+            while len(row) < start_column + len(row_values):
+                row.append("")
+            for column_offset, value in enumerate(row_values):
+                row[start_column + column_offset] = value
+        write = {"range": range, "values": values}
+        self.service.writes.append(write)
+        if self.service.on_write is not None:
+            self.service.on_write(write)
+        return FakeRequest()
+
+
+class FakeUsage:
+
+    def __init__(self, cost: float):
+        self.cost = cost
+
+
+class FakeMessage:
+
+    def __init__(self, content: str):
+        self.content = content
+
+
+class FakeChoice:
+
+    def __init__(self, content: str):
+        self.message = FakeMessage(content)
+
+
+class FakeCompletionResponse:
+
+    def __init__(self, content: str, cost: float):
+        self.choices = [FakeChoice(content)]
+        self.usage = FakeUsage(cost)
+
+
+class FakeCompletions:
+
+    def __init__(self, reply: dict, cost: float):
+        self.reply = reply
+        self.cost = cost
+        self.calls = 0
+        self.lock = threading.Lock()
+
+    def create(self, **kwargs) -> FakeCompletionResponse:
+        with self.lock:
+            self.calls += 1
+        return FakeCompletionResponse(json.dumps(self.reply), self.cost)
+
+
+class FakeOpenRouter:
+
+    def __init__(self, reply: dict = EXTRACT_REPLY, cost: float = COST_PER_CALL):
+        self.chat = SimpleNamespace(completions=FakeCompletions(reply, cost))
+
+    @property
+    def calls(self) -> int:
+        return self.chat.completions.calls
+
+
+def native_text(client, url: str) -> dict:
+    return {"text": f"complaint text {url}", "source": "native", "error": None, "cost": NATIVE_TEXT_COST}
+
+
+def complaint_rows(count: int, name: str) -> list[list]:
+    rows = [["Complaint Link", "Case"]]
+    for offset in range(count):
+        rows.append([f"https://example.com/{name}/{offset}.pdf", f"case {name} {offset}"])
+    return rows
+
+
+class TestBoardFiles(unittest.TestCase):
+
+    def test_read_expert_map_reads_the_csv_from_disk(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "expert_map.csv")
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(f"board_label,prompt_key\n{LABEL},{EXPERT}\n")
+
+            expert_map, error = read_expert_map(path)
+
+        self.assertIsNone(error)
+        self.assertEqual(expert_map, {LABEL: EXPERT})
+
+    def test_read_expert_map_of_a_missing_file_is_an_error(self):
+        expert_map, error = read_expert_map("/does/not/exist/expert_map.csv")
+
+        self.assertIsNone(expert_map)
+        self.assertIn("expert map", error)
+
+    def test_prompt_keys_lists_txt_files_only(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            for name in ("one.txt", "two.txt", "notes.md"):
+                with open(os.path.join(tmp, name), "w", encoding="utf-8") as f:
+                    f.write("prompt")
+
+            keys, error = prompt_keys(tmp)
+
+        self.assertIsNone(error)
+        self.assertEqual(keys, {"one", "two"})
+
+    def test_prompt_keys_of_a_missing_folder_is_an_error(self):
+        keys, error = prompt_keys("/does/not/exist/prompts")
+
+        self.assertIsNone(keys)
+        self.assertIn("prompts", error)
+
+
+@unittest.skipUnless(TEST_DATABASE_URL, "TEST_DATABASE_URL is not set")
+class TestRunBoard(unittest.TestCase):
+
+    def setUp(self):
+        self.pool = ConnectionPool(TEST_DATABASE_URL, min_size=1, max_size=TEST_DB_POOL_SIZE, open=False)
+        self.pool.open()
+        self.pool.wait()
+        with self.pool.connection() as conn:
+            conn.execute(DROP_TABLES)
+        applied, error = apply_schema(self.pool)
+        self.assertIsNone(error)
+        self.assertTrue(applied)
+        self.tmp_dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp_dir.cleanup)
+
+        patchers = [
+            patch("enrichment.board_runner.read_expert_map", return_value=({LABEL: EXPERT}, None)),
+            patch("enrichment.board_runner.prompt_keys", return_value=({EXPERT}, None)),
+            patch("enrichment.board_runner.load_prompts", return_value=(PROMPTS, None)),
+            patch("enrichment.pipeline.get_pdf_text", side_effect=native_text),
+            patch("enrichment.pipeline.get_service_account_email",
+                  return_value=("service@example.com", None)),
+        ]
+        for patcher in patchers:
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def tearDown(self):
+        self.pool.close()
+
+    def make_board(self, file_links: list[str], statuses: list[str] | None = None) -> FakeService:
+        rows = [list(HEADERS)]
+        links = {}
+        for index, link in enumerate(file_links):
+            row_number = index + 1
+            status = "NOT STARTED"
+            if statuses is not None:
+                status = statuses[index]
+            rows.append([LABEL, "Open file", status, "2026-11-20"])
+            links[(BOARD_SHEET, BOARD_TAB, row_number, 1)] = link
+        service = FakeService({BOARD_SHEET: {BOARD_TAB: rows}}, links)
+        service.gids[(BOARD_SHEET, BOARD_TAB)] = BOARD_GID
+        return service
+
+    def file_link(self, sheet_id: str) -> str:
+        return f"https://docs.google.com/spreadsheets/d/{sheet_id}/edit"
+
+    def make_file_service(self, sheet_id: str, rows: int = 2) -> FakeService:
+        return FakeService({sheet_id: {"Final": complaint_rows(rows, sheet_id)}})
+
+    def run_the_board(self, board_service: FakeService, file_services: list[FakeService],
+            openrouter: FakeOpenRouter | None = None, workers: int = 1,
+            max_cost: float | None = None, dry_run: bool = False,
+            prompt_change: str = "stop") -> tuple[dict | None, str | None]:
+        return run_board(
+            self.pool, board_service, file_services, None, openrouter or FakeOpenRouter(),
+            self.board_link(), self.tmp_dir.name, workers=workers, max_cost=max_cost,
+            dry_run=dry_run, lookup_enabled=False, prompt_change=prompt_change,
+        )
+
+    def seed_cached(self, url: str, prompt_version: str = "an-older-prompt") -> None:
+        entry = {
+            "url": url,
+            "expert": EXPERT,
+            "prompt_version": prompt_version,
+            "source": "native",
+            "cost": 0.0,
+            "email_lookup": True,
+            "extract": {"attorneys": [], "expert_fit": "not_fit"},
+        }
+        saved, error = save_extract(self.pool, entry)
+        self.assertIsNone(error)
+        self.assertTrue(saved)
+
+    def board_link(self) -> str:
+        return self.file_link(BOARD_SHEET)
+
+    def board_cell(self, service: FakeService, row_number: int, column: int) -> str:
+        rows = service.sheets[BOARD_SHEET][BOARD_TAB]
+        if row_number - 1 >= len(rows):
+            return ""
+        row = rows[row_number - 1]
+        if column >= len(row):
+            return ""
+        return row[column]
+
+    def writes_to(self, service: FakeService, tab: str, cell: str) -> list:
+        range_name = f"'{tab}'!{cell}"
+        return [write["values"] for write in service.writes if write["range"] == range_name]
+
+    def count_rows(self, table: str) -> int:
+        with self.pool.connection() as conn:
+            return conn.execute(f"SELECT count(*) FROM {table}").fetchone()[0]
+
+    def run_statuses(self) -> list[str]:
+        with self.pool.connection() as conn:
+            return [row[0] for row in conn.execute("SELECT status FROM runs ORDER BY id").fetchall()]
+
+    def test_three_files_run_and_each_row_goes_not_started_in_progress_done(self):
+        links = [self.file_link(f"file-{number}") for number in range(3)]
+        board_service = self.make_board(links)
+        file_services = [self.make_file_service(f"file-{number}") for number in range(3)]
+
+        summary, error = self.run_the_board(board_service, file_services)
+
+        self.assertIsNone(error)
+        self.assertEqual(summary["done"], 3)
+        self.assertEqual(summary["errors"], 0)
+        self.assertEqual(summary["rows"], 6)
+        self.assertAlmostEqual(summary["cost_usd"], 6 * COST_PER_CALL, places=4)
+        self.assertEqual(self.count_rows("runs"), 3)
+        self.assertEqual(self.run_statuses(), ["finished", "finished", "finished"])
+        self.assertEqual(self.count_rows("jobs"), 6)
+
+        for row_number in (2, 3, 4):
+            self.assertEqual(self.board_cell(board_service, row_number, STATUS_COLUMN), "DONE")
+            self.assertEqual(
+                self.writes_to(board_service, BOARD_TAB, f"C{row_number}"),
+                [[["IN PROGRESS"]], [["DONE"]]],
+            )
+            progress = self.writes_to(board_service, BOARD_TAB, f"E{row_number}")
+            self.assertEqual(progress[0], [["starting"]])
+            self.assertTrue(re.fullmatch(r"run \d+: 0/2", progress[1][0][0]))
+            self.assertTrue(re.fullmatch(r"run \d+: 2 rows, \$0\.02", progress[-1][0][0]))
+            output_link = self.board_cell(board_service, row_number, OUTPUT_COLUMN)
+            self.assertIn("/edit#gid=", output_link)
+
+        for service in file_services:
+            sheet_id = next(iter(service.sheets))
+            output_rows = service.sheets[sheet_id]["Output"]
+            self.assertEqual(output_rows[0][0], "row_index")
+            self.assertEqual(len(output_rows), 3)
+
+    def test_status_is_set_to_in_progress_before_any_job_of_that_file_is_processed(self):
+        board_service = self.make_board([self.file_link("file-0")])
+        file_service = self.make_file_service("file-0", rows=2)
+        events = []
+        board_service.on_write = lambda write: events.append(("write", write["range"], write["values"]))
+
+        def fake_run_workers(*args, **kwargs):
+            events.append(("jobs",))
+            run_id = args[5]
+            return ({"run_id": run_id, "processed": 0, "failed": 0, "warnings": 0,
+                     "cost_usd": 0.0, "stopped_early": False, "jobs_left": 0}, None)
+
+        with patch("enrichment.board_runner.run_workers", side_effect=fake_run_workers):
+            _, error = self.run_the_board(board_service, [file_service])
+
+        self.assertIsNone(error)
+        status_index = None
+        jobs_index = None
+        for index, event in enumerate(events):
+            if event[0] == "write" and event[1] == f"'{BOARD_TAB}'!C2" and event[2] == [["IN PROGRESS"]]:
+                status_index = index
+            if event[0] == "jobs":
+                jobs_index = index
+        self.assertIsNotNone(status_index)
+        self.assertIsNotNone(jobs_index)
+        self.assertLess(status_index, jobs_index)
+
+    def test_no_more_than_files_option_run_at_the_same_time(self):
+        links = [self.file_link(f"file-{number}") for number in range(6)]
+        board_service = self.make_board(links)
+        file_services = [self.make_file_service("shared") for _ in range(2)]
+        state = {"current": 0, "maximum": 0}
+        lock = threading.Lock()
+
+        def fake_run_file(*args, **kwargs):
+            with lock:
+                state["current"] += 1
+                state["maximum"] = max(state["maximum"], state["current"])
+            time.sleep(0.05)
+            with lock:
+                state["current"] -= 1
+            file_row = args[4]
+            return {"row_index": file_row["row_index"], "status": "done", "run_id": None,
+                    "rows": 0, "cost_usd": 0.0, "error": None}
+
+        with patch("enrichment.board_runner.run_file", side_effect=fake_run_file):
+            summary, error = self.run_the_board(board_service, file_services, workers=1)
+
+        self.assertIsNone(error)
+        self.assertEqual(state["maximum"], 2)
+        self.assertEqual(summary["done"], 6)
+
+    def test_a_file_that_cannot_be_opened_becomes_error_and_the_others_finish(self):
+        links = [self.file_link("file-0"), self.file_link("missing"), self.file_link("file-2")]
+        board_service = self.make_board(links)
+        shared = {
+            "file-0": {"Final": complaint_rows(2, "file-0")},
+            "file-2": {"Final": complaint_rows(2, "file-2")},
+        }
+        file_services = [FakeService(shared) for _ in range(3)]
+
+        summary, error = self.run_the_board(board_service, file_services)
+
+        self.assertIsNone(error)
+        self.assertEqual(summary["done"], 2)
+        self.assertEqual(summary["errors"], 1)
+        self.assertEqual(self.board_cell(board_service, 2, STATUS_COLUMN), "DONE")
+        self.assertEqual(self.board_cell(board_service, 3, STATUS_COLUMN), "ERROR")
+        self.assertEqual(self.board_cell(board_service, 4, STATUS_COLUMN), "DONE")
+        self.assertTrue(self.board_cell(board_service, 3, PROGRESS_COLUMN).startswith("board:"))
+
+    def test_a_file_without_a_complaint_link_column_becomes_error(self):
+        board_service = self.make_board([self.file_link("file-0")])
+        file_services = [FakeService({"file-0": {"Final": [["Case"], ["A v B"]]}})]
+
+        summary, error = self.run_the_board(board_service, file_services)
+
+        self.assertIsNone(error)
+        self.assertEqual(summary["errors"], 1)
+        self.assertEqual(self.board_cell(board_service, 2, STATUS_COLUMN), "ERROR")
+        self.assertIn("Complaint Link", self.board_cell(board_service, 2, PROGRESS_COLUMN))
+        self.assertEqual(self.count_rows("runs"), 0)
+
+    def test_an_existing_output_tab_is_not_overwritten(self):
+        board_service = self.make_board([self.file_link("file-0")])
+        file_service = FakeService({"file-0": {
+            "Final": complaint_rows(1, "file-0"),
+            "Output": [["row_index", "expert"], ["2", "an earlier run"]],
+        }})
+
+        summary, error = self.run_the_board(board_service, [file_service])
+
+        self.assertIsNone(error)
+        self.assertEqual(summary["done"], 1)
+        with self.pool.connection() as conn:
+            run_id = conn.execute("SELECT id FROM runs").fetchone()[0]
+        old_output = file_service.sheets["file-0"]["Output"]
+        self.assertEqual(old_output[1], ["2", "an earlier run"])
+        new_tab = f"Output run {run_id}"
+        self.assertIn(new_tab, file_service.sheets["file-0"])
+        gid = file_service.gids[("file-0", new_tab)]
+        self.assertIn(f"#gid={gid}", self.board_cell(board_service, 2, OUTPUT_COLUMN))
+
+    def test_progress_is_written_at_most_once_per_progress_step(self):
+        board_service = self.make_board([self.file_link("file-0")])
+        file_services = [self.make_file_service("file-0", rows=60)]
+
+        summary, error = self.run_the_board(board_service, file_services, workers=4)
+
+        self.assertIsNone(error)
+        self.assertEqual(summary["done"], 1)
+        progress = [values[0][0] for values in self.writes_to(board_service, BOARD_TAB, "E2")]
+        run_id = re.fullmatch(r"run (\d+): 0/60", progress[1]).group(1)
+        self.assertEqual(progress[0], "starting")
+        self.assertEqual(progress[1], f"run {run_id}: 0/60")
+        self.assertEqual(progress[2:-1], [f"run {run_id}: 25/60", f"run {run_id}: 50/60"])
+        self.assertEqual(progress[-1], f"run {run_id}: 60 rows, $0.60")
+
+    def test_file_with_rows_from_an_older_prompt_stays_not_started_by_default(self):
+        board_service = self.make_board([self.file_link("file-0")])
+        file_service = self.make_file_service("file-0", rows=2)
+        for offset in range(2):
+            self.seed_cached(f"https://example.com/file-0/{offset}.pdf")
+        openrouter = FakeOpenRouter()
+
+        summary, error = self.run_the_board(board_service, [file_service], openrouter=openrouter)
+
+        self.assertIsNone(error)
+        self.assertEqual(summary["prompt_changed"], 1)
+        self.assertEqual(self.board_cell(board_service, 2, STATUS_COLUMN), "NOT STARTED")
+        self.assertEqual(self.writes_to(board_service, BOARD_TAB, "C2"), [])
+        progress = self.board_cell(board_service, 2, PROGRESS_COLUMN)
+        self.assertIn("2 rows were scored with an older prompt", progress)
+        self.assertIn("--redo-changed", progress)
+        self.assertIn("--keep-old", progress)
+        self.assertEqual(openrouter.calls, 0)
+        self.assertEqual(self.count_rows("runs"), 0)
+        self.assertEqual(self.count_rows("jobs"), 0)
+
+    def test_redo_changed_extracts_older_prompt_rows_again(self):
+        board_service = self.make_board([self.file_link("file-0")])
+        file_service = self.make_file_service("file-0", rows=2)
+        for offset in range(2):
+            self.seed_cached(f"https://example.com/file-0/{offset}.pdf")
+        openrouter = FakeOpenRouter()
+
+        summary, error = self.run_the_board(board_service, [file_service], openrouter=openrouter,
+                                            prompt_change="redo")
+
+        self.assertIsNone(error)
+        self.assertEqual(summary["done"], 1)
+        self.assertEqual(self.board_cell(board_service, 2, STATUS_COLUMN), "DONE")
+        self.assertEqual(openrouter.calls, 2)
+        with self.pool.connection() as conn:
+            versions = conn.execute("SELECT prompt_version FROM extracts ORDER BY url").fetchall()
+        self.assertEqual([row[0] for row in versions], ["v1", "v1"])
+
+    def test_keep_old_uses_the_older_answers_without_llm_calls(self):
+        board_service = self.make_board([self.file_link("file-0")])
+        file_service = self.make_file_service("file-0", rows=2)
+        for offset in range(2):
+            self.seed_cached(f"https://example.com/file-0/{offset}.pdf")
+        openrouter = FakeOpenRouter()
+
+        summary, error = self.run_the_board(board_service, [file_service], openrouter=openrouter,
+                                            prompt_change="keep")
+
+        self.assertIsNone(error)
+        self.assertEqual(summary["done"], 1)
+        self.assertEqual(self.board_cell(board_service, 2, STATUS_COLUMN), "DONE")
+        self.assertEqual(openrouter.calls, 0)
+        with self.pool.connection() as conn:
+            versions = conn.execute("SELECT prompt_version FROM extracts ORDER BY url").fetchall()
+        self.assertEqual([row[0] for row in versions], ["an-older-prompt", "an-older-prompt"])
+
+    def test_run_settings_store_the_board_prompt_change_mode(self):
+        board_service = self.make_board([self.file_link("file-0")])
+        file_service = self.make_file_service("file-0", rows=1)
+
+        _, error = self.run_the_board(board_service, [file_service], prompt_change="keep")
+
+        self.assertIsNone(error)
+        with self.pool.connection() as conn:
+            settings = conn.execute("SELECT settings FROM runs").fetchone()[0]
+        self.assertEqual(settings["prompt_change"], "keep")
+
+    def test_dry_run_plan_line_shows_prompt_changed_rows(self):
+        board_service = self.make_board([self.file_link("file-0")])
+        file_service = self.make_file_service("file-0", rows=2)
+        for offset in range(2):
+            self.seed_cached(f"https://example.com/file-0/{offset}.pdf")
+
+        with self.assertLogs(level="INFO") as captured:
+            summary, error = self.run_the_board(board_service, [file_service], dry_run=True)
+
+        self.assertIsNone(error)
+        self.assertEqual(summary["would_stay_not_started"], 1)
+        output = "\n".join(captured.output)
+        self.assertIn("2 prompt changed", output)
+        self.assertIn("NOT STARTED", output)
+        self.assertEqual(board_service.writes, [])
+        self.assertEqual(file_service.writes, [])
+        self.assertEqual(self.count_rows("runs"), 0)
+
+    def test_board_cost_limit_stops_new_files_and_leaves_their_rows_not_started(self):
+        links = [self.file_link(f"file-{number}") for number in range(3)]
+        board_service = self.make_board(links)
+        shared = {f"file-{number}": {"Final": complaint_rows(10, f"file-{number}")} for number in range(3)}
+        file_services = [FakeService(shared)]
+
+        summary, error = self.run_the_board(board_service, file_services, workers=1, max_cost=0.01)
+
+        self.assertIsNone(error)
+        self.assertEqual(summary["stopped"], 1)
+        self.assertEqual(summary["left_not_started"], 2)
+        self.assertEqual(self.board_cell(board_service, 2, STATUS_COLUMN), "IN PROGRESS")
+        self.assertTrue(self.board_cell(board_service, 2, PROGRESS_COLUMN).startswith("stopped at cost limit"))
+        self.assertEqual(self.board_cell(board_service, 3, STATUS_COLUMN), "NOT STARTED")
+        self.assertEqual(self.board_cell(board_service, 4, STATUS_COLUMN), "NOT STARTED")
+        self.assertEqual(self.writes_to(board_service, BOARD_TAB, "C3"), [])
+        self.assertEqual(self.writes_to(board_service, BOARD_TAB, "C4"), [])
+        self.assertEqual(self.run_statuses(), ["stopped"])
+        with self.pool.connection() as conn:
+            statuses = conn.execute("SELECT status, count(*) FROM jobs GROUP BY status").fetchall()
+        self.assertEqual(dict(statuses), {"done": 1, "queued": 9})
+
+    def test_dry_run_writes_nothing_to_any_sheet_or_the_database(self):
+        links = [self.file_link(f"file-{number}") for number in range(2)]
+        board_service = self.make_board(links)
+        file_services = [self.make_file_service(f"file-{number}") for number in range(2)]
+
+        summary, error = self.run_the_board(board_service, file_services, dry_run=True)
+
+        self.assertIsNone(error)
+        self.assertTrue(summary["dry_run"])
+        self.assertEqual(summary["files"], 2)
+        self.assertEqual(summary["rows"], 4)
+        self.assertAlmostEqual(summary["estimated_cost_usd"], 4 * 0.012, places=4)
+        self.assertEqual(board_service.writes, [])
+        for service in file_services:
+            self.assertEqual(service.writes, [])
+        self.assertEqual(self.count_rows("runs"), 0)
+        self.assertEqual(self.count_rows("jobs"), 0)
+
+    def test_each_file_thread_only_uses_its_own_sheets_service(self):
+        links = [self.file_link(f"file-{number}") for number in range(4)]
+        board_service = self.make_board(links)
+        shared = {f"file-{number}": {"Final": complaint_rows(1, f"file-{number}")} for number in range(4)}
+        file_services = [FakeService(shared) for _ in range(2)]
+
+        summary, error = self.run_the_board(board_service, file_services, workers=1)
+
+        self.assertIsNone(error)
+        self.assertEqual(summary["done"], 4)
+        for service in file_services:
+            self.assertEqual(len(service.threads), 1)

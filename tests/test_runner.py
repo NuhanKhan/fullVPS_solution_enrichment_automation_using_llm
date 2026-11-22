@@ -10,7 +10,7 @@ from psycopg_pool import ConnectionPool
 from enrichment.db import apply_schema
 from enrichment.job_queue import add_jobs, create_run, run_output, run_progress
 from enrichment.pipeline import resume_run
-from enrichment.runner import run_workers
+from enrichment.runner import CostGate, run_workers
 from enrichment.store import load_ocr_text, save_extract
 
 TEST_DATABASE_URL = os.getenv("TEST_DATABASE_URL")
@@ -385,3 +385,44 @@ class TestRunWorkers(unittest.TestCase):
         self.assertEqual(self.output_row_indexes(run_id), [2, 4, 5])
         self.assertEqual(self.run_status(run_id), "finished")
         self.assertEqual(summary["failed"], 1)
+
+    def test_on_progress_sees_every_finished_job_and_the_run_total(self):
+        rows = make_rows(30)
+        seen = []
+        run_id = self.make_run(rows)
+
+        summary, error = run_workers(
+            self.pool, None, FakeOpenRouter(), PROMPTS, EXPERT, run_id, 3,
+            lookup_enabled=False, redo_changed=False, max_cost=None,
+            on_progress=lambda done, total: seen.append((done, total)),
+        )
+
+        self.assertIsNone(error)
+        self.assertEqual(sorted(done for done, total in seen), list(range(1, 31)))
+        self.assertEqual({total for done, total in seen}, {30})
+        self.assertEqual(summary["processed"], 30)
+
+    def test_a_shared_gate_stops_a_run_at_the_board_cost_total(self):
+        gate = CostGate(0.01)
+        run_id = self.make_run(make_rows(5))
+
+        summary, error = run_workers(
+            self.pool, None, FakeOpenRouter(), PROMPTS, EXPERT, run_id, 1,
+            lookup_enabled=False, redo_changed=False, max_cost=None, gate=gate,
+        )
+
+        self.assertIsNone(error)
+        self.assertTrue(summary["stopped_early"])
+        self.assertEqual(summary["processed"], 1)
+        self.assertAlmostEqual(gate.total(), COST_PER_CALL, places=4)
+
+        second_run_id = self.make_run(make_rows(5))
+        second_summary, second_error = run_workers(
+            self.pool, None, FakeOpenRouter(), PROMPTS, EXPERT, second_run_id, 1,
+            lookup_enabled=False, redo_changed=False, max_cost=None, gate=gate,
+        )
+
+        self.assertIsNone(second_error)
+        self.assertTrue(second_summary["stopped_early"])
+        self.assertEqual(second_summary["processed"], 0)
+        self.assertEqual(self.run_status(second_run_id), "stopped")

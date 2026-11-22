@@ -62,6 +62,16 @@ OUTPUT_TAB_PATTERN = "Output run {run_id}"
 COMPLAINT_LINK_COLUMN = "Complaint Link"
 WRITE_EVERY_ROWS = 10
 
+# Job board: the week tab holds one row per expert file. Only NOT STARTED rows are picked up.
+BOARD_FILES = 5  # files processed at the same time on the board
+BOARD_PROGRESS_EVERY_JOBS = 25  # one Progress cell write per this many finished jobs
+BOARD_OUTPUT_TAB = "Output"
+EXPERT_MAP_PATH = "prompts/expert_map.csv"
+BOARD_STATUS_WAITING = "NOT STARTED"
+BOARD_STATUS_RUNNING = "IN PROGRESS"
+BOARD_STATUS_DONE = "DONE"
+BOARD_STATUS_ERROR = "ERROR"
+
 # Local paths
 OUTPUT_DIR = "output"
 PROMPTS_DIR = "prompts"

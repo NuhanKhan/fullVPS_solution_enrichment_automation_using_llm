@@ -41,6 +41,83 @@ def quote_tab(tab: str) -> str:
 
     return "'" + tab.replace("'", "''") + "'"
 
+
+def column_letter(index: int) -> str:
+    """The A1 column name of a zero based column index: 0 -> A, 26 -> AA."""
+
+    letters = ""
+    number = index + 1
+    while number > 0:
+        number, remainder = divmod(number - 1, 26)
+        letters = chr(65 + remainder) + letters
+    return letters
+
+
+def get_sheet_links(service: Resource, sheet_id: str, range_name: str) -> tuple[list[list] | None, str | None]:
+    """The hyperlink of every cell in a range, aligned with the values grid.
+
+    The values API returns only the text of a cell; a link such as "Open file" is kept as a
+    hyperlink and needs includeGridData. A cell without a link comes back as "".
+    """
+
+    try:
+        grid = service.spreadsheets().get(
+            spreadsheetId=sheet_id,
+            ranges=[range_name],
+            includeGridData=True,
+            fields="sheets.data.rowData.values(hyperlink)",
+        ).execute()
+    except GOOGLE_ERRORS as e:
+        logging.error(f"Error reading links in {range_name}: {e}")
+        return (None, str(e))
+
+    rows = []
+    for sheet in grid.get("sheets", []):
+        for data in sheet.get("data", []):
+            for row_data in data.get("rowData", []):
+                links = []
+                for cell in row_data.get("values", []):
+                    links.append(cell.get("hyperlink", ""))
+                rows.append(links)
+    return (rows, None)
+
+
+def update_cell(service: Resource, sheet_id: str, tab: str, row_index: int, column_index: int,
+                value: str) -> tuple[bool | None, str | None]:
+    """Write one cell. Returns (True, None) or (None, error)."""
+
+    range_name = f"{quote_tab(tab)}!{column_letter(column_index)}{row_index}"
+    try:
+        service.spreadsheets().values().update(
+            spreadsheetId=sheet_id,
+            range=range_name,
+            valueInputOption="RAW",
+            body={"values": [[value]]},
+        ).execute()
+    except GOOGLE_ERRORS as e:
+        logging.error(f"Error writing {range_name}: {e}")
+        return (None, str(e))
+    return (True, None)
+
+
+def update_row(service: Resource, sheet_id: str, tab: str, row_index: int,
+               values: list) -> tuple[bool | None, str | None]:
+    """Write one row from column A. Returns (True, None) or (None, error)."""
+
+    range_name = f"{quote_tab(tab)}!A{row_index}"
+    try:
+        service.spreadsheets().values().update(
+            spreadsheetId=sheet_id,
+            range=range_name,
+            valueInputOption="RAW",
+            body={"values": [values]},
+        ).execute()
+    except GOOGLE_ERRORS as e:
+        logging.error(f"Error writing row {row_index} of {tab}: {e}")
+        return (None, str(e))
+    return (True, None)
+
+
 def get_tabs(service: Resource, sheet_id: str) -> tuple[list[dict] | None, str | None]:
     """List tabs in sheet order. Returns ([{"title", "sheetId"}, ...], None) or (None, error)."""
 
