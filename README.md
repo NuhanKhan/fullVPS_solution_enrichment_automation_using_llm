@@ -96,6 +96,44 @@ plan for prompt 9f3bd9581a55: 248 rows, 60 cached (free), 180 prompt changed, 8 
 
 The estimate is rough: $0.012 per row that needs the LLM (`ESTIMATED_COST_PER_ROW` in `enrichment/config.py`, the average of past runs). Use `--max-cost` when it matters.
 
+## Running on a server
+
+The VPS runs everything in Docker: PostgreSQL in the `db` service, the pipeline in the `app` image built from this repo. The database data lives in the `pgdata` Docker volume, so it survives restarts and image rebuilds. Secrets stay outside the image and are mounted at run time.
+
+```
+git clone <repo> && cd enrichment_automation_using_llm
+cp .env.example .env                     # fill in the keys, as in Setup
+# copy service_account.json into the repo folder
+docker compose up -d db
+docker compose build app
+```
+
+Create the tables once (safe to run again):
+
+```
+docker compose run --rm --entrypoint uv app run --no-sync python db_tool.py init
+```
+
+`docker compose run --rm app <args>` runs the pipeline with the same options as `main.py`:
+
+```
+# Free plan of the first rows
+docker compose run --rm app --link "<sheet link>" --expert ariel_cohen_emergency_medicine --dry-run
+
+# Then a small paid run
+docker compose run --rm app --link "<sheet link>" --expert ariel_cohen_emergency_medicine --limit 10
+```
+
+Inside the compose network `DATABASE_URL` is `db:5432`, whatever `.env` says: the host port `5433` stays for running the code on the machine itself. The database password goes into that connection string, so keep it URL-safe (letters and digits, or percent-encode it). `./service_account.json` is mounted read-only and `./output` is mounted for exports, so both work from outside the container.
+
+`backup.sh` dumps the database to `backups/enrichment_<date>.sql.gz` and keeps the newest 14 (`BACKUP_KEEP`). Add it to cron for a nightly dump at 03:15:
+
+```
+15 3 * * * cd /srv/enrichment_automation_using_llm && ./backup.sh >> backups/backup.log 2>&1
+```
+
+The dumps hold client case data; `backups/` is git-ignored. Copying them somewhere off the server is a separate step.
+
 ## The input sheet
 
 The input tab needs a header row with a `Complaint Link` column. Every other column is ignored. Rows whose link is empty or not a URL are skipped.

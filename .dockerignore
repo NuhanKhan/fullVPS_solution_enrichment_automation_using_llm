@@ -1,0 +1,35 @@
+# Secrets and client data: mounted at run time, never in the image or the build context
+.env
+.env.*
+service_account.json
+*service_account*.json
+*service-account*.json
+.cache/
+private/
+tasks/
+output/
+backups/
+
+# Version control, virtualenv and tool caches
+.git
+.gitignore
+.worktrees/
+.venv/
+.ruff_cache/
+__pycache__/
+*.py[oc]
+.claude/
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# Senior and junior notes, not part of the image
+CLAUDE.md
+JUNIOR-QUESTIONS.md
+
+# Docker files themselves
+Dockerfile
+.dockerignore
+docker-compose.yml
+backup.sh
