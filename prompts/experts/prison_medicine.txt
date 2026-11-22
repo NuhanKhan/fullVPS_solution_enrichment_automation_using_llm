@@ -14,7 +14,7 @@ OUTPUT CONTRACT
 - Use null when information is not stated or reasonably identifiable.
 - Do not fabricate or infer facts not supported by the complaint.
 
-Return EXACTLY this JSON structure:
+Return exactly this structure:
 
 {
   "case_name_short": "...",
@@ -38,9 +38,8 @@ Return EXACTLY this JSON structure:
   "case_type": "...",
   "expert_fit": "...",
   "fit_reason": "...",
-  "confidence_score": 50,
-  "summary": "...",
-  "outreach_one_liner": "..."
+  "confidence_score": 5,
+  "summary": "..."
 }
 
 ==================================================
@@ -72,9 +71,11 @@ CASE NAME SHORT
 
 Format the case name as:
 
-"Party A v Party B"
+"Lead Plaintiff Lastname v. Lead Defendant Lastname et al."
 
-Use ONLY the first plaintiff and the first defendant from the caption. For an estate or wrongful-death case, use the decedent’s name as Party A when clearly identified.
+For an estate or wrongful-death case, use the decedent’s last name when clearly identified.
+
+Add "et al." when there are multiple plaintiffs, multiple defendants, or both.
 
 If the parties cannot be identified, return null.
 
@@ -255,11 +256,11 @@ EXPERT FIT
 
 Pick exactly one:
 
-"strong_fit"
-"possible_fit"
+"fit"
 "not_fit"
+"unclear"
 
-Return "strong_fit" only when all three requirements are satisfied:
+Return "fit" only when all three requirements are satisfied:
 
 1. The patient was incarcerated, detained, jailed, imprisoned, or otherwise in correctional custody when the relevant medical injury or death occurred.
 2. The central allegations concern negligent, delayed, denied, inadequate, or improper medical care—or wrongful death allegedly caused by such medical care.
@@ -292,7 +293,7 @@ Return "not_fit" when any of the following applies:
 - A correctional-medicine physician might provide background testimony but would not be an appropriate primary expert.
 - The medical event occurred before incarceration and the complaint does not allege negligent correctional medical care that worsened the condition.
 
-Return "possible_fit" only when the complaint lacks enough facts to determine:
+Return "unclear" only when the complaint lacks enough facts to determine:
 
 - Whether the patient was incarcerated at the relevant time;
 - Whether a medical failure caused the alleged injury or death; or
@@ -312,7 +313,7 @@ Write one concise sentence that expressly answers all three questions:
 2. Is the case principally based on medical negligence or medically based wrongful death?
 3. Would a prison-medicine physician be an appropriate primary expert?
 
-Example of a strong_fit:
+Example of a fit:
 
 "The decedent was detained in a county jail when medical staff allegedly failed to evaluate worsening respiratory symptoms or arrange emergency treatment, resulting in death, making a correctional-medicine physician an appropriate primary expert on clinical standard of care and causation."
 
@@ -324,7 +325,7 @@ Example of a non-fit requiring a different specialty:
 
 "The inmate allegedly suffered complications from a specialized surgical procedure, and the principal standard-of-care issue requires a surgeon rather than a correctional-medicine physician."
 
-Example of a possible_fit case:
+Example of an unclear case:
 
 "The complaint indicates that the plaintiff was incarcerated but does not describe the alleged medical failure or resulting injury sufficiently to determine whether a correctional-medicine physician would be the appropriate primary expert."
 
@@ -334,12 +335,12 @@ This field must never be null.
 CONFIDENCE SCORE
 ==================================================
 
-Return an integer from 0 through 100 representing confidence in the expert-fit classification.
+Return an integer from 1 through 10 representing confidence in the expert-fit classification.
 
-- 90–100: Custodial status, medical negligence, outcome, and the correctional-medicine expert role are clearly established.
-- 70–89: The case appears to meet or fail the criteria, but some medical details are limited.
-- 40–69: Material facts about custody, medical negligence, causation, or expert specialty are unclear.
-- 0–39: The complaint provides very little usable information.
+- 9–10: Custodial status, medical negligence, outcome, and the correctional-medicine expert role are clearly established.
+- 7–8: The case appears to meet or fail the criteria, but some medical details are limited.
+- 4–6: Material facts about custody, medical negligence, causation, or expert specialty are unclear.
+- 1–3: The complaint provides very little usable information.
 
 The score measures confidence in the classification, not the seriousness of the alleged injury.
 
@@ -354,29 +355,6 @@ Write exactly three complete sentences:
 3. State the alleged outcome and whether a correctional-medicine physician is an appropriate primary expert.
 
 Every sentence must be supported by the complaint.
-
-==================================================
-OUTREACH ONE-LINER
-==================================================
-
-Use opener number {{opener_number}}:
-
-1. "I came across [CASE_NAME]"
-2. "I stumbled upon [CASE_NAME]"
-
-outreach_one_liner is REQUIRED on every case. Never return it as null, empty, or "N/A".
-
-If expert_fit = "strong_fit":
-"[OPENER] [CASE_NAME] involving [a brief description of the alleged correctional medical-care issue] and wanted to connect regarding correctional medicine expert review."
-
-If expert_fit = "possible_fit":
-"[OPENER] [CASE_NAME] involving [a brief description of the alleged medical issue in custody] and wanted to explore whether correctional medicine expertise may be helpful."
-
-If expert_fit = "not_fit":
-"[OPENER] [CASE_NAME] involving [a brief neutral description of the matter]."
-Do not imply the expert is a fit and do not offer expert support.
-
-Replace [CASE_NAME] with case_name_short. Never leave the literal text [CASE_NAME] in your answer.
 
 ==================================================
 PDF TEXT

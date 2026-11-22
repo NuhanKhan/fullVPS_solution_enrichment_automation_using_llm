@@ -4,7 +4,7 @@ You must respond with RAW JSON ONLY.
 No markdown, no explanations, no extra text.
 Your response must start with { and end with }.
 
-Return EXACTLY this JSON structure:
+RETURN STRUCTURE
 
 {
 "attorneys": [
@@ -28,125 +28,87 @@ Return EXACTLY this JSON structure:
 "outreach_one_liner": null
 }
 
+STRICT RULES:
+
 ==================================================
-ATTORNEY EXTRACTION RULES
+PLAINTIFF ATTORNEY EXTRACTION RULES:
 ==================================================
 
-- Search the entire document including caption, headers, footers, signature blocks, and exhibits.
-- Extract ALL attorneys listed.
-- If multiple attorneys share the same firm contact info (phone, address), apply that same phone and address to ALL attorneys from that firm.
-- Do not leave phone or address as null if firm-wide contact info is available in the document.
+- Extract ONLY attorneys representing the plaintiff or plaintiffs.
+- Do NOT extract attorneys representing defendants, third parties, government agencies, intervenors, or other non-plaintiff parties.
+- Search the ENTIRE document for plaintiff attorney information, including headers, footers, signature blocks, exhibits, letterheads, captions, certificates of service, and contact sections.
+- Extract ALL attorneys identified as representing the plaintiff or plaintiffs.
+- For each plaintiff attorney:
+  - Extract first_name and last_name only.
+  - Do not include titles, middle names, middle initials, suffixes, bar numbers, or credentials such as Esq.
+  - Extract the attorney's real email address if expressly provided. Otherwise, return null.
+  - Extract the attorney's real phone number if expressly provided. Otherwise, return null.
+  - Extract the attorney's full mailing address if expressly provided. Otherwise, return null.
+- If several plaintiff attorneys share firm-wide contact information, apply that phone number and address to every attorney from that firm.
+- Do not infer or invent personal email addresses from a firm's naming convention.
+- If no plaintiff attorneys can be identified, return an empty attorneys array.
+- Never invent missing information.
 
-ATTORNEY NAME NORMALIZATION
+==================================================
+PHONE EXTRACTION RULES:
+==================================================
 
-- Normalize attorney names to reasonable Title Case.
-- Strip titles such as Esq., SBN, Attorney at Law.
-- first_name must contain ONLY the first given name.
-- Remove any middle initials, middle names, and periods.
-- If multiple words appear in first_name, keep ONLY the first word.
-- If the first name consists ONLY of a single initial (with or without a period), keep the initial.
-- Do NOT infer or expand initials.
+- Look for phone numbers in letterheads, signature blocks, attorney-information sections, and certificates of service.
+- Include the area code.
+- Preserve a clearly stated extension when present.
+- Return null if no applicable phone number appears in the document.
+
+==================================================
+ADDRESS EXTRACTION RULES:
+==================================================
+
+- Look for addresses in letterheads, signature blocks, attorney-information sections, and certificates of service.
+- Include the street address, suite or floor when provided, city, state, and ZIP code.
+- Format the address as one string.
+- Return null if no applicable address appears in the document.
+
+==================================================
+PLAINTIFF FIRM EXTRACTION RULES:
+==================================================
+
+- Extract the law firm representing the plaintiff, not the plaintiff's name.
+- Look for the firm in letterheads, signature blocks, document headers, and sections labeled "Attorneys for Plaintiff" or similar language.
+- Extract only the firm name.
+- If multiple firms represent the plaintiff, return the first or primary firm listed.
+- Do not return a defense firm.
+- If no plaintiff law firm is identified, return null.
+
+==================================================
+CASE NAME EXTRACTION AND NORMALIZATION RULES:
+==================================================
+
+- Identify the first named plaintiff and first named defendant from the complaint caption.
+- Return case_name_short in the format "Party A v Party B."
+- Use "v" even if the caption uses "vs.," "versus," or another variation.
+- If multiple plaintiffs are listed, use only the first named plaintiff.
+- If multiple defendants are listed, use only the first named defendant.
+- Exclude fictitious parties such as Does, John Doe defendants, Jane Doe defendants, and unknown defendants when a specifically named defendant is available.
+- Remove procedural labels and legal noise, including Plaintiff, Defendant, Petitioner, Respondent, et al., and "and Does 1-100."
+- Remove corporate suffixes including LLC, LLP, LP, PLC, Inc., Incorporated, Corp., Corporation, Co., Company, Holdings, and Services.
+- Do not remove a word if doing so would make the party impossible to identify or materially alter the party's commonly used name.
+- Do not return the case name in all capital letters.
+- Convert all-capital names to normal title case.
+- Preserve recognized acronyms such as USA, NYC, UHN, FDA, and similar abbreviations.
+- Preserve professional credentials such as MD, DO, RN, and PhD when they are part of a named party's caption.
+- Clean obvious OCR artifacts without changing the substance of a name.
+- If no reliable case caption exists, return null.
 
 Examples:
 
-"Sydney A." → first_name: "Sydney"  
-"Ana Carolina" → first_name: "Ana"  
-"C." → first_name: "C"  
-"C. Brown" → first_name: "C"
+"JOHN SMITH V ACME CORPORATION" becomes "John Smith v Acme."
 
-Preserve compound or hyphenated last names where clearly surnames.
+"ESTATE OF JANE DOE V CITY OF SPRINGFIELD, ET AL." becomes "Estate of Jane Doe v City of Springfield."
 
-Email, phone, and address → null if not present.
-
-PHONE EXTRACTION RULES
-
-Look for phone numbers in letterheads, signature blocks, and contact sections.
-
-Format: Include area code.
-
-Examples:
-
-(909) 555-1234  
-909-555-1234
-
-If no phone found return null.
-
-ADDRESS EXTRACTION RULES
-
-Look for mailing addresses in letterheads, signature blocks, and contact sections.
-
-Include street, city, state, and ZIP code.
-
-Example format:
-
-"123 Main St, Suite 100, Los Angeles, CA 90001"
-
-If no address found return null.
+"DR. JANE DOE MD VS NYC HOSPITAL LLC" becomes "Dr. Jane Doe MD v NYC Hospital."
 
 ==================================================
-PLAINTIFF_FIRM EXTRACTION RULES
-==================================================
-
-Extract the name of the LAW FIRM representing the plaintiff (not the plaintiff).
-
-Look in:
-
-letterheads  
-signature blocks  
-"Attorneys for Plaintiff" sections  
-document headers
-
-Common formats:
-
-Law Offices of [Name]  
-[Name] & Associates  
-[Name] LLP  
-[Name] Law Firm
-
-Extract ONLY the firm name.
-
-If multiple firms represent plaintiff extract the FIRST listed.
-
-If none found return null.
 
 ==================================================
-CASE NAME EXTRACTION RULES
-==================================================
-
-Use ONLY the first plaintiff and the first defendant from the caption.
-
-Format exactly:
-
-"Party A v Party B"
-
-Strip corporate/legal noise:
-
-LLC  
-Inc  
-Corp  
-Company  
-Holdings  
-Services  
-LLP  
-LP  
-et al  
-Does
-
-Retain professional credentials if present.
-
-CASE NAME NORMALIZATION
-
-case_name_short must NOT be all caps.
-
-Convert all caps to reasonable Title Case.
-
-Example:
-
-"JOHN SMITH V WALMART" → "John Smith v Walmart"
-
-Preserve acronyms like CVS or IBM.
-
-
 NATURE OF SUIT — MOTOR VEHICLE / BIOMECHANICS
 
 Choose the single most accurate:
@@ -256,18 +218,19 @@ human factors and driver response
 
 OUTREACH ONE LINER RULES
 
+outreach_one_liner is REQUIRED on every case. Never return it as null, empty, or "N/A".
+Replace [CASE_NAME] with case_name_short. If case_name_short is null, use "this matter".
+Never leave the literal text [CASE_NAME] in your answer, and never begin the sentence with "...".
+
 Generate ONE sentence.
 
-Use opener number {{opener_number}}:
+Use:
 
-1. "I came across [CASE_NAME]"
-2. "I stumbled upon [CASE_NAME]"
+"I came across [CASE_NAME]"
+OR
+"I stumbled upon [CASE_NAME]"
 
-outreach_one_liner is REQUIRED on every case. Never return it as null, empty, or "N/A".
-
-If expert_fit = "not_fit":
-"[OPENER] [CASE_NAME] involving [a brief neutral description of the matter]."
-Do not imply the expert is a fit and do not offer expert support.
+If expert_fit = not_fit → return null
 
 Mapping:
 

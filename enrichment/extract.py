@@ -4,6 +4,8 @@ from enrichment.config import EXTRACT_MODEL
 from enrichment.llm import chat, parse_json_response
 from enrichment.prompt_template import fill_template
 
+OPENER_PLACEHOLDER = "{{opener_number}}"
+
 
 def pick_opener(row_index: int) -> int:
     """Alternate the two outreach openers by row, so reruns give the same sentence."""
@@ -14,7 +16,16 @@ def pick_opener(row_index: int) -> int:
 
 
 def build_extract_prompt(template: str, text: str, row_index: int) -> tuple[str | None, str | None]:
-    return fill_template(template, {"pdf_text": text, "opener_number": pick_opener(row_index)})
+    """Fill the complaint text, and the opener only for prompts that use it.
+
+    Half of the production prompts have no opener placeholder. fill_template stays strict about
+    unused values, which is what catches a typo, so the value is passed only when it is used.
+    """
+
+    values = {"pdf_text": text}
+    if OPENER_PLACEHOLDER in template:
+        values["opener_number"] = pick_opener(row_index)
+    return fill_template(template, values)
 
 
 def clean_attorneys(attorneys: list[dict]) -> list[dict]:

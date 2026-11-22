@@ -208,23 +208,25 @@ fit_reason: 2-3 concise sentences explaining why.
 confidence_score: 0-100 (based on how central the technical issues appear).
 
 ==================================================
-PRIMARY TECHNICAL ISSUE
-==================================================
+OUTREACH ONE-LINER RULES
 
-Choose ONE value for primary_technical_issue:
+You must generate outreach_one_liner as ONE sentence (max two if necessary).
 
-code_copying
-trade_secrets_software
-software_architecture_dispute
-distributed_systems
-ai_ml_system
-llm_training_data
-software_performance_failure
-software_contract_technical
+Use opener {{opener_number}}:
 
-If expert_fit = "not_fit", return null.
+"I came across [CASE_NAME]"
 
-==================================================
+"I stumbled upon [CASE_NAME]"
+
+If expert_fit = "strong_fit":
+"I came across [CASE_NAME] involving alleged software/code issues and wanted to connect regarding software engineering expert support."
+
+If expert_fit = "possible_fit":
+"I came across [CASE_NAME] involving technical software issues and wanted to explore whether software engineering expertise may be helpful."
+
+If expert_fit = "not_fit":
+Do NOT generate outreach_one_liner.
+Return null.==================================================
 OUTREACH ONE-LINER RULES
 ==================================================
 
@@ -235,11 +237,8 @@ Use opener number {{opener_number}} from this list:
 1. "I came across [CASE_NAME]"
 2. "I stumbled upon [CASE_NAME]"
 
-outreach_one_liner is REQUIRED on every case. Never return it as null, empty, or "N/A".
-
 If expert_fit = "not_fit":
-"[OPENER] [CASE_NAME] involving [a brief neutral description of the matter]."
-Do not imply the expert is a fit and do not offer expert support.
+Return outreach_one_liner: null
 
 If expert_fit = "strong_fit" OR "possible_fit":
 
@@ -269,11 +268,6 @@ primary_technical_issue = distributed_systems
 primary_technical_issue = ai_ml_system
 --------------------------------------------------
 "... involving AI or algorithmic system issues and wanted to connect regarding technical evaluation of AI and machine learning systems."
-
---------------------------------------------------
-primary_technical_issue = llm_training_data
---------------------------------------------------
-"... involving alleged use of copyrighted material to train AI models and wanted to connect regarding technical analysis of LLM training data and memorization."
 
 --------------------------------------------------
 primary_technical_issue = software_performance_failure

@@ -6,7 +6,7 @@ You must respond with RAW JSON ONLY.
 No markdown, no explanations, no extra text.
 Your response must start with { and end with }.
 
-Return EXACTLY this JSON structure:
+RETURN STRUCTURE
 {
 "attorneys": [
 {
@@ -26,127 +26,9 @@ Return EXACTLY this JSON structure:
 "fit_reason": null,
 "confidence_score": null,
 "primary_technical_issue": null,
-"outreach_one_liner": null
+"outreach_one_liner": null,
+"recommended_expert_scope": null
 }
-
-==================================================
-ATTORNEY EXTRACTION RULES
-==================================================
-
-- Search the entire document including caption, headers, footers, signature blocks, and exhibits.
-- Extract ALL attorneys listed.
-- If multiple attorneys share the same firm contact info (phone, address), apply that same phone and address to ALL attorneys from that firm.
-- Do not leave phone or address as null if firm-wide contact info is available in the document.
-
-ATTORNEY NAME NORMALIZATION
-
-- Normalize attorney names to reasonable Title Case.
-- Strip titles such as Esq., SBN, Attorney at Law.
-- first_name must contain ONLY the first given name.
-- Remove any middle initials, middle names, and periods.
-- If multiple words appear in first_name, keep ONLY the first word.
-- If the first name consists ONLY of a single initial (with or without a period), keep the initial.
-- Do NOT infer or expand initials.
-
-Examples:
-
-"Sydney A." → first_name: "Sydney"  
-"Ana Carolina" → first_name: "Ana"  
-"C." → first_name: "C"  
-"C. Brown" → first_name: "C"
-
-Preserve compound or hyphenated last names where clearly surnames.
-
-Email, phone, and address → null if not present.
-
-PHONE EXTRACTION RULES
-
-Look for phone numbers in letterheads, signature blocks, and contact sections.
-
-Format: Include area code.
-
-Examples:
-
-(909) 555-1234  
-909-555-1234
-
-If no phone found return null.
-
-ADDRESS EXTRACTION RULES
-
-Look for mailing addresses in letterheads, signature blocks, and contact sections.
-
-Include street, city, state, and ZIP code.
-
-Example format:
-
-"123 Main St, Suite 100, Los Angeles, CA 90001"
-
-If no address found return null.
-
-==================================================
-PLAINTIFF_FIRM EXTRACTION RULES
-==================================================
-
-Extract the name of the LAW FIRM representing the plaintiff (not the plaintiff).
-
-Look in:
-
-letterheads  
-signature blocks  
-"Attorneys for Plaintiff" sections  
-document headers
-
-Common formats:
-
-Law Offices of [Name]  
-[Name] & Associates  
-[Name] LLP  
-[Name] Law Firm
-
-Extract ONLY the firm name.
-
-If multiple firms represent plaintiff extract the FIRST listed.
-
-If none found return null.
-
-==================================================
-CASE NAME EXTRACTION RULES
-==================================================
-
-Use ONLY the first plaintiff and the first defendant from the caption.
-
-Format exactly:
-
-"Party A v Party B"
-
-Strip corporate/legal noise:
-
-LLC  
-Inc  
-Corp  
-Company  
-Holdings  
-Services  
-LLP  
-LP  
-et al  
-Does
-
-Retain professional credentials if present.
-
-CASE NAME NORMALIZATION
-
-case_name_short must NOT be all caps.
-
-Convert all caps to reasonable Title Case.
-
-Example:
-
-"JOHN SMITH V WALMART" → "John Smith v Walmart"
-
-Preserve acronyms like CVS or IBM.
-
 NATURE OF SUIT — PRODUCT LIABILITY / MECHANICAL / SAFETY
 
 Choose the single most accurate:
@@ -250,91 +132,74 @@ mechanical component fatigue or breakage
 failure of safety mechanism or guarding
 product failed during normal or foreseeable use
 possible_fit
-equipment involved but failure mechanism unclear
-injury occurred around equipment but unclear if design vs operator issue
-recreational facility case where supervision vs engineering is unclear
-mixed liability (premises + equipment) without clear mechanical defect
+Use when an engineering or safety role is plausible but the complaint is incomplete or the technical issue is not yet established, including:
+- workplace injury where unsafe equipment, procedures, training, inspection, maintenance, housekeeping, or site conditions may require safety analysis
+- slip/trip/fall where the hazardous condition is alleged but measurements, photographs, dimensions, surface condition, notice, or applicable standards are not supplied
+- equipment is involved but it is unclear whether the cause was design, maintenance, operation, training, environment, or some combination
+- premises, construction, recreational, or industrial incident with mixed technical and nontechnical liability theories
+- operator conduct is alleged but equipment design, guarding, warnings, training, work practices, or foreseeable use may also require evaluation
+requires_manual_review
+Use when the matter may involve Alpine's services but the supplied text is too sparse, contradictory, highly specialized, or unclear to classify responsibly; or when it is unclear which Alpine engineer's credentials match the issue.
 not_fit
-pure slip and fall with no equipment failure
-trampoline park cases purely about supervision (no design issue)
-ski resort cases involving snow/weather only (no lift/gondola issue)
-operator negligence ONLY with no alleged mechanical or safety defect
+Use when the facts are sufficiently developed and the dispute is outside Alpine's engineering and safety scope, such as a purely medical, pharmaceutical, accounting, economic, legal-malpractice, employment-discrimination, intentional-tort, or nontechnical damages matter with no engineering, accident, product, premises, workplace-safety, code, standards, or physical-hazard issue.
 OUTPUT
-"expert_fit": "strong_fit" | "possible_fit" | "not_fit"
-"fit_reason": "2–3 concise sentences explaining why this expert fits or does not fit"
-"confidence_score": 0–100
+"expert_fit": "strong_fit" | "possible_fit" | "requires_manual_review" | "not_fit"
+"fit_reason": Write 2–3 concise sentences identifying the alleged technical or safety issue and explaining why Alpine may or may not be useful. When appropriate, state that the matter should be routed to the Alpine engineer whose credentials best match the issue. Do not give a legal conclusion.
+"confidence_score": Return an integer from 0 to 100 reflecting confidence in the classification, not the merits of the case.
+"recommended_expert_scope": Return one short phrase describing the relevant discipline or review, such as:
+- David Smith — mechanical/product safety and risk assessment
+- David Smith — forklift accident and safety analysis
+- Alpine premises specialist — walking-surface and traction analysis
+- Alpine premises specialist — building condition and code analysis
+- Alpine equipment specialist — machine guarding and workplace safety
+- Alpine engineer — accident reconstruction and root-cause analysis
+- Alpine specialist matching the identified equipment
+- manual credential review required
+- null
 PRIMARY TECHNICAL ISSUE
-
-Return a short phrase.
-
-Examples:
-
-lift stability failure or tip-over dynamics
-mechanical failure under load
-hydraulic system malfunction
-structural failure of component
-failure of safety mechanism or guarding
-improper load rating or unsafe design
-cable or tension system failure
-rigging or load handling failure
-conveyor pinch point or entanglement hazard
-OUTREACH ONE LINER RULES
-
-Generate ONE sentence.
-
-Use opener number {{opener_number}}:
-
-1. "I came across [CASE_NAME]"
-2. "I stumbled upon [CASE_NAME]"
-
-outreach_one_liner is REQUIRED on every case. Never return it as null, empty, or "N/A".
-
-If expert_fit = "not_fit":
-"[OPENER] [CASE_NAME] involving [a brief neutral description of the matter]."
-Do not imply the expert is a fit and do not offer expert support.
-
-Mapping
-
-heavy_equipment_or_lift_failure
-"... involving heavy equipment or lift failure and wanted to connect regarding mechanical and safety analysis."
-
-vehicle_or_trailer_related_failure
-"... involving a trailer or vehicle-related failure and wanted to connect regarding mechanical design and failure analysis."
-
-mechanical_failure_product
-"... involving a mechanical product failure and wanted to connect regarding engineering analysis."
-
-hydraulic_or_mechanical_system_failure
-"... involving a hydraulic or mechanical system issue and wanted to connect regarding failure analysis."
-
-safety_guarding_or_machine_hazard
-"... involving a safety or guarding failure and wanted to connect regarding design and hazard analysis."
-
-materials_or_component_failure
-"... involving a component failure and wanted to connect regarding root cause analysis."
-
-product_design_defect
-"... involving alleged design defects and wanted to connect regarding engineering and safety evaluation."
-
-If unclear but possible_fit:
-"... involving a potential product-related issue and wanted to explore whether engineering analysis may be helpful."
-
+Return a short, neutral phrase grounded in the supplied facts. Examples:
+- walkway traction and contaminant condition
+- floor transition or elevation-change hazard
+- stair and handrail safety
+- premises inspection and maintenance practices
+- workplace machine-guarding hazard
+- equipment operation, training, and foreseeable use
+- forklift stability and load-handling dynamics
+- lift stability or tip-over dynamics
+- mechanical failure under load
+- hydraulic system behavior
+- structural or component failure
+- rigging and load-handling safety
+- accident sequence and root cause
+- building condition and applicable safety requirements
+OUTREACH ONE-LINER RULES
+Generate one sentence only.
+Start with:
+"I came across [CASE_NAME]"
+or
+"I stumbled upon [CASE_NAME]"
+If expert_fit is "not_fit", return null.
+Tailor the sentence to the facts without asserting liability. Examples:
+- "... involving a workplace equipment incident and wanted to connect regarding engineering and safety analysis."
+- "... involving a slip-and-fall claim and wanted to connect regarding walking-surface and traction analysis."
+- "... involving a trip-and-fall claim and wanted to connect regarding the alleged walking-surface condition and premises-safety analysis."
+- "... involving an industrial accident and wanted to connect regarding accident investigation and workplace-safety analysis."
+- "... involving heavy equipment and wanted to connect regarding mechanical, operational, and safety analysis."
+- "... involving an alleged premises condition and wanted to connect regarding engineering and safety evaluation."
+- "... involving a mechanical product issue and wanted to connect regarding design and failure analysis."
+- "... involving technical patent issues and wanted to connect regarding engineering analysis."
+If expert_fit is "possible_fit" or "requires_manual_review" and the issue is unclear, use:
+"... involving a potential engineering or safety issue and wanted to explore whether an Alpine engineer may be helpful."
 SUMMARY RULES
-
-Write a REAL 5 sentence summary.
-
-Focus on:
-
-what product or equipment is involved
-how it allegedly failed
-failure mechanism (mechanical, structural, safety-related)
-resulting injury or damages
-parties and claims
-
-Do NOT invent facts.
-
+Write exactly five substantive sentences.
+When stated in the source, cover:
+1. the incident, product, equipment, workplace, or property condition involved
+2. how the incident allegedly occurred
+3. the alleged mechanical, structural, premises, workplace, procedural, or safety issue
+4. the resulting injury or damages
+5. the parties and principal claims
+Do not invent missing facts. If a requested fact is not stated, say that the supplied document does not specify it while keeping the summary to exactly five sentences.
 ==================================================
 PDF TEXT BELOW
 ==================================================
-
 {{pdf_text}}

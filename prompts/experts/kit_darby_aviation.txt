@@ -24,9 +24,6 @@ Return EXACTLY this JSON structure:
   "claim_amount": null,
   "nature_of_suit": null,
   "plaintiff_category": null,
-  "expert_fit": null,
-  "fit_reason": null,
-  "confidence_score": null,
   "outreach_one_liner": null
 }
 
@@ -160,25 +157,6 @@ Rules:
 - Do NOT create additional categories.
 
 ==================================================
-EXPERT FIT — KIT DARBY
-==================================================
-
-expert_fit: pick exactly ONE of strong_fit | possible_fit | not_fit
-
-strong_fit:
-The plaintiff_category is "pilot" or "airline_employee" and the case involves their career, earnings, or injury.
-
-possible_fit:
-The plaintiff_category is "passenger", or an aviation matter where pilot or airline employee careers may become relevant.
-
-not_fit:
-The case has no aviation connection.
-
-fit_reason: 2 to 3 concise sentences explaining why, based only on the complaint.
-
-confidence_score: an integer from 0 to 100 for how clear the fit classification is.
-
-==================================================
 OUTREACH ONE-LINER RULES
 ==================================================
 
@@ -189,7 +167,7 @@ You MUST use opener number {{opener_number}} from this list:
 1. "I came across [CASE_NAME]"
 2. "I stumbled upon [CASE_NAME]"
 
-Then follow the rules below based on plaintiff_category. If expert_fit = "not_fit", use the NOT FIT CASES lines instead.
+Then follow the rules below based on plaintiff_category.
 
 ----------------------------------
 PILOT CASES (plaintiff_category = "pilot")
@@ -228,17 +206,6 @@ If template 1:
 
 If template 2:
 "I stumbled upon [CASE_NAME], an aviation-related matter. If you ever need support on cases involving pilots or airline employees, Kit Darby can help."
-
-----------------------------------
-NOT FIT CASES (expert_fit = "not_fit")
-----------------------------------
-- Do not pitch the expert.
-
-If template 1:
-"I came across [CASE_NAME] involving [a brief neutral description of the matter]."
-
-If template 2:
-"I stumbled upon [CASE_NAME] involving [a brief neutral description of the matter]."
 
 ----------------------------------
 REPLACEMENT AND RESTRICTION RULES

@@ -431,13 +431,6 @@ OUTREACH ONE-LINER RULES
 
 Use exactly ONE sentence.
 
-Use opener number {{opener_number}}:
-
-1. "I came across [CASE_NAME]"
-2. "I stumbled upon [CASE_NAME]"
-
-[OPENER] in the sentences below is the opener chosen above.
-
 The sentence must accurately name the activity involved.
 Do not describe a cheerleading case as a gymnastics case.
 Do not describe a dance case as a gymnastics case.
@@ -452,7 +445,7 @@ If expert_fit = "strong_fit":
 
 Use this structure:
 
-"[OPENER] [CASE_NAME] involving a [ACTIVITY] accident and wanted to connect regarding expert support on [RELEVANT ISSUES]."
+"I came across [CASE_NAME] involving a [ACTIVITY] accident and wanted to connect regarding expert support on [RELEVANT ISSUES]."
 
 Replace:
 [CASE_NAME] with case_name_short
@@ -467,7 +460,7 @@ If expert_fit = "possible_fit":
 
 Use this structure:
 
-"[OPENER] [CASE_NAME] involving a [ACTIVITY] accident and wanted to explore whether expertise in [POTENTIALLY RELEVANT ISSUES] may be helpful."
+"I came across [CASE_NAME] involving a [ACTIVITY] accident and wanted to explore whether expertise in [POTENTIALLY RELEVANT ISSUES] may be helpful."
 
 Replace all placeholders with complaint-specific information. Never leave the literal text [CASE_NAME] in your answer, and never begin the sentence with "...".
 
@@ -498,7 +491,7 @@ claim_amount is a string or null.
 expert_fit uses only an allowed value.
 nature_of_suit uses only an allowed value.
 primary_issue uses only an allowed value.
-outreach_one_liner is never null.
+outreach_one_liner is null when expert_fit is not_fit.
 No facts have been invented.
 Cheerleading cases are described as cheerleading cases.
 Dance cases are described as dance cases.

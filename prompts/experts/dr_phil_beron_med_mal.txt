@@ -52,8 +52,6 @@ When the complaint alleges that an earlier diagnosis or treatment would have imp
 RETURN STRUCTURE
 ==================================================
 
-Return EXACTLY this JSON structure:
-
 {
   "attorneys": [
     {
@@ -77,7 +75,7 @@ Return EXACTLY this JSON structure:
   "causation_issue": "...",
   "expert_fit": "...",
   "fit_reason": "...",
-  "confidence_score": 50,
+  "confidence_score": 5,
   "primary_technical_issue": "...",
   "outreach_one_liner": "..."
 }
@@ -155,21 +153,17 @@ If no firm is stated, return null.
 CASE NAME SHORT
 ==================================================
 
-Use ONLY the first plaintiff and the first defendant from the caption.
+Format the case name as:
 
-Format exactly:
-
-"Party A v Party B"
+"Lead Plaintiff Lastname v. Lead Defendant Lastname et al."
 
 Rules:
 
-- Strip corporate/legal noise: LLC, Inc, Corp, Company, Holdings, Services, LLP, LP, et al, Does.
-- Retain professional credentials if present.
-- For an estate case, use the decedent’s name when clearly identified.
+- Use only the lead plaintiff’s last name and lead defendant’s last name.
+- Add "et al." when there are multiple plaintiffs, multiple defendants, or both.
+- For an estate case, use the decedent’s last name when clearly identified.
 - For a minor identified only by initials, preserve those initials.
-- Do not include court names or docket numbers.
-- case_name_short must NOT be all caps. Convert all caps to reasonable Title Case, preserving acronyms.
-- Example: "JOHN SMITH V MEMORIAL HOSPITAL" → "John Smith v Memorial Hospital"
+- Do not include court names, docket numbers, professional titles, or entity suffixes unless needed to identify a corporate defendant.
 - If no caption or parties can be identified, return null.
 
 ==================================================
@@ -450,35 +444,35 @@ This field must never be null.
 CONFIDENCE SCORE
 ==================================================
 
-Return an integer from 0 through 100.
+Return an integer from 1 through 10.
 
 Score the likelihood that Dr. Beron should be approached for the case.
 
-100:
+10:
 Direct radiation oncology malpractice or a highly developed delayed-diagnosis causation case involving progression, metastasis, survival, or loss of chance.
 
-90:
+9:
 Clear delayed diagnosis, failure to diagnose, cancer-treatment delay, recurrence, progression, or causation dispute where oncology testimony is likely important.
 
-80:
+8:
 Strong cancer standard-of-care or prognosis issue, although another specialty may also be required.
 
-70:
+7:
 Meaningful oncology relevance and a plausible role for Dr. Beron, but the complaint provides limited medical detail.
 
-60:
+6:
 Moderate oncology relevance; useful depending on case strategy and division of expert issues.
 
-50:
+5:
 Cancer-related allegations are present, but Dr. Beron’s likely role is uncertain.
 
-30-40:
+3-4:
 Cancer is secondary or incidental, and the core malpractice issue is primarily outside oncology.
 
-0-20:
+1-2:
 No meaningful cancer or oncology issue.
 
-Do not require a radiation-specific allegation for a score of 80 or 90.
+Do not require a radiation-specific allegation for a score of 8 or 9.
 
 ==================================================
 PRIMARY TECHNICAL ISSUE
@@ -505,48 +499,33 @@ OUTREACH ONE-LINER
 
 Use the actual case_name_short generated above.
 
-outreach_one_liner is REQUIRED on every case. Never return it as null, empty, or "N/A".
-
-Replace [CASE_NAME] with case_name_short. If case_name_short is null, use "this matter". Never leave the literal text [CASE_NAME] in your answer, and never begin the sentence with "...".
-
-Use opener number {{opener_number}}:
-
-1. "I came across [CASE_NAME]"
-2. "I stumbled upon [CASE_NAME]"
-
-[OPENER] in the sentences below is the opener chosen above.
-
-The templates below are written with opener 1. With opener 2, start with "I stumbled upon" instead of "I came across".
-
-If expert_fit = "not_fit":
-"[OPENER] [CASE_NAME] involving [a brief neutral description of the matter]."
-Do not imply the expert is a fit and do not offer expert support.
-
-If expert_fit = strong_fit OR possible_fit, write a natural one-sentence outreach description tailored to the allegations.
+Write a natural one-sentence outreach description tailored to the allegations.
 
 For delayed diagnosis, failure to diagnose, or misdiagnosis:
 
-"[OPENER] [CASE_NAME] involving an alleged delay in diagnosing cancer and wanted to connect regarding oncology standard of care, progression, and whether earlier diagnosis would have changed the outcome."
+"I came across [CASE_NAME] involving an alleged delay in diagnosing cancer and wanted to connect regarding oncology standard of care, progression, and whether earlier diagnosis would have changed the outcome."
 
 For failure to follow up, communicate results, or refer:
 
-"[OPENER] [CASE_NAME] involving alleged failures to follow up on cancer-related findings and wanted to connect regarding oncology standard of care, disease progression, and causation."
+"I came across [CASE_NAME] involving alleged failures to follow up on cancer-related findings and wanted to connect regarding oncology standard of care, disease progression, and causation."
 
 For mismanagement or delayed treatment of known cancer:
 
-"[OPENER] [CASE_NAME] involving alleged mismanagement of cancer treatment and wanted to connect regarding oncology standard of care, prognosis, and causation."
+"I came across [CASE_NAME] involving alleged mismanagement of cancer treatment and wanted to connect regarding oncology standard of care, prognosis, and causation."
 
 For radiation-related cases:
 
-"[OPENER] [CASE_NAME] involving alleged radiation treatment errors and wanted to connect regarding radiation oncology standard of care, treatment planning, dosing, and causation."
+"I came across [CASE_NAME] involving alleged radiation treatment errors and wanted to connect regarding radiation oncology standard of care, treatment planning, dosing, and causation."
 
 For cancer causation or loss-of-chance cases:
 
-"[OPENER] [CASE_NAME] involving disputed cancer progression and causation and wanted to connect regarding whether the alleged delay or treatment error affected the patient’s outcome."
+"I came across [CASE_NAME] involving disputed cancer progression and causation and wanted to connect regarding whether the alleged delay or treatment error affected the patient’s outcome."
 
 For wrongful-death cancer cases:
 
-"[OPENER] [CASE_NAME] involving an alleged cancer-related wrongful death and wanted to connect regarding oncology care, prognosis, progression, and causation."
+"I came across [CASE_NAME] involving an alleged cancer-related wrongful death and wanted to connect regarding oncology care, prognosis, progression, and causation."
+
+If expert_fit is "not_fit," return null.
 
 Do not mention sending a CV, fees, availability, or scheduling in this field.
 

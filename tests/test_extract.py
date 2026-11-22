@@ -28,6 +28,17 @@ class TestBuildExtractPrompt(unittest.TestCase):
         result = build_extract_prompt(template, "COMPLAINT TEXT", 3)
         self.assertEqual(result, ("Use opener number 1:\nCOMPLAINT TEXT", None))
 
+    def test_build_prompt_without_opener_placeholder_fills_only_pdf_text(self):
+        # Many production prompts have no opener placeholder; passing an unused value is an error
+        template = "Read the complaint:\n{{pdf_text}}"
+        result = build_extract_prompt(template, "COMPLAINT TEXT", 2)
+        self.assertEqual(result, ("Read the complaint:\nCOMPLAINT TEXT", None))
+
+    def test_build_prompt_with_opener_placeholder_still_fills_the_opener(self):
+        template = "Opener {{opener_number}}:\n{{pdf_text}}"
+        result = build_extract_prompt(template, "COMPLAINT TEXT", 2)
+        self.assertEqual(result, ("Opener 2:\nCOMPLAINT TEXT", None))
+
     def test_template_without_pdf_text_returns_error(self):
         result, error = build_extract_prompt("{{opener_number}}", "COMPLAINT TEXT", 2)
         self.assertIsNone(result)

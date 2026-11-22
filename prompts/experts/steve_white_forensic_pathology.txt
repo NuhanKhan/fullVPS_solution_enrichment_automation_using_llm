@@ -19,10 +19,8 @@ Return EXACTLY this JSON structure:
   "summary": "WRITE_A_FACTUAL_5_SENTENCE_SUMMARY",
   "claim_amount": "EXTRACT_REAL_AMOUNT_OR_NULL",
   "nature_of_suit": "one of: wrongful_death, medical_malpractice, civil_rights, negligence, product_liability, personal_injury, nursing_home_negligence, premises_liability, motor_vehicle_accident, other",
-  "expert_fit": null,
-  "fit_reason": null,
-  "confidence_score": null,
-  "outreach_one_liner": "GENERATE_PERSONALIZED_OUTREACH_MESSAGE_OR_NULL"
+  "outreach_one_liner": "GENERATE_PERSONALIZED_OUTREACH_MESSAGE_OR_NULL",
+  "outreach_skip_reason": "SHORT_REASON_IF_YOU_SET_outreach_one_liner_TO_NULL_ELSE_NULL"
 }
 
 STRICT RULES:
@@ -168,29 +166,10 @@ Do not imply that the allegations have been proven.
 Use neutral language describing the type of expert support that may be relevant.
 
 ==================================================
-EXPERT FIT — DR. STEVEN WHITE
-==================================================
-
-expert_fit: pick exactly ONE of strong_fit | possible_fit | not_fit
-
-strong_fit:
-A death, autopsy, or disputed medical causation is central, and one or more approved expertise areas below clearly apply.
-
-possible_fit:
-An approved expertise area plausibly applies but the complaint gives limited facts.
-
-not_fit:
-Any case in the FAILSAFE list below.
-
-fit_reason: 2 to 3 concise sentences explaining why, based only on the complaint.
-
-confidence_score: an integer from 0 to 100 for how clear the fit classification is.
-
-==================================================
 OUTREACH ONE-LINER RULES:
 ==================================================
 
-You MUST use TEMPLATE {{opener_number}} below:
+You MUST choose EXACTLY ONE of the following templates:
 
 TEMPLATE 1:
 
@@ -212,9 +191,9 @@ Replace [CASE_NAME] with case_name_short exactly as extracted.
 
 Replace [RELEVANT_EXPERTISE] using only expertise from the approved list below.
 
-outreach_one_liner is REQUIRED on every case. Never return it as null, empty, or "N/A".
+If case_name_short is null, outreach_one_liner must be null.
 
-If no approved expertise area clearly applies: Write one neutral sentence instead: "[OPENER] [CASE_NAME] involving [a brief neutral description of the matter]." Use "I came across" when opener number {{opener_number}} is 1 and "I stumbled upon" when it is 2. Do not offer expert support.
+If no approved expertise area clearly applies, outreach_one_liner must be null.
 
 ==================================================
 APPROVED EXPERTISE LIST - DR. STEVEN WHITE:
@@ -384,16 +363,19 @@ Examples:
 FAILSAFE:
 ==================================================
 
-expert_fit is "not_fit" and the templates above are not used when:
+Set outreach_one_liner to null when:
 
 - The complaint does not involve a death, autopsy, disputed medical causation, or another issue within Dr. White's approved expertise.
 - The case concerns only nonfatal emotional, financial, contractual, employment, property, or reputational harm.
 - The connection to Dr. White's expertise is speculative or based only on the general existence of an injury.
 - The document does not provide enough facts to identify a supported expertise area.
-
-In those cases: Write one neutral sentence instead: "[OPENER] [CASE_NAME] involving [a brief neutral description of the matter]." Use "I came across" when opener number {{opener_number}} is 1 and "I stumbled upon" when it is 2. Do not offer expert support.
+- case_name_short is null.
 
 Never force a match.
+
+Whenever you set outreach_one_liner to null under this failsafe, you MUST also set outreach_skip_reason to a short phrase saying which condition applied, for example "no death or autopsy issue" or "case name not found".
+
+If you are NOT applying the failsafe, outreach_skip_reason must be null and outreach_one_liner MUST be a complete sentence. Never return a template with [CASE_NAME] or [RELEVANT_EXPERTISE] still in it, and never leave outreach_one_liner empty or "N/A" outside the failsafe.
 
 PDF TEXT BELOW:
 

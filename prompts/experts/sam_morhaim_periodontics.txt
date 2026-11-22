@@ -21,14 +21,13 @@ Return EXACTLY this JSON structure:
   "nature_of_suit": "one of: medical_malpractice, nursing_home_negligence, wrongful_death, personal_injury, negligence, premises_liability, product_liability, civil_rights, breach_of_contract, other",
   "morhaim_status": "qualified | not_qualified | requires_manual_review",
   "morhaim_match": true,
-  "expert_fit": "strong_fit | possible_fit | not_fit",
-  "confidence_score": 0,
+  "confidence": 0,
   "primary_dental_issue": "SHORT_DESCRIPTION_OR_NULL",
   "expert_scope_issue": "SHORT_DESCRIPTION_OR_NULL",
   "causation_or_damages_issue": "SHORT_DESCRIPTION_OR_NULL",
   "exclusion_detected": false,
   "exclusion_reason": "SHORT_REASON_OR_NULL",
-  "fit_reason": "NO_MORE_THAN_2_SENTENCES",
+  "qualification_reason": "NO_MORE_THAN_2_SENTENCES",
   "matched_terms": [],
   "review_flags": [],
   "outreach_one_liner": "GENERATE_PERSONALIZED_OUTREACH_MESSAGE",
@@ -313,13 +312,11 @@ Do not qualify a case merely because one keyword appears.
 
 Do not infer facts that are not present. Base the decision only on the supplied case data.
 
-expert_fit follows morhaim_status: "qualified" → strong_fit, "requires_manual_review" → possible_fit, "not_qualified" → not_fit.
-
 morhaim_match must be true only when morhaim_status is "qualified". It must be false when status is "not_qualified" or "requires_manual_review".
 
-confidence_score must be an integer from 0 through 100.
+confidence must be an integer from 0 through 100.
 
-fit_reason must be no more than two sentences.
+qualification_reason must be no more than two sentences.
 
 matched_terms must contain only terms that actually appear in or are directly supported by the supplied case data.
 
@@ -343,7 +340,7 @@ OUTREACH ONE-LINER RULES:
 
 outreach_one_liner is REQUIRED on every case. Never return it as null, empty, or "N/A".
 
-You MUST use TEMPLATE {{opener_number}} below:
+You MUST choose EXACTLY ONE of the following templates:
 
 TEMPLATE 1:
 "I came across your recent filing for [CASE_NAME] and was wondering if expert witness support in [RELEVANT_EXPERTISE] would be valuable to your team?"
@@ -405,7 +402,7 @@ FINAL JSON VALIDATION:
 - Do not include comments or trailing commas.
 - Use null as a JSON value, not the string "null".
 - morhaim_match must be a JSON boolean.
-- confidence_score must be a JSON integer.
+- confidence must be a JSON integer.
 - matched_terms and review_flags must be JSON arrays.
 - The response must start with { and end with }.
 - Do not add, omit, or rename fields from the required JSON structure.

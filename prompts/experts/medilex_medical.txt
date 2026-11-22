@@ -18,34 +18,25 @@ Return EXACTLY this JSON structure:
   "summary": "WRITE_A_REAL_5_SENTENCE_SUMMARY_OF_THIS_CASE",
   "claim_amount": "EXTRACT_REAL_AMOUNT_OR_NULL",
   "nature_of_suit": "one of: defamation, breach_of_contract, personal_injury, fraud, negligence, copyright_infringement, trademark_infringement, patent_infringement, harassment, employment_discrimination, property_damage, consumer_protection, wrongful_termination, civil_rights, other",
-  "expert_fit": null,
-  "fit_reason": null,
-  "confidence_score": null,
   "outreach_one_liner": "GENERATE_PERSONALIZED_OUTREACH_MESSAGE"
 }
 
 STRICT RULES:
 
-ATTORNEY EXTRACTION RULES:
-- Search the ENTIRE document for attorney names, including header, footer, signature blocks, exhibits, letterheads, captions, and contact sections.
-- Extract ALL attorney names.
-- For each attorney:
-    - Extract first_name and last_name ONLY (no titles like Esq, SBN, etc).
-    - Extract email if present. If no email exists, return null.
-    - Extract phone number if present. If no phone exists, return null.
-    - Extract full mailing address if present. If no address exists, return null.
-    - If multiple attorneys: return all of them.
-
 PHONE EXTRACTION RULES:
 - Look for phone numbers in letterheads, signature blocks, and contact sections.
 - Format: Include area code, e.g., "(909) 555-1234" or "909-555-1234".
-- If no phone found, return null.
+- If an attorney has no individual phone but firm-wide contact details appear
+  anywhere in the document, use the firm phone for that attorney.
+- Only return null when neither an individual nor a firm phone exists.
 
 ADDRESS EXTRACTION RULES:
 - Look for mailing addresses in letterheads, signature blocks, and contact sections.
 - Include street, city, state, and ZIP code.
 - Format as single string, e.g., "123 Main St, Suite 100, Los Angeles, CA 90001".
-- If no address found, return null.
+- If an attorney has no individual address but firm-wide contact details appear
+  anywhere in the document, use the firm address for that attorney.
+- Only return null when neither an individual nor a firm address exists.
 
 ATTORNEY EXTRACTION RULES:
 - Search the ENTIRE document for attorney information
@@ -97,32 +88,11 @@ NATURE OF SUIT RULES:
 - Choose the most accurate label based on the allegations.
 
 ==================================================
-EXPERT FIT — MEDILEX (MEDICAL AND TECHNICAL EXPERT NETWORK)
-==================================================
-
-expert_fit: pick exactly ONE of strong_fit | possible_fit | not_fit
-
-strong_fit:
-Medical malpractice, or a physical injury or death where medical specialties are central to liability, causation, or damages.
-
-possible_fit:
-Any other case where an expert from the MATCH EXPERT SPECIALTIES TO CASE TYPE list below could plausibly help.
-
-not_fit:
-No apparent need for expert testimony, for example purely procedural, collection, or contract-only disputes.
-
-fit_reason: 2 to 3 concise sentences explaining why, based only on the complaint.
-
-confidence_score: an integer from 0 to 100 for how clear the fit classification is.
-
-==================================================
 OUTREACH ONE-LINER RULES:
 ==================================================
-outreach_one_liner is REQUIRED on every case. Never return it as null, empty, or "N/A".
+outreach_one_liner is REQUIRED on every case. Never return it as null, empty, or "N/A". Never leave the literal text [CASE_NAME] or [RELEVANT_SPECIALTIES] in your answer.
 
-If expert_fit = "not_fit", do not use the templates. Write one neutral sentence instead: "[OPENER] [CASE_NAME] involving [a brief neutral description of the matter]." Use "I came across" when opener number {{opener_number}} is 1 and "I stumbled upon" when it is 2. Do not offer expert support.
-
-You MUST use TEMPLATE {{opener_number}} below. No other templates are allowed.
+You MUST choose EXACTLY ONE of the following templates. No other templates are allowed.
 
 TEMPLATE 1:
 "I came across your recent filing for [CASE_NAME] and was wondering if you might need experts in [RELEVANT_SPECIALTIES], or any of the 180+ specialties we cover?"

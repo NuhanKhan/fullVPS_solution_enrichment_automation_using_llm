@@ -14,7 +14,7 @@ Your response must start with `{` and end with `}`.
 
 ---
 
-Return EXACTLY this JSON structure:
+# RETURN EXACTLY THIS JSON STRUCTURE
 
 ```json
 {
@@ -28,7 +28,7 @@ Return EXACTLY this JSON structure:
     }
   ],
   "plaintiff_firm": null,
-  "case_name_short": null,
+  "case_name_short_maxwell": null,
   "summary": null,
   "claim_amount": null,
   "nature_of_suit": null,
@@ -413,15 +413,13 @@ Use opener number `{{opener_number}}` from this list:
 
 2. "I stumbled upon [CASE_NAME]"
 
-[OPENER] in the sentences below is the opener chosen above.
-
 ---
 
-outreach_one_liner is REQUIRED on every case. Never return it as null, empty, or "N/A".
+If expert_fit = not_fit
 
-If expert_fit = "not_fit":
-"[OPENER] [CASE_NAME] involving [a brief neutral description of the matter]."
-Do not imply the expert is a fit and do not offer expert support.
+```text
+outreach_one_liner: null
+```
 
 ---
 
@@ -429,7 +427,7 @@ If expert_fit = strong_fit
 
 Example:
 
-"[OPENER] [CASE_NAME] involving alleged primary care and urgent care issues and wanted to connect regarding family medicine expert review."
+"I came across [CASE_NAME] involving alleged primary care and urgent care issues and wanted to connect regarding family medicine expert review."
 
 ---
 
@@ -437,13 +435,13 @@ If expert_fit = possible_fit
 
 Example:
 
-"[OPENER] [CASE_NAME] involving potential outpatient management issues and wanted to explore whether family medicine expertise may be helpful."
+"I came across [CASE_NAME] involving potential outpatient management issues and wanted to explore whether family medicine expertise may be helpful."
 
 ---
 
 # REPLACEMENT RULES
 
-Replace `[CASE_NAME]` with `case_name_short`.
+Replace `[CASE_NAME]` with `case_name_short_maxwell`.
 
 Do not invent details not present in the complaint.
 

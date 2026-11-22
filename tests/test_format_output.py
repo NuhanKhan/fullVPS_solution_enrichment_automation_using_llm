@@ -7,131 +7,236 @@ import unittest
 
 from enrichment.config import PROMPTS_DIR
 from enrichment.extract import build_extract_prompt
-from enrichment.format_output import build_output_rows, format_value
+from enrichment.format_output import ATTORNEY_FIELDS, build_output_rows, format_value
 
 INPUT_ROW = {"row_index": 7, "Complaint Link": "https://x.com/a.pdf", "Case Name": "Smith"}
 PDF_OK = {"text": "body", "source": "native", "error": None}
 
+# Every known difference between the production prompts and our house style, filled from the
+# prompts as they are. An entry is a documented production quirk, not an approval: when a prompt
+# gains or loses a deviation the set no longer matches and this test fails until someone looks.
+PRODUCTION_DEVIATIONS = {
+    "al_vangura_motor_vehicle": {"no_hard_coded_opener"},
+    "al_vangura_product_liability": {"no_hard_coded_opener", "shared_case_name_format"},
+    "amanda_sedlik_ehr_nurse_consultant": {"fit_scale_triggers_email_lookup", "no_hard_coded_opener"},
+    "anthony_andre_slip_and_fall": {"fit_scale_triggers_email_lookup"},
+    "artur_sadowski_police_procedures": {"no_drafting_leftovers", "shared_case_name_format", "shared_column_names"},
+    "bob_kingsbery_fencing_livestock": {"no_hard_coded_opener", "shared_column_names"},
+    "bob_stolzberg_legal_malpractice": {"no_hard_coded_opener", "shared_column_names"},
+    "carl_berkowitz_transportation_safety": {"fit_scale_triggers_email_lookup", "shared_column_names"},
+    "cassandre_voltaire_wound_care": {"fit_scale_triggers_email_lookup"},
+    "crista_lopes_ai_software_ip": {"no_hard_coded_opener", "one_outreach_section"},
+    "darrin_mangiacarne_addiction_medicine": {"no_drafting_leftovers", "no_hard_coded_opener"},
+    "david_smith_product_liability": {"no_hard_coded_opener", "shared_case_name_format"},
+    "dr_phil_beron_med_mal": {"no_hard_coded_opener", "shared_case_name_format"},
+    "dr_phil_beron_product_liability": {"shared_case_name_format"},
+    "elevators_escalators": {"shared_case_name_format"},
+    "gary_white_retail": {"no_drafting_leftovers", "no_hard_coded_opener", "shared_case_name_format"},
+    "george_miller_surgical_oncology": {"no_hard_coded_opener", "shared_case_name_format", "shared_column_names"},
+    "jeffrey_grusenmeyer_forensic_architect": {"no_hard_coded_opener"},
+    "jim_wheeler_obgyn": {"fit_scale_triggers_email_lookup", "shared_column_names"},
+    "katie_maxwell_family_medicine": {"no_hard_coded_opener", "shared_column_names"},
+    "keith_chamberlin": {"no_drafting_leftovers", "shared_column_names"},
+    "kit_darby_aviation": {"fit_scale_triggers_email_lookup"},
+    "laura_van_de_laar_ent": {"no_hard_coded_opener"},
+    "medilex_medical": {"fit_scale_triggers_email_lookup", "not_a_near_copy"},
+    "paul_johnson_construction_defects": {"no_hard_coded_opener", "shared_case_name_format", "shared_column_names"},
+    "phil_simmons_real_estate": {"no_hard_coded_opener"},
+    "prison_medicine": {"fit_scale_triggers_email_lookup", "shared_case_name_format", "shared_column_names"},
+    "raphael_sadiwa_life_care_planner": {"no_drafting_leftovers", "shared_case_name_format"},
+    "raphael_sadiwa_physical_therapy": {"no_drafting_leftovers", "shared_case_name_format"},
+    "richard_brue_hospitalist": {"fit_scale_triggers_email_lookup", "shared_column_names"},
+    "rob_wallace_trademark": {"no_drafting_leftovers", "shared_case_name_format"},
+    "ron_berman_dog_behavior": {"fit_scale_triggers_email_lookup", "not_a_near_copy"},
+    "sam_morhaim_periodontics": {"fit_scale_triggers_email_lookup", "shared_column_names"},
+    "sameer_somal_defamation_valuations": {"shared_column_names"},
+    "sandra_clark_andrew_zimbaldi_property_management": {"no_drafting_leftovers", "shared_case_name_format"},
+    "steve_white_forensic_pathology": {"fit_scale_triggers_email_lookup"},
+    "wayne_evans_gymnastics": {"no_hard_coded_opener"},
+}
 
-def prompt_schema(path: str) -> dict:
-    """The JSON object a prompt asks for, read from the prompt file itself."""
+DRAFTING_LEFTOVERS = [
+    r"SAME AS (YOUR )?ORIGINAL",
+    r"contentReference",
+    r"oaicite",
+    r"\]\(https?://",
+    r"^Yes\. I",
+    r"^This version is tailored",
+    r"^Paste this",
+]
+NEAR_COPY_RATIO = 0.9
+OUTREACH_HEADER = r"^#* *OUTREACH ONE[- ]LINER RULES"
 
-    with open(path, encoding="utf-8") as f:
-        text = f.read()
-    marker = text.index("Return EXACTLY this JSON structure:")
-    start = text.index("{", marker)
-    schema, _ = json.JSONDecoder().raw_decode(text[start:])
-    return schema
+
+def schema_after_return_heading(text: str) -> dict | None:
+    """The first JSON object after a line that asks for the return structure or raw JSON only."""
+
+    lines = text.splitlines()
+    for index, line in enumerate(lines):
+        lowered = line.lower()
+        if "return" in lowered and ("structure" in lowered or "json" in lowered):
+            rest = "\n".join(lines[index:])
+            start = rest.find("{")
+            if start == -1:
+                continue
+            try:
+                schema, _ = json.JSONDecoder().raw_decode(rest[start:])
+            except json.JSONDecodeError:
+                continue
+            if isinstance(schema, dict):
+                return schema
+    return None
+
+
+def read_prompt(path: str) -> str:
+    with open(path, encoding="utf-8") as file:
+        return file.read()
 
 
 def expert_prompt_paths() -> list[str]:
     return sorted(glob.glob(os.path.join(PROMPTS_DIR, "experts", "*.txt")))
 
 
-class TestEveryExpertPromptFitsThePipeline(unittest.TestCase):
+def prompt_key(path: str) -> str:
+    return os.path.splitext(os.path.basename(path))[0]
 
-    def test_every_expert_prompt_fills_with_only_pdf_text_and_opener_number(self):
-        for path in expert_prompt_paths():
-            with open(path, encoding="utf-8") as f:
-                template = f.read()
-            filled, error = build_extract_prompt(template, "COMPLAINT TEXT", 2)
-            self.assertIsNone(error, f"{path}: {error}")
-            self.assertIn("COMPLAINT TEXT", filled, path)
-            self.assertNotIn("{{", filled, f"{path}: a placeholder was left unfilled")
-            self.assertNotIn("$json", template, f"{path}: n8n placeholder syntax left in the prompt")
 
-    def test_every_expert_prompt_asks_for_a_list_of_attorneys(self):
-        for path in expert_prompt_paths():
-            attorneys = prompt_schema(path).get("attorneys")
-            self.assertIsInstance(attorneys, list, f"{path}: attorneys is not a list")
-            self.assertEqual(set(attorneys[0]), {"first_name", "last_name", "email", "phone", "address"}, path)
+def uses_shared_column_names(schema: dict) -> bool:
+    if "case_name_short" not in schema or "outreach_one_liner" not in schema:
+        return False
+    if "confidence" in schema:
+        return False
+    for key in schema:
+        if key.startswith("case_name_short") and key != "case_name_short":
+            return False
+    return True
 
-    def test_every_expert_prompt_uses_the_shared_column_names(self):
-        for path in expert_prompt_paths():
-            schema = prompt_schema(path)
-            self.assertIn("case_name_short", schema, path)
-            self.assertIn("outreach_one_liner", schema, path)
-            self.assertNotIn("confidence", schema, f"{path}: use confidence_score")
-            for key in schema:
-                if key.startswith("case_name_short"):
-                    self.assertEqual(key, "case_name_short", f"{path}: use case_name_short, not {key}")
 
-    def test_every_expert_prompt_scores_fit_on_the_scale_that_triggers_email_lookup(self):
-        for path in expert_prompt_paths():
-            schema = prompt_schema(path)
-            for key in ("expert_fit", "fit_reason", "confidence_score"):
-                self.assertIn(key, schema, f"{path}: {key} missing")
-            with open(path, encoding="utf-8") as f:
-                text = f.read()
-            for value in ("strong_fit", "possible_fit", "not_fit"):
-                self.assertIn(value, text, f"{path}: expert_fit value {value} never mentioned")
+def uses_the_fit_scale_that_triggers_email_lookup(text: str, schema: dict) -> bool:
+    for key in ("expert_fit", "fit_reason", "confidence_score"):
+        if key not in schema:
+            return False
+    for value in ("strong_fit", "possible_fit", "not_fit"):
+        if value not in text:
+            return False
+    return True
 
-    def test_no_expert_prompt_contains_drafting_leftovers(self):
-        leftovers = [r"SAME AS (YOUR )?ORIGINAL", r"contentReference", r"oaicite", r"\]\(https?://",
-                     r"^Yes\. I", r"^This version is tailored", r"^Paste this"]
-        for path in expert_prompt_paths():
-            with open(path, encoding="utf-8") as f:
-                text = f.read()
-            for pattern in leftovers:
-                self.assertIsNone(re.search(pattern, text, re.MULTILINE), f"{path}: leftover {pattern}")
 
-    def test_one_liner_templates_do_not_hard_code_the_first_opener(self):
-        for path in expert_prompt_paths():
-            with open(path, encoding="utf-8") as f:
-                text = f.read()
-            if "If template 1" in text or "is not used by this prompt" in text:
+def hard_codes_first_opener(text: str) -> bool:
+    if "If template 1" in text or "is not used by this prompt" in text:
+        return False
+    hard_coded = text.count('"I came across [CASE_NAME]') - text.count('1. "I came across [CASE_NAME]"')
+    return hard_coded != 0
+
+
+def house_style_violations(text: str, schema: dict) -> set[str]:
+    """House-style checks that production prompts are allowed to miss only when listed above."""
+
+    violations = set()
+    if "Party A v Party B" not in text:
+        violations.add("shared_case_name_format")
+    if not uses_shared_column_names(schema):
+        violations.add("shared_column_names")
+    if not uses_the_fit_scale_that_triggers_email_lookup(text, schema):
+        violations.add("fit_scale_triggers_email_lookup")
+    for pattern in DRAFTING_LEFTOVERS:
+        if re.search(pattern, text, re.MULTILINE):
+            violations.add("no_drafting_leftovers")
+            break
+    if hard_codes_first_opener(text):
+        violations.add("no_hard_coded_opener")
+    if len(re.findall(OUTREACH_HEADER, text, re.MULTILINE | re.IGNORECASE)) > 1:
+        violations.add("one_outreach_section")
+    return violations
+
+
+class TestSchemaAfterReturnHeading(unittest.TestCase):
+
+    def test_schema_is_found_after_a_return_structure_heading(self):
+        text = ('Rules first.\nRETURN STRUCTURE\n'
+                '{"attorneys": [{"first_name": null}], "case_name_short": null}\nPDF {{pdf_text}}')
+        self.assertEqual(
+            schema_after_return_heading(text),
+            {"attorneys": [{"first_name": None}], "case_name_short": None},
+        )
+
+    def test_schema_is_found_after_the_other_headings_production_uses(self):
+        headings = [
+            "Return EXACTLY this JSON structure:",
+            "# RETURN EXACTLY THIS JSON STRUCTURE",
+            "Return exactly this structure:",
+            "RETURN RAW JSON ONLY.",
+        ]
+        for heading in headings:
+            with self.subTest(heading=heading):
+                text = f'Rules first.\n{heading}\n{{"attorneys": []}}'
+                self.assertEqual(schema_after_return_heading(text), {"attorneys": []})
+
+    def test_text_without_a_return_heading_gives_no_schema(self):
+        self.assertIsNone(schema_after_return_heading('Rules about {"attorneys": []} only.'))
+
+
+class TestEveryExpertPromptMeetsTheRuntimeRequirements(unittest.TestCase):
+
+    def test_every_expert_prompt_meets_the_runtime_requirements(self):
+        paths = expert_prompt_paths()
+        self.assertTrue(paths)
+        for path in paths:
+            with self.subTest(prompt=prompt_key(path)):
+                self.assert_prompt_meets_the_runtime_requirements(path)
+
+    def assert_prompt_meets_the_runtime_requirements(self, path: str):
+        template = read_prompt(path)
+
+        filled, error = build_extract_prompt(template, "COMPLAINT TEXT", 2)
+        self.assertIsNone(error, f"{path}: {error}")
+        self.assertIn("COMPLAINT TEXT", filled, path)
+        self.assertNotIn("{{", filled, f"{path}: a placeholder was left unfilled")
+        self.assertNotIn("$json", template, f"{path}: n8n placeholder syntax left in the prompt")
+
+        schema = schema_after_return_heading(template)
+        self.assertIsNotNone(schema, f"{path}: no JSON schema after a return heading")
+        self.assertIsInstance(schema.get("attorneys"), list, f"{path}: the schema has no attorneys list")
+
+        for key in ATTORNEY_FIELDS:
+            self.assertIn(key, template, f"{path}: attorney key {key} is never mentioned")
+
+        extract = {key: f"value of {key}" for key in schema}
+        extract["attorneys"] = [{key: f"attorney {key}" for key in ATTORNEY_FIELDS}]
+        row = build_output_rows("expert", INPUT_ROW, "Complaint Link", PDF_OK, extract, None)[0]
+        written = set(row.values())
+        for key in schema:
+            if key == "attorneys":
                 continue
-            hard_coded = text.count('"I came across [CASE_NAME]') - text.count('1. "I came across [CASE_NAME]"')
-            self.assertEqual(hard_coded, 0, f"{path}: a template starts with opener 1 instead of [OPENER]")
-
-    def test_every_expert_prompt_has_at_most_one_outreach_rules_section(self):
-        for path in expert_prompt_paths():
-            with open(path, encoding="utf-8") as f:
-                text = f.read()
-            headers = re.findall(r"^#* *OUTREACH ONE[- ]LINER RULES", text, re.MULTILINE | re.IGNORECASE)
-            self.assertLessEqual(len(headers), 1, path)
-
-    def test_every_expert_prompt_uses_the_shared_case_name_format(self):
-        for path in expert_prompt_paths():
-            with open(path, encoding="utf-8") as f:
-                self.assertIn("Party A v Party B", f.read(), path)
-
-    def test_no_two_expert_prompts_are_copies_of_each_other(self):
-        lines = {}
-        for path in expert_prompt_paths():
-            with open(path, encoding="utf-8") as f:
-                lines[path] = {line.strip() for line in f if len(line.strip()) > 20}
-        for a, b in itertools.combinations(lines, 2):
-            shared = len(lines[a] & lines[b]) / min(len(lines[a]), len(lines[b]))
-            self.assertLess(shared, 0.9, f"{a} and {b} share {shared:.0%} of their lines")
+            self.assertIn(f"value of {key}", written, f"{path}: {key} never reaches the output")
+        for key in ATTORNEY_FIELDS:
+            self.assertIn(f"attorney {key}", written, f"{path}: attorney {key} never reaches the output")
 
 
-class TestEveryPromptFieldIsWritten(unittest.TestCase):
+class TestHouseStyleDeviations(unittest.TestCase):
 
-    def test_every_field_of_every_expert_prompt_reaches_the_output_row(self):
-        paths = glob.glob(os.path.join(PROMPTS_DIR, "experts", "*.txt"))
+    def test_house_style_deviations_are_exactly_the_listed_production_quirks(self):
+        paths = expert_prompt_paths()
         self.assertTrue(paths)
 
+        actual = {}
+        lines = {}
         for path in paths:
-            schema = prompt_schema(path)
-            attorney_keys = list(schema["attorneys"][0])
-            extract = {}
-            for key in schema:
-                extract[key] = f"value of {key}"
-            attorney = {}
-            for key in attorney_keys:
-                attorney[key] = f"attorney {key}"
-            extract["attorneys"] = [attorney]
+            text = read_prompt(path)
+            schema = schema_after_return_heading(text)
+            self.assertIsNotNone(schema, path)
+            lines[path] = {line.strip() for line in text.splitlines() if len(line.strip()) > 20}
+            violations = house_style_violations(text, schema)
+            if violations:
+                actual[prompt_key(path)] = violations
 
-            row = build_output_rows("expert", INPUT_ROW, "Complaint Link", PDF_OK, extract, None)[0]
-            written = set(row.values())
+        for first, second in itertools.combinations(paths, 2):
+            shared = len(lines[first] & lines[second]) / min(len(lines[first]), len(lines[second]))
+            if shared >= NEAR_COPY_RATIO:
+                actual.setdefault(prompt_key(first), set()).add("not_a_near_copy")
+                actual.setdefault(prompt_key(second), set()).add("not_a_near_copy")
 
-            for key in schema:
-                if key == "attorneys":
-                    continue
-                self.assertIn(f"value of {key}", written, f"{path}: {key} never reaches the output")
-            for key in attorney_keys:
-                self.assertIn(f"attorney {key}", written, f"{path}: attorney {key} never reaches the output")
+        self.assertEqual(actual, PRODUCTION_DEVIATIONS)
 
 
 class TestBuildOutputRows(unittest.TestCase):

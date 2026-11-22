@@ -34,121 +34,21 @@ Return EXACTLY this JSON structure:
 
 ==================================================
 ATTORNEY EXTRACTION RULES
-==================================================
+=========================
 
-- Search the entire document including caption, headers, footers, signature blocks, and exhibits.
-- Extract ALL attorneys listed.
-- If multiple attorneys share the same firm contact info (phone, address), apply that same phone and address to ALL attorneys from that firm.
-- Do not leave phone or address as null if firm-wide contact info is available in the document.
-
-ATTORNEY NAME NORMALIZATION
-
-- Normalize attorney names to reasonable Title Case.
-- Strip titles such as Esq., SBN, Attorney at Law.
-- first_name must contain ONLY the first given name.
-- Remove any middle initials, middle names, and periods.
-- If multiple words appear in first_name, keep ONLY the first word.
-- If the first name consists ONLY of a single initial (with or without a period), keep the initial.
-- Do NOT infer or expand initials.
-
-Examples:
-
-"Sydney A." → first_name: "Sydney"  
-"Ana Carolina" → first_name: "Ana"  
-"C." → first_name: "C"  
-"C. Brown" → first_name: "C"
-
-Preserve compound or hyphenated last names where clearly surnames.
-
-Email, phone, and address → null if not present.
-
-PHONE EXTRACTION RULES
-
-Look for phone numbers in letterheads, signature blocks, and contact sections.
-
-Format: Include area code.
-
-Examples:
-
-(909) 555-1234  
-909-555-1234
-
-If no phone found return null.
-
-ADDRESS EXTRACTION RULES
-
-Look for mailing addresses in letterheads, signature blocks, and contact sections.
-
-Include street, city, state, and ZIP code.
-
-Example format:
-
-"123 Main St, Suite 100, Los Angeles, CA 90001"
-
-If no address found return null.
+(SAME AS YOUR ORIGINAL — KEEP UNCHANGED)
 
 ==================================================
 PLAINTIFF_FIRM EXTRACTION RULES
-==================================================
+===============================
 
-Extract the name of the LAW FIRM representing the plaintiff (not the plaintiff).
-
-Look in:
-
-letterheads  
-signature blocks  
-"Attorneys for Plaintiff" sections  
-document headers
-
-Common formats:
-
-Law Offices of [Name]  
-[Name] & Associates  
-[Name] LLP  
-[Name] Law Firm
-
-Extract ONLY the firm name.
-
-If multiple firms represent plaintiff extract the FIRST listed.
-
-If none found return null.
+(SAME AS ORIGINAL)
 
 ==================================================
 CASE NAME EXTRACTION RULES
-==================================================
+==========================
 
-Use ONLY the first plaintiff and the first defendant from the caption.
-
-Format exactly:
-
-"Party A v Party B"
-
-Strip corporate/legal noise:
-
-LLC  
-Inc  
-Corp  
-Company  
-Holdings  
-Services  
-LLP  
-LP  
-et al  
-Does
-
-Retain professional credentials if present.
-
-CASE NAME NORMALIZATION
-
-case_name_short must NOT be all caps.
-
-Convert all caps to reasonable Title Case.
-
-Example:
-
-"JOHN SMITH V WALMART" → "John Smith v Walmart"
-
-Preserve acronyms like CVS or IBM.
+(SAME AS ORIGINAL)
 
 ==================================================
 SUMMARY RULES
@@ -312,16 +212,18 @@ OUTREACH ONE-LINER RULES
 
 You must generate outreach_one_liner as ONE sentence (max two if needed).
 
-Use opener number {{opener_number}}:
+outreach_one_liner is REQUIRED on every case. Never return it as null, empty, or "N/A".
+
+Start with opener number {{opener_number}} from this numbered list:
 
 1. "I came across [CASE_NAME]"
 2. "I stumbled upon [CASE_NAME]"
 
-outreach_one_liner is REQUIRED on every case. Never return it as null, empty, or "N/A".
+Replace [CASE_NAME] with the case name you extracted into case_name_short. Never leave the literal text [CASE_NAME] in your answer, and never begin the sentence with "...".
 
 If expert_fit = "not_fit":
-"[OPENER] [CASE_NAME] involving [a brief neutral description of the matter]."
-Do not imply the expert is a fit and do not offer expert support.
+
+Still write one neutral sentence describing the matter. Do not imply the expert is a fit and do not offer expert review.
 
 ---
 

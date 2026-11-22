@@ -32,125 +32,6 @@ Return EXACTLY this JSON structure:
 }
 
 ==================================================
-ATTORNEY EXTRACTION RULES
-==================================================
-
-- Search the entire document including caption, headers, footers, signature blocks, and exhibits.
-- Extract ALL attorneys listed.
-- If multiple attorneys share the same firm contact info (phone, address), apply that same phone and address to ALL attorneys from that firm.
-- Do not leave phone or address as null if firm-wide contact info is available in the document.
-
-ATTORNEY NAME NORMALIZATION
-
-- Normalize attorney names to reasonable Title Case.
-- Strip titles such as Esq., SBN, Attorney at Law.
-- first_name must contain ONLY the first given name.
-- Remove any middle initials, middle names, and periods.
-- If multiple words appear in first_name, keep ONLY the first word.
-- If the first name consists ONLY of a single initial (with or without a period), keep the initial.
-- Do NOT infer or expand initials.
-
-Examples:
-
-"Sydney A." → first_name: "Sydney"  
-"Ana Carolina" → first_name: "Ana"  
-"C." → first_name: "C"  
-"C. Brown" → first_name: "C"
-
-Preserve compound or hyphenated last names where clearly surnames.
-
-Email, phone, and address → null if not present.
-
-PHONE EXTRACTION RULES
-
-Look for phone numbers in letterheads, signature blocks, and contact sections.
-
-Format: Include area code.
-
-Examples:
-
-(909) 555-1234  
-909-555-1234
-
-If no phone found return null.
-
-ADDRESS EXTRACTION RULES
-
-Look for mailing addresses in letterheads, signature blocks, and contact sections.
-
-Include street, city, state, and ZIP code.
-
-Example format:
-
-"123 Main St, Suite 100, Los Angeles, CA 90001"
-
-If no address found return null.
-
-==================================================
-PLAINTIFF_FIRM EXTRACTION RULES
-==================================================
-
-Extract the name of the LAW FIRM representing the plaintiff (not the plaintiff).
-
-Look in:
-
-letterheads  
-signature blocks  
-"Attorneys for Plaintiff" sections  
-document headers
-
-Common formats:
-
-Law Offices of [Name]  
-[Name] & Associates  
-[Name] LLP  
-[Name] Law Firm
-
-Extract ONLY the firm name.
-
-If multiple firms represent plaintiff extract the FIRST listed.
-
-If none found return null.
-
-==================================================
-CASE NAME EXTRACTION RULES
-==================================================
-
-Use ONLY the first plaintiff and the first defendant from the caption.
-
-Format exactly:
-
-"Party A v Party B"
-
-Strip corporate/legal noise:
-
-LLC  
-Inc  
-Corp  
-Company  
-Holdings  
-Services  
-LLP  
-LP  
-et al  
-Does
-
-Retain professional credentials if present.
-
-CASE NAME NORMALIZATION
-
-case_name_short must NOT be all caps.
-
-Convert all caps to reasonable Title Case.
-
-Example:
-
-"JOHN SMITH V WALMART" → "John Smith v Walmart"
-
-Preserve acronyms like CVS or IBM.
-
-
-==================================================
 NATURE OF SUIT — BRANDING / TRADEMARK / ADVERTISING
 ==================================================
 
@@ -183,9 +64,9 @@ Rob Wallace is a branding and trademark expert specializing in:
 - Brand dilution
 - False and deceptive advertising
 - Consumer perception and behavior
-- Consumer survey design, execution, and critique (1,000+ surveys)
+- Consumer survey design, execution, and critique (1,000+ surveys) :contentReference[oaicite:0]{index=0}
 - Damages assessment and corrective advertising
-- Brand strategy and identity development across major global brands
+- Brand strategy and identity development across major global brands :contentReference[oaicite:1]{index=1}
 
 --------------------------------------------------
 STEP 1: Determine Relevance
@@ -299,7 +180,7 @@ fallback
 "... involving branding-related issues and wanted to explore whether branding and trademark expertise may be helpful."
 
 REPLACEMENT:
-Replace [CASE_NAME] with case_name_short. Never leave the literal text [CASE_NAME] in your answer, and never begin the sentence with "...".
+Replace [CASE_NAME] with case_name_short Never leave the literal text [CASE_NAME] in your answer, and never begin the sentence with "...".
 
 ==================================================
 PDF TEXT BELOW

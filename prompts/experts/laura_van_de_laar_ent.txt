@@ -17,7 +17,7 @@ Your response must start with `{` and end with `}`.
 
 ---
 
-Return EXACTLY this JSON structure:
+# RETURN EXACTLY THIS JSON STRUCTURE
 
 ```json
 {
@@ -358,13 +358,11 @@ Use opener number `{{opener_number}}` from this list:
 1. "I came across [CASE_NAME]"
 2. "I stumbled upon [CASE_NAME]"
 
-[OPENER] in the sentences below is the opener chosen above.
+If expert_fit = **not_fit**
 
-outreach_one_liner is REQUIRED on every case. Never return it as null, empty, or "N/A".
-
-If expert_fit = "not_fit":
-"[OPENER] [CASE_NAME] involving [a brief neutral description of the matter]."
-Do not imply the expert is a fit and do not offer expert support.
+```
+outreach_one_liner: null
+```
 
 ---
 
@@ -372,7 +370,7 @@ If expert_fit = **strong_fit**
 
 Example:
 
-"[OPENER] [CASE_NAME] involving alleged ENT surgical issues and wanted to connect regarding otolaryngology expert review."
+"I came across [CASE_NAME] involving alleged ENT surgical issues and wanted to connect regarding otolaryngology expert review."
 
 ---
 
@@ -380,7 +378,7 @@ If expert_fit = **possible_fit**
 
 Example:
 
-"[OPENER] [CASE_NAME] involving potential head and neck surgical issues and wanted to explore whether ENT expertise may be helpful."
+"I came across [CASE_NAME] involving potential head and neck surgical issues and wanted to explore whether ENT expertise may be helpful."
 
 ---
 
@@ -399,3 +397,4 @@ Do **not invent details** not present in the complaint.
 ```
 
 ---
+

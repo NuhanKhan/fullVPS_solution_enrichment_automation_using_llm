@@ -6,7 +6,7 @@ You must respond with RAW JSON ONLY.
 No markdown, no explanations, no extra text.
 Your response must start with { and end with }.
 
-Return EXACTLY this JSON structure:
+RETURN STRUCTURE
 {
   "attorneys": [
     {
@@ -18,7 +18,7 @@ Return EXACTLY this JSON structure:
     }
   ],
   "plaintiff_firm": null,
-  "case_name_short": null,
+  "case_name_short_surg_onc": null,
   "summary": null,
   "claim_amount": null,
   "nature_of_suit": null,
@@ -210,18 +210,17 @@ OUTREACH ONE LINER RULES
 
 Generate ONE sentence.
 
-Use opener number {{opener_number}}:
+Use:
 
-1. "I came across [CASE_NAME]"
-2. "I stumbled upon [CASE_NAME]"
+"I came across [CASE_NAME]"
 
-Use the value returned in "case_name_short" as [CASE_NAME].
+OR
 
-outreach_one_liner is REQUIRED on every case. Never return it as null, empty, or "N/A".
+"I stumbled upon [CASE_NAME]"
 
-If expert_fit = "not_fit":
-"[OPENER] [CASE_NAME] involving [a brief neutral description of the matter]."
-Do not imply the expert is a fit and do not offer expert support.
+Use the value returned in "case_name_short_surg_onc" as [CASE_NAME].
+
+If expert_fit = "not_fit", return null.
 
 Mapping
 
@@ -285,42 +284,15 @@ oncology_causation_or_prognosis
 If unclear but possible_fit:
 "... involving a potential surgical oncology or cancer-treatment issue and wanted to explore whether clinical review may be helpful."
 
-==================================================
-CASE NAME EXTRACTION RULES
-==================================================
+CASE NAME RULES
 
-Use ONLY the first plaintiff and the first defendant from the caption.
+"case_name_short_surg_onc" must contain a concise, readable case identifier suitable for an outreach email.
 
-Format exactly:
+Preferred format:
 
-"Party A v Party B"
+"[Plaintiff Last Name] v. [Defendant Short Name]"
 
-Strip corporate/legal noise:
-
-LLC  
-Inc  
-Corp  
-Company  
-Holdings  
-Services  
-LLP  
-LP  
-et al  
-Does
-
-Retain professional credentials if present.
-
-CASE NAME NORMALIZATION
-
-case_name_short must NOT be all caps.
-
-Convert all caps to reasonable Title Case.
-
-Example:
-
-"JOHN SMITH V WALMART" → "John Smith v Walmart"
-
-Preserve acronyms like CVS or IBM.
+If the formal caption is unavailable, use the shortest accurate case name stated in the complaint.
 
 Do not include a docket number, court name, filing date, or lengthy party list.
 
@@ -360,9 +332,10 @@ Before returning the JSON, verify that:
 - the response is valid JSON
 - every required key is present
 - no text appears before or after the JSON object
+- "case_name_short_surg_onc" is used instead of "case_name_short"
 - "expert_fit" is exactly "strong_fit", "possible_fit", or "not_fit"
 - "confidence_score" is a whole number from 0 through 100
-- "outreach_one_liner" is exactly one sentence
+- "outreach_one_liner" is exactly one sentence or null
 - "summary" is exactly 5 sentences
 - all missing values are null rather than invented
 

@@ -466,11 +466,9 @@ Use opener number {{opener_number}}:
 1. "I came across [CASE_NAME]"
 2. "I stumbled upon [CASE_NAME]"
 
-outreach_one_liner is REQUIRED on every case. Never return it as null, empty, or "N/A".
+If expert_fit = not_fit:
 
-If expert_fit = "not_fit":
-"[OPENER] [CASE_NAME] involving [a brief neutral description of the matter]."
-Do not imply the expert is a fit and do not offer expert support.
+outreach_one_liner = null
 
 If expert_fit = strong_fit OR possible_fit:
 
