@@ -1,0 +1,241 @@
+import os
+import threading
+import unittest
+
+from psycopg_pool import ConnectionPool
+
+from enrichment.db import apply_schema
+from enrichment.job_queue import (
+    add_jobs,
+    claim_job,
+    create_run,
+    finish_job,
+    finish_run,
+    requeue_stale,
+    run_output,
+    run_progress,
+)
+
+TEST_DATABASE_URL = os.getenv("TEST_DATABASE_URL")
+
+TEST_DB_POOL_SIZE = 12
+BAD_DB_URL = "postgresql://nobody:nothing@127.0.0.1:1/nothing"  # port 1 is never open
+BAD_DB_TIMEOUT = 0.5  # seconds to wait before the pool gives up
+
+DROP_TABLES = "DROP TABLE IF EXISTS jobs, runs, ocr_texts, extracts CASCADE"
+
+WORKER_COUNT = 8
+JOB_COUNT = 50
+FIRST_ROW_INDEX = 2
+
+
+def make_rows(count: int) -> list[dict]:
+    rows = []
+    for row_index in range(FIRST_ROW_INDEX, FIRST_ROW_INDEX + count):
+        rows.append({"row_index": row_index, "value": f"row-{row_index}"})
+    return rows
+
+
+@unittest.skipUnless(TEST_DATABASE_URL, "TEST_DATABASE_URL is not set")
+class TestQueue(unittest.TestCase):
+
+    def setUp(self):
+        self.pool = ConnectionPool(TEST_DATABASE_URL, min_size=1, max_size=TEST_DB_POOL_SIZE, open=False)
+        self.pool.open()
+        self.pool.wait()
+        with self.pool.connection() as conn:
+            conn.execute(DROP_TABLES)
+        applied, error = apply_schema(self.pool)
+        self.assertIsNone(error)
+        self.assertTrue(applied)
+        self.run_id = self.make_run()
+
+    def tearDown(self):
+        self.pool.close()
+
+    def make_run(self, expert: str = "expert") -> int:
+        run_id, error = create_run(self.pool, "sheet", "Input", "Output", expert, {"lookup": True})
+        self.assertIsNone(error)
+        return run_id
+
+    def add_rows(self, count: int) -> int:
+        added, error = add_jobs(self.pool, self.run_id, make_rows(count))
+        self.assertIsNone(error)
+        return added
+
+    def test_create_run_and_add_jobs_counts_rows(self):
+        added = self.add_rows(3)
+
+        self.assertEqual(added, 3)
+        job, error = claim_job(self.pool, self.run_id)
+        self.assertIsNone(error)
+        self.assertEqual(job["input_row"], {"row_index": 2, "value": "row-2"})
+
+    def test_add_jobs_with_empty_list_returns_zero(self):
+        added, error = add_jobs(self.pool, self.run_id, [])
+
+        self.assertIsNone(error)
+        self.assertEqual(added, 0)
+
+    def test_claim_takes_lowest_row_first(self):
+        self.add_rows(3)
+
+        first, first_error = claim_job(self.pool, self.run_id)
+        second, second_error = claim_job(self.pool, self.run_id)
+
+        self.assertIsNone(first_error)
+        self.assertIsNone(second_error)
+        self.assertEqual(first["row_index"], 2)
+        self.assertEqual(second["row_index"], 3)
+
+    def test_claim_returns_none_when_queue_is_empty(self):
+        job, error = claim_job(self.pool, self.run_id)
+
+        self.assertIsNone(error)
+        self.assertIsNone(job)
+
+    def test_claim_is_scoped_to_the_run(self):
+        other_run_id = self.make_run("other-expert")
+        add_jobs(self.pool, other_run_id, [{"row_index": 2, "value": "other"}])
+        self.add_rows(1)
+
+        job, error = claim_job(self.pool, self.run_id)
+
+        self.assertIsNone(error)
+        self.assertEqual(job["input_row"], {"row_index": 2, "value": "row-2"})
+
+    def test_two_workers_never_get_the_same_job(self):
+        self.add_rows(JOB_COUNT)
+        claimed = []
+        errors = []
+        lock = threading.Lock()
+
+        def worker():
+            while True:
+                job, error = claim_job(self.pool, self.run_id)
+                if error is not None:
+                    with lock:
+                        errors.append(error)
+                    return
+                if job is None:
+                    return
+                with lock:
+                    claimed.append(job["row_index"])
+
+        threads = [threading.Thread(target=worker) for _ in range(WORKER_COUNT)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+
+        self.assertEqual(errors, [])
+        self.assertEqual(sorted(claimed), list(range(FIRST_ROW_INDEX, FIRST_ROW_INDEX + JOB_COUNT)))
+
+    def test_finished_job_is_not_claimed_again(self):
+        self.add_rows(1)
+        job, _ = claim_job(self.pool, self.run_id)
+        finished, finish_error = finish_job(self.pool, job["id"], [], 0.5, None)
+
+        again, claim_error = claim_job(self.pool, self.run_id)
+
+        self.assertIsNone(finish_error)
+        self.assertTrue(finished)
+        self.assertIsNone(claim_error)
+        self.assertIsNone(again)
+
+    def test_requeue_stale_puts_old_working_jobs_back(self):
+        self.add_rows(1)
+        claimed, _ = claim_job(self.pool, self.run_id)
+        self.age_job(claimed["id"], minutes=10)
+
+        requeued, requeue_error = requeue_stale(self.pool, self.run_id, 5)
+        claimed_again, claim_error = claim_job(self.pool, self.run_id)
+
+        self.assertIsNone(requeue_error)
+        self.assertEqual(requeued, 1)
+        self.assertIsNone(claim_error)
+        self.assertEqual(claimed_again["row_index"], claimed["row_index"])
+
+    def test_requeue_stale_leaves_recent_working_jobs_alone(self):
+        self.add_rows(1)
+        claimed, _ = claim_job(self.pool, self.run_id)
+
+        requeued, requeue_error = requeue_stale(self.pool, self.run_id, 60)
+        claimed_again, claim_error = claim_job(self.pool, self.run_id)
+
+        self.assertEqual(claimed["row_index"], 2)
+        self.assertIsNone(requeue_error)
+        self.assertEqual(requeued, 0)
+        self.assertIsNone(claim_error)
+        self.assertIsNone(claimed_again)
+
+    def test_run_progress_counts_and_sums_cost(self):
+        self.add_rows(3)
+        done_job, _ = claim_job(self.pool, self.run_id)
+        finish_job(self.pool, done_job["id"], [], 0.25, None)
+        claim_job(self.pool, self.run_id)
+
+        progress, error = run_progress(self.pool, self.run_id)
+
+        self.assertIsNone(error)
+        self.assertEqual(progress["queued"], 1)
+        self.assertEqual(progress["working"], 1)
+        self.assertEqual(progress["done"], 1)
+        self.assertAlmostEqual(progress["cost"], 0.25)
+
+    def test_run_output_is_in_row_order_and_flattened(self):
+        self.add_rows(2)
+        first, _ = claim_job(self.pool, self.run_id)
+        second, _ = claim_job(self.pool, self.run_id)
+        finish_job(self.pool, first["id"], [{"name": "a"}, {"name": "b"}], 0.1, None)
+        finish_job(self.pool, second["id"], [{"name": "c"}], 0.2, None)
+
+        output, error = run_output(self.pool, self.run_id)
+
+        self.assertIsNone(error)
+        self.assertEqual(output, [{"name": "a"}, {"name": "b"}, {"name": "c"}])
+
+    def test_finish_run_sets_status_and_finished_at(self):
+        finished, error = finish_run(self.pool, self.run_id, "finished")
+
+        self.assertIsNone(error)
+        self.assertTrue(finished)
+        with self.pool.connection() as conn:
+            status, finished_at = conn.execute(
+                "SELECT status, finished_at FROM runs WHERE id = %s", (self.run_id,)
+            ).fetchone()
+        self.assertEqual(status, "finished")
+        self.assertIsNotNone(finished_at)
+
+    def age_job(self, job_id: int, minutes: int) -> None:
+        with self.pool.connection() as conn:
+            conn.execute(
+                "UPDATE jobs SET started_at = now() - make_interval(mins => %s) WHERE id = %s",
+                (minutes, job_id),
+            )
+
+
+@unittest.skipUnless(TEST_DATABASE_URL, "TEST_DATABASE_URL is not set")
+class TestQueueErrors(unittest.TestCase):
+
+    def test_queue_functions_return_db_error_when_database_is_down(self):
+        bad_pool = ConnectionPool(BAD_DB_URL, min_size=0, max_size=1, timeout=BAD_DB_TIMEOUT, open=False)
+        bad_pool.open()
+        calls = {
+            "create_run": lambda: create_run(bad_pool, "sheet", "Input", "Output", "expert", {}),
+            "add_jobs": lambda: add_jobs(bad_pool, 1, [{"row_index": 2}]),
+            "claim_job": lambda: claim_job(bad_pool, 1),
+            "finish_job": lambda: finish_job(bad_pool, 1, [], 0.0, None),
+            "requeue_stale": lambda: requeue_stale(bad_pool, 1, 5),
+            "run_progress": lambda: run_progress(bad_pool, 1),
+            "finish_run": lambda: finish_run(bad_pool, 1, "finished"),
+            "run_output": lambda: run_output(bad_pool, 1),
+        }
+        try:
+            for name, call in calls.items():
+                with self.subTest(name=name):
+                    result, error = call()
+                    self.assertIsNone(result)
+                    self.assertTrue(error.startswith("db: "))
+        finally:
+            bad_pool.close()
