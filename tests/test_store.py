@@ -7,7 +7,13 @@ from psycopg_pool import ConnectionPool
 
 from enrichment.cache_import import import_cache
 from enrichment.db import apply_schema
-from enrichment.store import load_extract, load_ocr_text, save_extract, save_ocr_text
+from enrichment.store import (
+    load_extract,
+    load_ocr_text,
+    peek_extract,
+    save_extract,
+    save_ocr_text,
+)
 
 TEST_DATABASE_URL = os.getenv("TEST_DATABASE_URL")
 
@@ -113,6 +119,33 @@ class TestStore(unittest.TestCase):
                 "SELECT used_at FROM extracts WHERE expert = %s AND url = %s", (EXPERT, URL)
             ).fetchone()[0]
         self.assertGreater(after, before)
+
+    def test_peek_extract_reads_without_touching_used_at(self):
+        save_extract(self.pool, extract_entry())
+        with self.pool.connection() as conn:
+            conn.execute(
+                "UPDATE extracts SET used_at = now() - interval '10 days' WHERE expert = %s AND url = %s",
+                (EXPERT, URL),
+            )
+            before = conn.execute(
+                "SELECT used_at FROM extracts WHERE expert = %s AND url = %s", (EXPERT, URL)
+            ).fetchone()[0]
+
+        entry, error = peek_extract(self.pool, EXPERT, URL)
+
+        self.assertIsNone(error)
+        self.assertEqual(entry["extract"], FAKE_EXTRACT)
+        with self.pool.connection() as conn:
+            after = conn.execute(
+                "SELECT used_at FROM extracts WHERE expert = %s AND url = %s", (EXPERT, URL)
+            ).fetchone()[0]
+        self.assertEqual(after, before)
+
+    def test_peek_extract_misses_cleanly(self):
+        entry, error = peek_extract(self.pool, EXPERT, URL)
+
+        self.assertIsNone(entry)
+        self.assertIsNone(error)
 
     def test_same_url_for_two_experts_is_two_entries(self):
         save_extract(self.pool, extract_entry(expert=EXPERT, extract=FAKE_EXTRACT))

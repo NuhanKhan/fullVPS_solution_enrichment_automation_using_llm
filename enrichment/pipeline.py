@@ -4,19 +4,19 @@ import os
 from googleapiclient.discovery import Resource
 from mistralai.client import Mistral
 from openai import OpenAI
+from psycopg_pool import ConnectionPool
 
-from enrichment.cache import cache_key, load_cached, save_cached, text_key, touch_cached
+from enrichment import runner
 from enrichment.config import (
-    CACHE_DIR,
     COMPLAINT_LINK_COLUMN,
     ESTIMATED_COST_PER_ROW,
-    OCR_CACHE_DIR,
     PROMPTS_DIR,
-    WRITE_EVERY_ROWS,
+    STALE_JOB_MINUTES,
 )
 from enrichment.email_lookup import fill_missing_emails
 from enrichment.extract import extract_case
 from enrichment.format_output import build_output_rows
+from enrichment.job_queue import add_jobs, create_run, get_run, requeue_stale
 from enrichment.pdf_text import get_pdf_text
 from enrichment.prompt_template import load_prompt, prompt_version
 from enrichment.run_plan import (
@@ -29,13 +29,18 @@ from enrichment.run_plan import (
 )
 from enrichment.sheet_link import parse_sheet_link, pick_input_tab
 from enrichment.sheets import (
-    ensure_tab,
     get_service_account_email,
     get_sheet_values,
     get_tabs,
     quote_tab,
     rows_to_dicts,
-    write_rows,
+)
+from enrichment.store import (
+    load_extract,
+    load_ocr_text,
+    peek_extract,
+    save_extract,
+    save_ocr_text,
 )
 
 
@@ -84,9 +89,9 @@ def row_warned(output_rows: list[dict]) -> bool:
     return bool(output_rows[0].get("extract_warning"))
 
 
-def lookup_and_cache(openrouter_client: OpenAI, prompts: dict, row_index: int, key: str, entry: dict,
-                     lookup_enabled: bool) -> tuple[dict, float]:
-    """Run the email lookup on entry["extract"], then cache the entry. Returns (extract, lookup cost)."""
+def lookup_and_cache(pool: ConnectionPool, openrouter_client: OpenAI, prompts: dict, row_index: int,
+                     entry: dict, lookup_enabled: bool) -> tuple[dict, float]:
+    """Run the email lookup on entry["extract"], then save the entry. Returns (extract, lookup cost)."""
 
     extract, cost, lookup_errors = fill_missing_emails(
         openrouter_client, prompts["lookup_system"], prompts["lookup_user"], entry["extract"], lookup_enabled,
@@ -97,37 +102,34 @@ def lookup_and_cache(openrouter_client: OpenAI, prompts: dict, row_index: int, k
     # A failed lookup is not cached, so the next run tries it again
     if not lookup_errors:
         new_entry = {**entry, "cost": entry["cost"] + cost, "email_lookup": lookup_enabled, "extract": extract}
-        _, error = save_cached(CACHE_DIR, key, new_entry)
+        _, error = save_extract(pool, new_entry)
         if error:
             logging.warning(f"row {row_index}: not cached: {error}")
 
     return (extract, cost)
 
 
-def get_text(mistral_client: Mistral, row_index: int, url: str) -> dict:
+def get_text(pool: ConnectionPool, mistral_client: Mistral, row_index: int, url: str) -> dict:
     """get_pdf_text, but OCR text is kept by URL, so a scanned document is never OCR'd twice."""
 
-    key = text_key(url)
-    stored, error = load_cached(OCR_CACHE_DIR, key)
+    stored, error = load_ocr_text(pool, url)
     if error:
-        logging.warning(f"row {row_index}: unreadable OCR text file, reading the PDF again: {error}")
+        logging.warning(f"row {row_index}: unreadable OCR text, reading the PDF again: {error}")
     if stored:
-        touch_cached(OCR_CACHE_DIR, key)
         logging.info(f"row {row_index}: OCR text reused, no OCR paid")
         return {"text": stored["text"], "source": "ocr", "error": None, "cost": 0.0}
 
     pdf_result = get_pdf_text(mistral_client, url)
     if pdf_result["source"] == "ocr" and not pdf_result["error"]:
-        stored = {"url": url, "cost": pdf_result["cost"], "text": pdf_result["text"]}
-        _, error = save_cached(OCR_CACHE_DIR, key, stored)
+        _, error = save_ocr_text(pool, url, pdf_result["text"], pdf_result["cost"])
         if error:
             logging.warning(f"row {row_index}: OCR text not kept: {error}")
     return pdf_result
 
 
-def use_cached(openrouter_client: OpenAI, prompts: dict, expert: str, row: dict, key: str, cached: dict,
-               lookup_enabled: bool) -> tuple[list[dict], float]:
-    """Build the row from its cache entry. Only an owed email lookup is paid for."""
+def use_cached(pool: ConnectionPool, openrouter_client: OpenAI, prompts: dict, expert: str, row: dict,
+               cached: dict, lookup_enabled: bool) -> tuple[list[dict], float]:
+    """Build the row from its stored entry. Only an owed email lookup is paid for."""
 
     row_index = row["row_index"]
     pdf_result = {"text": "", "source": cached["source"], "error": None, "cost": 0.0}
@@ -135,13 +137,10 @@ def use_cached(openrouter_client: OpenAI, prompts: dict, expert: str, row: dict,
 
     if lookup_still_owed(cached, lookup_enabled):
         logging.info(f"row {row_index}: cache hit, running the email lookup it skipped before")
-        extract, cost = lookup_and_cache(openrouter_client, prompts, row_index, key, entry, lookup_enabled)
+        extract, cost = lookup_and_cache(pool, openrouter_client, prompts, row_index, entry, lookup_enabled)
         logging.info(f"row {row_index}: cost ${cost:.4f}")
         return (build_output_rows(expert, row, COMPLAINT_LINK_COLUMN, pdf_result, extract, None), cost)
 
-    _, error = touch_cached(CACHE_DIR, key)
-    if error:
-        logging.warning(f"row {row_index}: could not mark cache entry as used: {error}")
     if cached.get("prompt_version") == prompts["expert_version"]:
         logging.info(f"row {row_index}: cache hit, no paid calls")
     else:
@@ -149,8 +148,8 @@ def use_cached(openrouter_client: OpenAI, prompts: dict, expert: str, row: dict,
     return (build_output_rows(expert, row, COMPLAINT_LINK_COLUMN, pdf_result, cached["extract"], None), 0.0)
 
 
-def process_row(mistral_client: Mistral, openrouter_client: OpenAI, prompts: dict, expert: str,
-                row: dict, lookup_enabled: bool, redo_changed: bool) -> tuple[list[dict], float]:
+def process_row(pool: ConnectionPool, mistral_client: Mistral, openrouter_client: OpenAI, prompts: dict,
+                expert: str, row: dict, lookup_enabled: bool, redo_changed: bool) -> tuple[list[dict], float]:
     """Run one input row end to end. Returns (output rows, dollars spent on this row).
 
     Never raises, a failure becomes an output row with the error. A cache hit costs 0.0, unless the
@@ -160,17 +159,16 @@ def process_row(mistral_client: Mistral, openrouter_client: OpenAI, prompts: dic
 
     row_index = row["row_index"]
     url = row[COMPLAINT_LINK_COLUMN].strip()
-    key = cache_key(expert, url)
 
-    cached, error = load_cached(CACHE_DIR, key)
+    cached, error = load_extract(pool, expert, url)
     if error:
-        logging.warning(f"row {row_index}: unreadable cache entry, processing again: {error}")
+        logging.warning(f"row {row_index}: could not read the cache, processing again: {error}")
     if cached:
         if row_status(cached, prompts["expert_version"], lookup_enabled) != "prompt changed" or not redo_changed:
-            return use_cached(openrouter_client, prompts, expert, row, key, cached, lookup_enabled)
+            return use_cached(pool, openrouter_client, prompts, expert, row, cached, lookup_enabled)
         logging.info(f"row {row_index}: prompt changed since {cached.get('prompt_version')}, extracting again")
 
-    pdf_result = get_text(mistral_client, row_index, url)
+    pdf_result = get_text(pool, mistral_client, row_index, url)
     cost = pdf_result["cost"]
     if pdf_result["error"]:
         logging.error(f"row {row_index}: {pdf_result['error']}")
@@ -188,19 +186,20 @@ def process_row(mistral_client: Mistral, openrouter_client: OpenAI, prompts: dic
 
     entry = {"url": url, "expert": expert, "prompt_version": prompts["expert_version"],
              "source": pdf_result["source"], "cost": cost, "extract": extract}
-    extract, lookup_cost = lookup_and_cache(openrouter_client, prompts, row_index, key, entry, lookup_enabled)
+    extract, lookup_cost = lookup_and_cache(pool, openrouter_client, prompts, row_index, entry, lookup_enabled)
     cost += lookup_cost
 
     logging.info(f"row {row_index}: cost ${cost:.4f}")
     return (build_output_rows(expert, row, COMPLAINT_LINK_COLUMN, pdf_result, extract, None), cost)
 
 
-def plan_rows(selected: list[dict], expert: str, current_version: str, lookup_enabled: bool) -> list[str]:
-    """What the run would do with each selected row, read from the cache only. Free."""
+def plan_rows(pool: ConnectionPool, selected: list[dict], expert: str, current_version: str,
+              lookup_enabled: bool) -> list[str]:
+    """What the run would do with each selected row, read from the store only. Free."""
 
     statuses = []
     for row in selected:
-        cached, _ = load_cached(CACHE_DIR, cache_key(expert, row[COMPLAINT_LINK_COLUMN].strip()))
+        cached, _ = peek_extract(pool, expert, row[COMPLAINT_LINK_COLUMN].strip())
         statuses.append(row_status(cached, current_version, lookup_enabled))
     return statuses
 
@@ -224,17 +223,59 @@ def open_sheet(service: Resource, link: str, input_tab: str | None) -> tuple[dic
     return ({"sheet_id": parsed["sheet_id"], "input_tab": tab}, None)
 
 
-def run_pipeline(service: Resource, mistral_client: Mistral, openrouter_client: OpenAI, link: str, expert: str,
-                 input_tab: str | None, output_tab: str, start_row: int, limit: int | None,
-                 lookup_enabled: bool, prompt_change: str, dry_run: bool,
-                 max_cost: float | None) -> tuple[dict | None, str | None]:
-    """Open the sheet from its link, process each row of the input tab, write results every WRITE_EVERY_ROWS rows.
+def resume_run(pool: ConnectionPool, mistral_client: Mistral, openrouter_client: OpenAI, run_id: int,
+               expert: str | None, workers: int, max_cost: float | None) -> tuple[dict | None, str | None]:
+    """Continue a running or stopped run with the expert and settings stored on it. No sheet read.
+
+    expert is only checked when given: it must match the run, so --expert cannot silently change the prompt
+    a resume uses. lookup_enabled and prompt_change always come from the run's settings.
+    """
+
+    run, error = get_run(pool, run_id)
+    if error:
+        return (None, error)
+    if run is None:
+        return (None, f"resume: run {run_id} not found")
+    if run["status"] == "finished":
+        return (None, f"resume: run {run_id} is finished, nothing to do")
+    if expert is not None and expert != run["expert"]:
+        return (None, f"resume: run {run_id} was made with expert {run['expert']}, not {expert}")
+
+    settings = run["settings"] or {}
+    expert = run["expert"]
+    lookup_enabled = settings.get("lookup_enabled", True)
+    prompt_change = settings.get("prompt_change", "stop")
+
+    prompts, error = load_prompts(expert)
+    if error:
+        return (None, error)
+
+    requeued, error = requeue_stale(pool, run_id, STALE_JOB_MINUTES)
+    if error:
+        return (None, error)
+    lookup_state = "on"
+    if not lookup_enabled:
+        lookup_state = "off"
+    logging.info(f"run {run_id}: {requeued} stale jobs back in the queue, expert {expert}, "
+                 f"email lookup {lookup_state}")
+
+    return runner.run_workers(pool, mistral_client, openrouter_client, prompts, expert, run_id,
+                              workers, lookup_enabled, prompt_change == "redo", max_cost)
+
+
+def run_pipeline(pool: ConnectionPool, service: Resource, mistral_client: Mistral,
+                 openrouter_client: OpenAI, link: str, expert: str, input_tab: str | None,
+                 output_tab: str, start_row: int, limit: int | None, lookup_enabled: bool,
+                 prompt_change: str, dry_run: bool, max_cost: float | None,
+                 workers: int) -> tuple[dict | None, str | None]:
+    """Open the sheet, queue the selected rows, and process them with parallel workers.
 
     prompt_change is "stop" (refuse to start if any row was made with another prompt version), "redo" or
-    "keep". A dry run logs the plan and stops before anything is created or paid for. max_cost stops the
-    run once that many dollars are spent.
+    "keep". A dry run reads the sheet and the store, logs the plan and stops before a run is created. The
+    results stay in the database for the export. max_cost stops claiming new jobs once that many dollars
+    are spent.
 
-    Returns (summary counts, None), or (None, error) when the run cannot start or a write fails.
+    Returns (summary, None), or (None, error) when the run cannot start or the database fails.
     """
 
     prompts, error = load_prompts(expert)
@@ -266,7 +307,7 @@ def run_pipeline(service: Resource, mistral_client: Mistral, openrouter_client: 
         lookup_state = "off"
     logging.info(f"{len(selected)} rows to process from {input_tab}, expert {expert}, email lookup {lookup_state}")
 
-    counts = count_statuses(plan_rows(selected, expert, prompts["expert_version"], lookup_enabled))
+    counts = count_statuses(plan_rows(pool, selected, expert, prompts["expert_version"], lookup_enabled))
     estimate = estimate_cost(counts, prompt_change, ESTIMATED_COST_PER_ROW)
     logging.info(plan_message(counts, prompts["expert_version"], prompt_change, estimate))
     stop_error = prompt_change_error(counts, prompt_change)
@@ -277,40 +318,19 @@ def run_pipeline(service: Resource, mistral_client: Mistral, openrouter_client: 
     if stop_error:
         return (None, stop_error)
 
-    # Before any paid call, so a bad output tab never wastes a run
-    _, error = ensure_tab(service, sheet_id, output_tab)
+    settings = {
+        "lookup_enabled": lookup_enabled,
+        "prompt_change": prompt_change,
+        "workers": workers,
+        "max_cost": max_cost,
+    }
+    run_id, error = create_run(pool, sheet_id, input_tab, output_tab, expert, settings)
     if error:
-        return (None, f"output tab {output_tab}: {error}")
+        return (None, error)
+    added, error = add_jobs(pool, run_id, selected)
+    if error:
+        return (None, error)
+    logging.info(f"run {run_id}: {added} jobs added")
 
-    summary = {"processed": 0, "failed": 0, "warnings": 0, "rows_written": 0, "cost_usd": 0.0, "stopped_early": False}
-    pending = []
-
-    for count, row in enumerate(selected, start=1):
-        output_rows, cost = process_row(mistral_client, openrouter_client, prompts, expert, row, lookup_enabled,
-                                        prompt_change == "redo")
-        pending.extend(output_rows)
-        summary["processed"] += 1
-        summary["cost_usd"] += cost
-        if row_failed(output_rows):
-            summary["failed"] += 1
-        if row_warned(output_rows):
-            summary["warnings"] += 1
-
-        over_budget = max_cost is not None and summary["cost_usd"] >= max_cost and count < len(selected)
-        if count % WRITE_EVERY_ROWS == 0 or count == len(selected) or over_budget:
-            written, error = write_rows(service, sheet_id, output_tab, pending)
-            if error:
-                return (None, f"write {output_tab} after {count} rows: {error}")
-            summary["rows_written"] += written
-            logging.info(f"wrote {written} rows to {output_tab} ({count} of {len(selected)} input rows done, "
-                         f"${summary['cost_usd']:.4f} so far)")
-            pending = []
-
-        if over_budget:
-            logging.warning(f"stopping: ${summary['cost_usd']:.4f} spent, --max-cost is ${max_cost:.2f}. "
-                            f"Continue with --start-row {row['row_index'] + 1}")
-            summary["stopped_early"] = True
-            break
-
-    summary["cost_usd"] = round(summary["cost_usd"], 4)
-    return (summary, None)
+    return runner.run_workers(pool, mistral_client, openrouter_client, prompts, expert, run_id,
+                              workers, lookup_enabled, prompt_change == "redo", max_cost)

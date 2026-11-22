@@ -1,0 +1,136 @@
+import logging
+import threading
+from concurrent.futures import ThreadPoolExecutor
+
+from mistralai.client import Mistral
+from openai import OpenAI
+from psycopg_pool import ConnectionPool
+
+from enrichment import pipeline
+from enrichment.job_queue import claim_job, finish_job, finish_run, run_progress
+
+PROGRESS_EVERY_JOBS = 25
+
+
+def run_workers(pool: ConnectionPool, mistral_client: Mistral, openrouter_client: OpenAI, prompts: dict,
+                expert: str, run_id: int, workers: int, lookup_enabled: bool, redo_changed: bool,
+                max_cost: float | None) -> tuple[dict | None, str | None]:
+    """Process the queued jobs of a run with `workers` threads.
+
+    Each worker claims one job at a time, runs pipeline.process_row on its input row, and finishes the job.
+    The cost is a shared total behind a lock. A worker also reserves the jobs still running at the average
+    cost of the rows done so far, so with a max_cost the workers stop claiming before the total passes it;
+    the jobs already started finish and the run ends "stopped". The Google Sheets client is never used here.
+
+    Returns (summary, None) or (None, error) when the database fails.
+    """
+
+    progress, error = run_progress(pool, run_id)
+    if error:
+        return (None, error)
+    total_jobs = progress["queued"] + progress["working"] + progress["done"]
+
+    lock = threading.Lock()
+    state = {"spent": 0.0, "processed": 0, "failed": 0, "warnings": 0, "in_flight": 0}
+    errors = []
+
+    def reserve_job() -> bool:
+        """Count this worker as in flight, unless max_cost says the run is done."""
+
+        with lock:
+            if max_cost is not None and state["processed"] > 0:
+                average = state["spent"] / state["processed"]
+                projected = state["spent"] + state["in_flight"] * average
+                if projected >= max_cost:
+                    return False
+            state["in_flight"] += 1
+            return True
+
+    def count_output(output_rows: list[dict], cost: float) -> tuple[int, float]:
+        with lock:
+            state["in_flight"] -= 1
+            state["spent"] += cost
+            state["processed"] += 1
+            if pipeline.row_failed(output_rows):
+                state["failed"] += 1
+            if pipeline.row_warned(output_rows):
+                state["warnings"] += 1
+            return state["processed"], state["spent"]
+
+    def count_worker_error() -> int:
+        with lock:
+            state["in_flight"] -= 1
+            state["processed"] += 1
+            state["failed"] += 1
+            return state["processed"]
+
+    def log_progress(processed: int, spent: float) -> None:
+        if processed % PROGRESS_EVERY_JOBS == 0:
+            logging.info(f"{processed}/{total_jobs} jobs done, ${spent:.4f} so far")
+
+    def worker() -> None:
+        while True:
+            if not reserve_job():
+                return
+            job, error = claim_job(pool, run_id)
+            if error is not None:
+                with lock:
+                    state["in_flight"] -= 1
+                    errors.append(error)
+                return
+            if job is None:
+                with lock:
+                    state["in_flight"] -= 1
+                return
+
+            row_index = job["row_index"]
+            try:
+                output_rows, cost = pipeline.process_row(
+                    pool, mistral_client, openrouter_client, prompts, expert,
+                    job["input_row"], lookup_enabled, redo_changed,
+                )
+            # One buggy row must not stop the other workers.
+            except Exception:
+                logging.exception(f"row {row_index}: worker failed: {job['input_row']}")
+                _, finish_error = finish_job(pool, job["id"], None, 0.0, "worker: row failed")
+                if finish_error:
+                    logging.error(f"row {row_index}: {finish_error}")
+                processed = count_worker_error()
+                with lock:
+                    spent = state["spent"]
+                log_progress(processed, spent)
+                continue
+
+            _, finish_error = finish_job(pool, job["id"], output_rows, cost, None)
+            if finish_error:
+                logging.error(f"row {row_index}: {finish_error}")
+            processed, spent = count_output(output_rows, cost)
+            log_progress(processed, spent)
+
+    with ThreadPoolExecutor(max_workers=workers) as executor:
+        futures = [executor.submit(worker) for _ in range(workers)]
+        for future in futures:
+            future.result()
+
+    progress, error = run_progress(pool, run_id)
+    if error:
+        return (None, error)
+    remaining = progress["queued"] + progress["working"]
+    status = "finished" if remaining == 0 else "stopped"
+    _, error = finish_run(pool, run_id, status)
+    if error:
+        return (None, error)
+
+    if errors:
+        return (None, errors[0])
+
+    summary = {
+        "run_id": run_id,
+        "processed": state["processed"],
+        "failed": state["failed"],
+        "warnings": state["warnings"],
+        "cost_usd": round(state["spent"], 4),
+        "stopped_early": remaining > 0,
+        "jobs_left": remaining,
+    }
+    return (summary, None)

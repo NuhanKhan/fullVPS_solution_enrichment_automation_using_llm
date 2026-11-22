@@ -109,7 +109,12 @@ def ocr_pdf(client: Mistral, pdf_bytes: bytes) -> tuple[str | None, int, str | N
         return (None, 0, str(e))
 
 def get_mistral_client() -> Mistral:
-    return Mistral(api_key=MISTRAL_API_KEY)
+    client = Mistral(api_key=MISTRAL_API_KEY)
+    # The SDK builds its sub-clients lazily on first attribute access, without a lock. Build the OCR one
+    # here, on the main thread, so the worker threads only read it after the threads start.
+    ocr_client = client.ocr
+    logging.debug(f"Mistral OCR client ready: {type(ocr_client).__name__}")
+    return client
 
 def get_pdf_text(client: Mistral, url: str) -> dict:
     """Get text from a PDF URL. Always returns {"text", "source", "error", "cost"}."""
