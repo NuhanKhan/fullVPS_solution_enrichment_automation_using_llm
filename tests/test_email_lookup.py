@@ -104,16 +104,16 @@ class TestEmailCheck(unittest.TestCase):
         self.assertEqual(email_check("carter@zinn-law.com", "The Zinn Law Firm"), "domain matches firm")
 
     def test_domain_of_another_firm_does_not_match(self):
-        # Real case: ER sheet row 184, firm Barnett Law, lookup found skofirm.com addresses
-        self.assertEqual(email_check("allyson.breeden@skofirm.com", "Barnett Law, LLC"), "domain does not match firm")
+        # Seen on a real case: the lookup found co-counsel at another firm's domain (names made up)
+        self.assertEqual(email_check("j.morrow@hartwellpartners.com", "Ellison Brandt Law, LLC"), "domain does not match firm")
 
     def test_generic_inbox_is_flagged_first(self):
-        # Real case: ER sheet row 238, David Kreizer -> info@kreizerlaw.com
-        self.assertEqual(email_check("info@kreizerlaw.com", "Kreizer Law"), "generic inbox")
+        # Seen on a real case: the lookup returned the firm's general inbox (names made up)
+        self.assertEqual(email_check("info@marlowlaw.com", "Marlow Law"), "generic inbox")
 
     def test_no_firm_name_cannot_be_compared(self):
-        # Real case: ER sheet row 160, no plaintiff_firm, lookup found a Canadian namesake
-        self.assertEqual(email_check("kallen@wbmlawyers.nb.ca", None), "no firm to compare")
+        # Seen on a real case: no plaintiff_firm, and the lookup found a namesake abroad (names made up)
+        self.assertEqual(email_check("pkent@northshorelegal.ca", None), "no firm to compare")
 
     def test_firm_made_only_of_common_words_cannot_be_compared(self):
         self.assertEqual(email_check("ana@ruizlaw.com", "The Law Firm, LLC"), "no firm to compare")
