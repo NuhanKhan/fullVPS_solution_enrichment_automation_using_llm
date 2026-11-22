@@ -38,3 +38,10 @@ private/
 .idea/
 .DS_Store
 Thumbs.db
+
+# Senior/junior workflow: tasks and the junior's questions can mention client work (local only for now)
+tasks/
+JUNIOR-QUESTIONS.md
+
+# Git worktrees for parallel junior agents
+.worktrees/
