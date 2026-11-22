@@ -30,6 +30,7 @@ MAX_TEXT_CHARS = 250000
 MISTRAL_OCR_MODEL = "mistral-ocr-2512"
 MISTRAL_OCR_COST_PER_PAGE = 0.002  # $2 per 1,000 pages, standard API price (not batch)
 SHEETS_BATCH_SIZE = 500
+SHEETS_MAX_CELLS_PER_WRITE = 50000  # keeps one write request to a few MB; long summaries make cells large
 OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1"
 EXTRACT_MODEL = "deepseek/deepseek-v4.1-flash"
 EMAIL_LOOKUP_MODEL = "perplexity/sonar"

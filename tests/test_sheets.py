@@ -1,4 +1,7 @@
 import unittest
+from unittest.mock import patch
+
+from googleapiclient.errors import HttpError
 
 from enrichment.sheets import (
     chunk_rows,
@@ -6,6 +9,7 @@ from enrichment.sheets import (
     merge_header,
     quote_tab,
     rows_to_dicts,
+    write_table,
 )
 
 
@@ -184,3 +188,144 @@ class TestQuoteTab(unittest.TestCase):
 
     def test_single_quote_in_name_is_doubled(self):
         self.assertEqual(quote_tab("Client's Leads"), "'Client''s Leads'")
+
+
+class FakeResponse:
+    status = 500
+    reason = "Server Error"
+
+
+def http_error() -> HttpError:
+    return HttpError(FakeResponse(), b'{"error": {"message": "boom"}}')
+
+
+class FakeRequest:
+
+    def __init__(self, result: dict | None = None):
+        self.result = result or {}
+
+    def execute(self) -> dict:
+        return self.result
+
+
+class FakeValues:
+
+    def __init__(self, calls: list, error: Exception | None):
+        self.calls = calls
+        self.error = error
+
+    def update(self, spreadsheetId: str, range: str, valueInputOption: str, body: dict) -> FakeRequest:
+        if self.error:
+            raise self.error
+        self.calls.append({
+            "range": range,
+            "valueInputOption": valueInputOption,
+            "values": body["values"],
+        })
+        return FakeRequest()
+
+
+class FakeSpreadsheets:
+
+    def __init__(self, calls: list, tabs: list, error: Exception | None):
+        self.calls = calls
+        self.tabs = tabs
+        self.error = error
+
+    def values(self) -> FakeValues:
+        return FakeValues(self.calls, self.error)
+
+    def get(self, spreadsheetId: str, fields: str) -> FakeRequest:
+        sheets = []
+        for index, title in enumerate(self.tabs):
+            sheets.append({"properties": {"title": title, "sheetId": index}})
+        return FakeRequest({"sheets": sheets})
+
+    def batchUpdate(self, spreadsheetId: str, body: dict) -> FakeRequest:
+        title = body["requests"][0]["addSheet"]["properties"]["title"]
+        self.tabs.append(title)
+        return FakeRequest()
+
+
+class FakeService:
+
+    def __init__(self, tabs: list | None = None, error: Exception | None = None):
+        self.calls = []
+        self.tabs = list(tabs or [])
+        self.error = error
+
+    def spreadsheets(self) -> FakeSpreadsheets:
+        return FakeSpreadsheets(self.calls, self.tabs, self.error)
+
+
+TABLE_HEADER = ["row_index", "expert"]
+TABLE_ROWS = [[2, "ariel"], [3, "ariel"]]
+
+
+class TestWriteTable(unittest.TestCase):
+
+    def test_write_table_makes_one_update_call_for_a_small_table(self):
+        service = FakeService(tabs=["Final"])
+
+        written, error = write_table(service, "sheet-id", "Final", TABLE_HEADER, TABLE_ROWS)
+
+        self.assertIsNone(error)
+        self.assertEqual(len(service.calls), 1)
+        self.assertEqual(written, (len(TABLE_ROWS) + 1) * len(TABLE_HEADER))
+
+    def test_write_table_writes_the_header_in_row_one(self):
+        service = FakeService(tabs=["Final"])
+
+        write_table(service, "sheet-id", "Final", TABLE_HEADER, TABLE_ROWS)
+
+        call = service.calls[0]
+        self.assertEqual(call["range"], "'Final'!A1")
+        self.assertEqual(call["valueInputOption"], "RAW")
+        self.assertEqual(call["values"][0], TABLE_HEADER)
+        self.assertEqual(call["values"][1:], TABLE_ROWS)
+
+    def test_write_table_splits_a_table_over_the_cell_limit(self):
+        service = FakeService(tabs=["Final"])
+        rows = [[index, "ariel"] for index in range(2, 12)]
+
+        with patch("enrichment.sheets.SHEETS_MAX_CELLS_PER_WRITE", 6):
+            written, error = write_table(service, "sheet-id", "Final", TABLE_HEADER, rows)
+
+        self.assertIsNone(error)
+        self.assertGreater(len(service.calls), 1)
+
+        expected_start_row = 1
+        written_values = []
+        for call in service.calls:
+            self.assertEqual(call["range"], f"'Final'!A{expected_start_row}")
+            values = call["values"]
+            self.assertLessEqual(len(values) * len(TABLE_HEADER), 6)
+            expected_start_row += len(values)
+            written_values.extend(values)
+
+        self.assertEqual(written_values, [TABLE_HEADER] + rows)
+        self.assertEqual(written, (len(rows) + 1) * len(TABLE_HEADER))
+
+    def test_write_table_quotes_a_tab_name_with_spaces(self):
+        service = FakeService(tabs=["Output run 12"])
+
+        write_table(service, "sheet-id", "Output run 12", TABLE_HEADER, TABLE_ROWS)
+
+        self.assertEqual(service.calls[0]["range"], "'Output run 12'!A1")
+
+    def test_write_table_returns_export_error_on_http_error(self):
+        service = FakeService(tabs=["Final"], error=http_error())
+
+        written, error = write_table(service, "sheet-id", "Final", TABLE_HEADER, TABLE_ROWS)
+
+        self.assertIsNone(written)
+        self.assertIsNotNone(error)
+        self.assertTrue(error.startswith("export:"))
+
+    def test_write_table_with_no_columns_writes_nothing(self):
+        service = FakeService(tabs=["Final"])
+
+        written, error = write_table(service, "sheet-id", "Final", [], [])
+
+        self.assertEqual((written, error), (0, None))
+        self.assertEqual(service.calls, [])

@@ -6,7 +6,11 @@ from google.oauth2 import service_account
 from googleapiclient.discovery import Resource, build
 from googleapiclient.errors import HttpError
 
-from enrichment.config import GOOGLE_SERVICE_ACCOUNT_JSON, SHEETS_BATCH_SIZE
+from enrichment.config import (
+    GOOGLE_SERVICE_ACCOUNT_JSON,
+    SHEETS_BATCH_SIZE,
+    SHEETS_MAX_CELLS_PER_WRITE,
+)
 
 SCOPES = ["https://www.googleapis.com/auth/spreadsheets"]
 
@@ -133,6 +137,58 @@ def chunk_rows(rows: list[list], size: int) -> list[list[list]]:
     for start in range(0, len(rows), size):
         batches.append(rows[start:start + size])
     return batches
+
+def write_table(service: Resource, sheet_id: str, tab: str, header: list[str],
+                rows: list[list]) -> tuple[int | None, str | None]:
+    """Write header and rows to a tab in as few update calls as possible.
+
+    Returns (cells written, None) or (None, error).
+    """
+
+    if not header:
+        return (0, None)
+
+    _created, error = ensure_tab(service, sheet_id, tab)
+    if error:
+        return (None, f"export: {error}")
+
+    # The header takes one row of the first part, so leave room for it there
+    rows_per_part = max(1, SHEETS_MAX_CELLS_PER_WRITE // len(header))
+    first_part_rows = max(1, rows_per_part - 1)
+
+    written_cells = 0
+    start_row = 1
+    offset = 0
+
+    while True:
+        if start_row == 1:
+            take = first_part_rows
+            part_values = [header]
+        else:
+            take = rows_per_part
+            part_values = []
+        part_rows = rows[offset:offset + take]
+        part_values.extend(part_rows)
+
+        try:
+            service.spreadsheets().values().update(
+                spreadsheetId=sheet_id,
+                range=f"{quote_tab(tab)}!A{start_row}",
+                valueInputOption="RAW",
+                body={"values": part_values},
+            ).execute()
+        except GOOGLE_ERRORS as e:
+            logging.error(f"Error writing table to {tab} from row {start_row}: {e}")
+            return (None, f"export: {e}")
+
+        written_cells += len(part_values) * len(header)
+        start_row += len(part_values)
+        offset += len(part_rows)
+
+        if offset >= len(rows):
+            break
+
+    return (written_cells, None)
 
 def write_rows(service: Resource, sheet_id: str, tab: str, dicts: list[dict]) -> tuple[int | None, str | None]:
     """Append dicts to a tab, adding new headers at the end. Returns (rows written, None) or (None, error)."""
