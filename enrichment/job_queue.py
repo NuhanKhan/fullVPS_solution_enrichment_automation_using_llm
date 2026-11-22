@@ -1,0 +1,155 @@
+import psycopg
+from psycopg.types.json import Jsonb
+from psycopg_pool import ConnectionPool
+
+CREATE_RUN_SQL = (
+    "INSERT INTO runs (sheet_id, input_tab, output_tab, expert, settings, status) "
+    "VALUES (%s, %s, %s, %s, %s, 'running') RETURNING id"
+)
+
+ADD_JOBS_SQL = "INSERT INTO jobs (run_id, row_index, input_row) VALUES (%s, %s, %s)"
+
+CLAIM_JOB_SQL = (
+    "SELECT id FROM jobs "
+    "WHERE run_id = %s AND status = 'queued' "
+    "ORDER BY row_index "
+    "LIMIT 1 "
+    "FOR UPDATE SKIP LOCKED"
+)
+
+MARK_WORKING_SQL = (
+    "UPDATE jobs SET status = 'working', started_at = now() "
+    "WHERE id = %s "
+    "RETURNING id, row_index, input_row"
+)
+
+FINISH_JOB_SQL = (
+    "UPDATE jobs "
+    "SET status = 'done', output_rows = %s, cost = %s, error = %s, finished_at = now() "
+    "WHERE id = %s"
+)
+
+REQUEUE_STALE_SQL = (
+    "UPDATE jobs "
+    "SET status = 'queued', started_at = NULL "
+    "WHERE run_id = %s AND status = 'working' AND started_at < now() - make_interval(mins => %s)"
+)
+
+RUN_PROGRESS_SQL = (
+    "SELECT status, count(*), coalesce(sum(cost), 0) "
+    "FROM jobs "
+    "WHERE run_id = %s "
+    "GROUP BY status"
+)
+
+FINISH_RUN_SQL = "UPDATE runs SET status = %s, finished_at = now() WHERE id = %s"
+
+RUN_OUTPUT_SQL = "SELECT output_rows FROM jobs WHERE run_id = %s ORDER BY row_index"
+
+
+def create_run(
+    pool: ConnectionPool,
+    sheet_id: str,
+    input_tab: str,
+    output_tab: str,
+    expert: str,
+    settings: dict | None,
+) -> tuple[int | None, str | None]:
+    stored_settings = Jsonb(settings) if settings is not None else None
+    try:
+        with pool.connection() as conn:
+            row = conn.execute(
+                CREATE_RUN_SQL,
+                (sheet_id, input_tab, output_tab, expert, stored_settings),
+            ).fetchone()
+    except psycopg.Error as exc:
+        return None, f"db: create run: {exc}"
+    return row[0], None
+
+
+def add_jobs(pool: ConnectionPool, run_id: int, rows: list[dict]) -> tuple[int | None, str | None]:
+    if not rows:
+        return 0, None
+    params = []
+    for row in rows:
+        params.append((run_id, row["row_index"], Jsonb(row)))
+    try:
+        with pool.connection() as conn, conn.cursor() as cur:
+            cur.executemany(ADD_JOBS_SQL, params)
+    except psycopg.Error as exc:
+        return None, f"db: add jobs: {exc}"
+    return len(rows), None
+
+
+def claim_job(pool: ConnectionPool, run_id: int) -> tuple[dict | None, str | None]:
+    try:
+        with pool.connection() as conn:
+            claimed = conn.execute(CLAIM_JOB_SQL, (run_id,)).fetchone()
+            if claimed is None:
+                return None, None
+            row = conn.execute(MARK_WORKING_SQL, (claimed[0],)).fetchone()
+    except psycopg.Error as exc:
+        return None, f"db: claim job: {exc}"
+    return {"id": row[0], "row_index": row[1], "input_row": row[2]}, None
+
+
+def finish_job(
+    pool: ConnectionPool,
+    job_id: int,
+    output_rows: list[dict] | None,
+    cost: float,
+    error: str | None,
+) -> tuple[bool | None, str | None]:
+    stored_output = Jsonb(output_rows) if output_rows is not None else None
+    try:
+        with pool.connection() as conn:
+            conn.execute(FINISH_JOB_SQL, (stored_output, cost, error, job_id))
+    except psycopg.Error as exc:
+        return None, f"db: finish job: {exc}"
+    return True, None
+
+
+def requeue_stale(pool: ConnectionPool, run_id: int, older_than_minutes: int) -> tuple[int | None, str | None]:
+    try:
+        with pool.connection() as conn:
+            cursor = conn.execute(REQUEUE_STALE_SQL, (run_id, older_than_minutes))
+            count = cursor.rowcount
+    except psycopg.Error as exc:
+        return None, f"db: requeue stale: {exc}"
+    return count, None
+
+
+def run_progress(pool: ConnectionPool, run_id: int) -> tuple[dict | None, str | None]:
+    progress = {"queued": 0, "working": 0, "done": 0, "cost": 0.0}
+    try:
+        with pool.connection() as conn:
+            rows = conn.execute(RUN_PROGRESS_SQL, (run_id,)).fetchall()
+    except psycopg.Error as exc:
+        return None, f"db: run progress: {exc}"
+    for status, count, cost in rows:
+        if status in progress:
+            progress[status] = count
+        progress["cost"] += float(cost)
+    return progress, None
+
+
+def finish_run(pool: ConnectionPool, run_id: int, status: str) -> tuple[bool | None, str | None]:
+    try:
+        with pool.connection() as conn:
+            conn.execute(FINISH_RUN_SQL, (status, run_id))
+    except psycopg.Error as exc:
+        return None, f"db: finish run: {exc}"
+    return True, None
+
+
+def run_output(pool: ConnectionPool, run_id: int) -> tuple[list[dict] | None, str | None]:
+    try:
+        with pool.connection() as conn:
+            rows = conn.execute(RUN_OUTPUT_SQL, (run_id,)).fetchall()
+    except psycopg.Error as exc:
+        return None, f"db: run output: {exc}"
+    output = []
+    for row in rows:
+        if row[0] is not None:
+            output.extend(row[0])
+    return output, None
