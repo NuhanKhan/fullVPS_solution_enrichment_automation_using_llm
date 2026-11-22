@@ -11,7 +11,7 @@ from enrichment.db import apply_schema
 from enrichment.job_queue import add_jobs, create_run, run_output, run_progress
 from enrichment.pipeline import resume_run
 from enrichment.runner import CostGate, run_workers
-from enrichment.store import load_ocr_text, save_extract
+from enrichment.store import load_extract, load_ocr_text, save_extract
 
 TEST_DATABASE_URL = os.getenv("TEST_DATABASE_URL")
 
@@ -53,11 +53,34 @@ NO_EMAIL_REPLY = {
 
 # The expert template needs both placeholders extract.py fills in. The lookup template is filled too,
 # so an accidentally enabled lookup reaches the fake client instead of stopping on a prompt error.
+ONELINER_RULES = {
+    "openers": ["I came across", "I stumbled upon"],
+    "tail": "and wanted to connect about expert review.",
+    "generic_issue": "the issues alleged",
+    "generic_suits": ["other", "non_relevant_case"],
+}
+
 PROMPTS = {
     "expert": "{{pdf_text}} opener {{opener_number}}",
     "expert_version": "v1",
     "lookup_system": "look up the email",
     "lookup_user": "{{first_name}} {{last_name}} {{firm}} {{address}} {{phone}}",
+    "oneliner_rules": ONELINER_RULES,
+}
+
+# A blank one-liner, and two attorneys at the same firm where the second has no phone.
+FALLBACK_REPLY = {
+    "attorneys": [
+        {"first_name": "Ann", "last_name": "Lee", "email": "ann@example.com",
+         "phone": "555-0100", "address": "1 Main Street, Suite 200"},
+        {"first_name": "Bo", "last_name": "Diaz", "email": None,
+         "phone": "", "address": "1 main street suite 200"},
+    ],
+    "case_name_short": "A v B",
+    "summary": "A short summary.",
+    "expert_fit": "not_fit",
+    "nature_of_suit": "other",
+    "outreach_one_liner": None,
 }
 
 NATIVE_TEXT_COST = 0.0
@@ -247,6 +270,36 @@ class TestRunWorkers(unittest.TestCase):
         self.assertEqual(openrouter.calls, 5)
         self.assertEqual(len(self.output_row_indexes(run_id)), 10)
         self.assertEqual(summary["processed"], 10)
+
+    def test_fresh_extract_is_cached_with_the_fallback_and_shared_contacts(self):
+        rows = make_rows(1)
+        openrouter = FakeOpenRouter(reply=FALLBACK_REPLY)
+
+        run_id, summary, error = self.run_rows(rows, workers=1, openrouter=openrouter)
+
+        self.assertIsNone(error)
+        self.assertEqual(summary["processed"], 1)
+        cached, error = load_extract(self.pool, EXPERT, rows[0][LINK])
+        self.assertIsNone(error)
+        extract = cached["extract"]
+        self.assertEqual(
+            extract["outreach_one_liner"],
+            "I came across A v B involving the issues alleged.",
+        )
+        self.assertEqual(
+            extract["extract_warning"],
+            "outreach_one_liner was blank, filled from the fallback",
+        )
+        second = extract["attorneys"][1]
+        self.assertEqual(second["phone"], "555-0100")
+        self.assertEqual(second["address"], "1 main street suite 200")
+
+        output, error = run_output(self.pool, run_id)
+        self.assertIsNone(error)
+        self.assertEqual(
+            output[0]["outreach_one_liner"],
+            "I came across A v B involving the issues alleged.",
+        )
 
     def test_ocr_text_is_saved_before_the_extract_call(self):
         rows = make_rows(1)

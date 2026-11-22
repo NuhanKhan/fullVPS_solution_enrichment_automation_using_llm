@@ -5,6 +5,7 @@ from openai import OpenAI
 from enrichment.config import (
     EMAIL_LOOKUP_FITS,
     EMAIL_LOOKUP_MODEL,
+    EMAIL_LOOKUP_SCOPE,
     FIRM_NAME_STOPWORDS,
     GENERIC_EMAIL_PREFIXES,
 )
@@ -16,12 +17,14 @@ WORD = re.compile(r"[a-z0-9]+")
 
 
 def needs_lookup(attorney: dict, expert_fit: str | None) -> bool:
-    """Look up only named attorneys with no email, on cases the expert would be pitched on."""
+    """Look up named attorneys with no email. EMAIL_LOOKUP_SCOPE decides whether the fit matters."""
 
     if attorney.get("email"):
         return False
     if not attorney.get("first_name") and not attorney.get("last_name"):
         return False
+    if EMAIL_LOOKUP_SCOPE == "all_named":
+        return True
     return expert_fit in EMAIL_LOOKUP_FITS
 
 

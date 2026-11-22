@@ -206,7 +206,7 @@ One row per attorney. A case with no attorneys, or a row that failed, still gets
 | `pdf_downloaded` | `FALSE` when the link gave no PDF (for example formsite links). |
 | `download_error` | Why getting the PDF text failed (`download:`, `strip:`, `native:`, `ocr:`). |
 | `extract_error` | Why the LLM step failed. |
-| `extract_warning` | The data was kept but something is off, such as a blank one-liner. |
+| `extract_warning` | The data was kept but something is off, such as a blank one-liner that was replaced by the fallback. |
 | `ocr_used` | `TRUE` when the PDF was a scan. |
 | `attorney_first_name` ... `attorney_address` | One attorney. |
 | `plaintiff_firm` ... `outreach_one_liner` | Case fields from the expert prompt. Any new field a prompt adds becomes a new column. |
@@ -216,6 +216,8 @@ One row per attorney. A case with no attorneys, or a row that failed, still gets
 | `email_check` | For looked up emails only: `domain matches firm`, `domain does not match firm`, `generic inbox` or `no firm to compare`. A flag for review; nothing is rejected. |
 
 New columns are added at the end of the header automatically. Existing columns never move.
+
+The one-liner is never blank: when the model returns nothing usable (blank, a leftover placeholder such as `[CASE_NAME]`, a drafting note, or a line too short to use), the pipeline writes one from `prompts/oneliner_fallbacks.json`, which holds the openers, tail and generic wording per expert, picks the opener by row so a rerun gives the same sentence, and marks the row with a warning. Phone and address are also filled across the complaint before the result is cached: attorneys at the same address share them, and any gap left after that is filled from the first phone or address in the complaint. `EMAIL_LOOKUP_SCOPE` in `enrichment/config.py` sets who gets an email lookup: `fit_only` (the default, `strong_fit` and `possible_fit` rows) or `all_named` (every named attorney without an email, whatever the fit).
 
 ## Cost
 
@@ -275,7 +277,7 @@ Prompts are committed to git, so `git log -p prompts/` shows what changed and wh
 ## Prompts
 
 - `prompts/experts/<expert>.txt`: one prompt per expert. The file name is the `--expert` value. It must contain `{{pdf_text}}` and `{{opener_number}}`, and keep the line `Return EXACTLY this JSON structure:` followed by the JSON shape (a test checks that every field in it reaches an output column). The JSON shape must have an `attorneys` list (`first_name`, `last_name`, `email`, `phone`, `address`), `case_name_short` and `outreach_one_liner`. Columns shared by all experts keep one name and one scale: `case_name_short` (format "Party A v Party B"), `expert_fit` (`strong_fit`, `possible_fit`, `not_fit`), `fit_reason`, `confidence_score` (0 to 100), and a one-liner on every row. Templates start with `[OPENER]`, not a hard-coded "I came across". Tests check all of this, and also that no prompt is a copy of another or contains leftover drafting text.
-- Email lookup only runs for `expert_fit` values `strong_fit` and `possible_fit`. A prompt may keep its own scale in another field (for example `fit_level`), as long as it maps it onto `expert_fit`.
+- Email lookup runs for `expert_fit` values `strong_fit` and `possible_fit` by default (`EMAIL_LOOKUP_SCOPE` in `enrichment/config.py`; `all_named` looks up every named attorney without an email, whatever the fit). A prompt may keep its own scale in another field (for example `fit_level`), as long as it maps it onto `expert_fit`.
 - `prompts/experts/` holds 31 expert prompts. 28 were converted from the n8n workflows on 2026-10-11 and have not been run yet; do a `--dry-run` and a small `--limit` run before a full sheet.
 - `prompts/email_lookup_system.txt`, `prompts/email_lookup_user.txt`: the Perplexity lookup. Placeholders: `{{first_name}}`, `{{last_name}}`, `{{firm}}`, `{{address}}`, `{{phone}}`.
 
