@@ -22,31 +22,11 @@ The private notes are loaded automatically through this import (it does nothing 
 - Update the "Status and open items" section at the end of every working session, so the next session knows exactly where things stand.
 - Write facts, not narration. Say what is true now and why, with real numbers where they exist.
 
-## RULE ONE: test first, then code (top priority, user decision 2026-10-11)
+## Engineering rules: AGENTS.md
 
-Before adding or changing any functionality, write the tests first. The user learned this writing code by hand: once what we have and what we want are written down as tests, the function that follows is much better.
+The coding rules live in `AGENTS.md`, the single source for both engineers (user decision 2026-11-22): RULE ONE (tests first), what the project is, code style, layout, testing, verification, the money lessons from the n8n version, and the never list. The junior reads it directly; it is imported here so the senior follows the same text. When a rule changes, change it in `AGENTS.md` only, never copy it back here.
 
-The order, every time:
-
-1. **Map what we have.** Read the current code and its tests. Say in a sentence or two what it does today, including the edge cases it already handles.
-2. **Map what we want.** List the new or changed behavior as test cases: normal input, edge cases, failure cases (the error value and its step prefix), and any real data case that started the work (a real URL, a real LLM reply, a real sheet row). Put the list in the reply so the user can see it, then carry on. Do NOT wait for approval of the test list (user decision 2026-10-11: in an agentic workflow the agent decides and the user steps in only where needed). Stop and ask only when a test case depends on a decision that is genuinely the user's (see Working agreements).
-3. **Write the tests.** Test names say the expected behavior. Run them and see them fail for the right reason (a missing function or a wrong value, not a typo or import error). A test that passes before the code exists tests nothing.
-4. **Write the code** until those tests pass. Then run the whole suite and ruff.
-5. **If the code shows the plan was wrong,** change the tests first, on purpose and said out loud, then the code. Never edit a test only to make it pass.
-
-For outside world functions (HTTP, LLM, Sheets, disk), which have no unit tests here: the pure parts they call are written test first as above, and the outside world part gets a stubbed check (fake client, patched cache) written before the code, then one real run with the user's approval if it is paid.
-
-A bug fix is the same rule: first a test that reproduces the bug from the real data, see it fail, then fix.
-
-Real test data comes from `.cache/` for free: finished extracts (real LLM output, real attorney lists, real fits) and OCR texts in `.cache/ocr/`. Build test cases from these instead of inventing inputs, so tests check real shapes and not only what the code expects. Test files are committed and `.cache/` holds client case data, so copy only the few fields a test needs, never whole entries.
-
-## What this is
-
-A local Python rewrite of the n8n legal complaint extraction pipeline built for a client.
-
-Read complaint PDF links from a Google Sheet, download each PDF, get its text (native first, Mistral OCR fallback), send the text to an LLM with an expert-specific prompt, extract attorney and case data, look up missing attorney emails, format the result, and write rows to an output Google Sheet.
-
-Sequential, one row at a time. No server, no queue, no VPS. Runs on my machine. Async comes later, so every function must be pure: input in, dict or string out, no globals, no shared state.
+@AGENTS.md
 
 ## Working agreements with the user
 
@@ -62,7 +42,7 @@ Set up 2026-11-22 (user decision).
 
 - **Senior engineer: Claude Opus 5.5** (this agent). Plans, splits the work into tasks, writes the tests list for each task, answers the junior's questions, reviews the junior's work, and keeps this file. The senior does not do the building work itself unless the user asks.
 - **Junior engineer: DeepSeek `deepseek/deepseek-v4.1-flash`** on OpenRouter. Does the building work, one task at a time. The user said "Deepseek Flash 4.11"; no 4.11 exists on OpenRouter (checked 2026-11-22), so this is taken as v4.1 Flash. The newer snapshot `deepseek/deepseek-v4.1-flash-1017` also exists ($0.15 / $0.60 per million in/out, vs $0.05 / $0.20 for v4.1-flash). User confirmed 2026-11-22: the newer `deepseek/deepseek-v4.1-flash-1017` is the junior. The junior runs in **opencode** (user decision 2026-11-22; installed at `~/.opencode/bin/opencode`, v2.3.2), set by `opencode.json` in the repo root to `openrouter/deepseek/deepseek-v4.1-flash`.
-- **`AGENTS.md`** (repo root): the junior's rules, which opencode loads automatically. Engineering rules only (RULE ONE, code style, layout, testing, money lessons, the never list), no client or contract data, because everything the junior reads is sent to OpenRouter. It tells the junior not to open `CLAUDE.md`, `private/`, `.env`, `service_account.json` or `.cache/`. When a rule in this file changes, change it in `AGENTS.md` too. Safe for git (no client data), but not committed yet.
+- **`AGENTS.md`** (repo root): the junior's rules, which opencode loads automatically. Engineering rules only (RULE ONE, code style, layout, testing, money lessons, the never list), no client or contract data, because everything the junior reads is sent to OpenRouter. It tells the junior not to open `CLAUDE.md`, `private/`, `.env`, `service_account.json` or `.cache/`. Since 2026-11-22 `AGENTS.md` is the single source of the coding rules and this file imports it. Safe for git (no client data), but not committed yet.
 - The user picks which task the junior does first (user, 2026-11-22). The senior writes the tasks and proposes an order.
 - **The user** makes every decision that is genuinely theirs (see Working agreements) and approves paid runs.
 - **`tasks/`** (git-ignored, local only): one file per task, `NNN-short-name.md`, made from `tasks/TEMPLATE.md`. `tasks/README.md` is the junior's how-to. A task says the goal, context, files, the tests to write first, when it is done, what is out of scope, and whether paid calls are allowed. Statuses: `open`, `in progress`, `blocked`, `done, waiting for review`, `closed` (only the senior closes).
@@ -78,71 +58,14 @@ One entry per decision, newest at the bottom. Format: **date, decision.** Why. W
 - **2026-11-22, the junior gets its own rules file (`AGENTS.md`) and never reads CLAUDE.md.** Why: opencode sends what the junior reads to OpenRouter/DeepSeek, and this file holds contract terms, fees and client contact details. A short file is also cheaper per request. Changes: `AGENTS.md` and `opencode.json` added; `tasks/README.md` points to `AGENTS.md`. Stays: this file is still the full record; tasks carry whatever context a job needs.
 - **2026-11-22, first system to build: Google Sheets in and out, PostgreSQL in between, parallel workers, on the VPS, Mistral OCR kept for now (user decision).** Why (user): test parallel runs, which have never been tried, before the OCR switch; Mistral stays "for 2 or 3 days at max" before the OCR work starts. Input and output stay Google Sheets for now and change later. Engineering choices by the senior: (a) PostgreSQL holds the cache (`extracts` keyed by expert + url, `ocr_texts` keyed by url) instead of `.cache/` JSON files, so workers and the VPS share one store; the existing 1,835 entries and 88 OCR texts are imported once, so nothing is paid twice. (b) PostgreSQL is also the job queue (`runs`, `jobs`, `FOR UPDATE SKIP LOCKED`), no Redis; a crashed run is resumed by requeueing stale `working` jobs. (c) Workers are threads in one process (`ThreadPoolExecutor`, default 10), because the work is waiting on HTTP; the Sheets client stays in the main thread only (not thread safe). (d) Output: the user asked to upload the whole result at once instead of every 10 rows. Each run is written as one table to a NEW tab in the input sheet, `Output run <id>` by default, plus a CSV in `output/run_<id>.csv`; a new tab because the service account has no Drive storage and cannot create new spreadsheets. Results wait in the database until the export, so a crash loses nothing and `--export RUN_ID` can redo it. (e) Deployment: Docker compose (app + `postgres:17` with a named volume) on the existing Ubuntu VPS, secrets mounted not baked in, nightly `pg_dump`. Changes: tasks 001 to 007 written (`tasks/`): 001 Postgres + schema, 002 cache in Postgres + import, 003 job queue, 004 parallel runner, 005 export to sheet, 006 Docker + VPS, 007 first paid parallel test (senior with the user). Order by dependency: 001, then 002 and 003 (either order), 004, 005, 006, 007. Stays: the per-row logic (`process_row`, extract, email lookup, format_output), the prompts, Mistral OCR, one expert per run, the cost rules (one attempt per paid call, `--max-cost`, `--dry-run`). "Out of scope for now" below is superseded for async, VPS deploy and queue mode.
 - **2026-11-22, CLAUDE.md becomes pushable; client notes move to `private/CLAUDE-private.md` (user decision).** Why: the user wants CLAUDE.md on GitHub eventually, and the user's rule is that nothing about the client goes there. Changes: the Status log up to 2026-11-22, the real sheet ids and tabs, the service account address, and real case, attorney and meeting details moved to the private file (git-ignored, loaded through an `@private/CLAUDE-private.md` import); a few lines were made generic (client name, the user's name, case names in the cache and lesson notes); `CLAUDE.md` removed from `.gitignore`. A full pre-split copy is `private/CLAUDE.full-backup-2026-11-22.md`; a line-by-line check found nothing lost. Stays: every rule, decision, module note and lesson. Rule from now on: client details are written only in the private file, and CLAUDE.md is grepped for client names, fees, sheet ids and emails before every commit.
+- **2026-11-22, AGENTS.md is the single source of the coding rules; CLAUDE.md imports it (user decision).** Why: RULE ONE, code style, testing and the money lessons were written in both files, so a change in one could leave the junior following an old rule. Changes: AGENTS.md rewritten for both readers (a "For the junior" section; layout, code style and error prefixes updated to the current modules: `runner.py`, `job_queue.py`, `store.py`, `export.py`, `db:`/`resume:`/`export:`/`worker:`); CLAUDE.md lost its RULE ONE, What this is, Code style, layout tree, Testing, Verification and n8n-lessons sections and gained `@AGENTS.md`; the Layout section's GitHub/.gitignore/README rules stay here as "Repository, .gitignore and GitHub". CLAUDE.md went from 574 to about 465 lines. Pre-change copy: `private/CLAUDE.before-agents-import-2026-11-22.md`. Stays: RULE ZERO, decisions, module notes, lessons, status. The junior still does not read CLAUDE.md (size, history, and the private import).
 - **2026-11-22, junior model is `deepseek/deepseek-v4.1-flash-1017` (user).** Changes: `opencode.json`, `tasks/README.md`. Stays: the pipeline's own `EXTRACT_MODEL` is unchanged (`deepseek-v4.1-flash`); this is only the coding agent.
 - **2026-11-22, several juniors at once in git worktrees (user idea).** Why: independent tasks (002 and 003, and parts of 005 and 006) can be built at the same time and merged. How: the senior makes `.worktrees/NNN` on branch `task/NNN` from `main` (`.worktrees/` is git-ignored); one opencode session per worktree; each uses its own test database (`enrichment_test_NNN`) because tests drop tables; `tasks/` and `JUNIOR-QUESTIONS.md` stay only in the main folder and are reached at `../../`; `.env` is found by python-dotenv walking up to the main folder. The junior never commits; the senior reviews, commits on the task branch and merges into `main` when the user agrees. Consequence: a worktree only has committed files, so `AGENTS.md`, `opencode.json` and the `.gitignore` changes must be committed before the first worktree is made. Stays: 001 runs alone in the main folder, since everything depends on it.
 
-## Code style
+## Repository, .gitignore and GitHub
 
-Follow the style of my existing repos exactly.
+The folder layout is in AGENTS.md. What may be committed and pushed:
 
-- `main.py` is thin. It parses args, sets up logging, builds clients and calls the pipeline. Nothing else.
-- Any piece of logic important enough to break on its own gets its own file and its own `test_*.py`.
-- One job per file. If a file needs a second section header to explain itself, split it.
-- Standard library first. Only add a dependency when the stdlib version would be painful. Add it with `uv add <pkg>` so it lands in `pyproject.toml` (a package that only works because another one pulled it in is a bug: `requests` was missing until 2026-10-08).
-- Imports at the top of the file, never inside functions. Sorted (ruff `I001`).
-- Explicit over clever. `if/elif` chains and plain `for` loops over nested comprehensions.
-- Type hints on function signatures. Not on locals.
-- No debug prints left in. Use `logging`.
-- Functions that talk to the outside world (HTTP, LLM, Sheets, disk) catch their own exceptions and return an error value. They do not crash the loop. One bad row is logged and skipped.
-- Catch the narrowest exceptions that cover outside world failures (`requests.RequestException`, `HttpError`/`TransportError`/`OSError`, `openai.APIError`, `OSError`/`JSONDecodeError`), so code bugs still crash loudly. `pdf_text.py` keeps `except Exception` around `pypdf` and Mistral because both raise many unrelated types.
-- Never use em dashes in code comments, docstrings, or output text.
-- Return shape for anything that can fail: a tuple with an error slot last, `(result, None)` on success, `(None, "message")` on failure. Exactly one is filled. The caller checks `if error:`. Known, deliberate exceptions:
-  - `load_cached` returns `(None, None)` on a cache miss. A miss is not an error.
-  - Paid calls return their cost as a middle slot, always a number: `chat` -> `(content, cost, error)`, `extract_case` -> `(extract, cost, error)`, `lookup_email` -> `(email, cost, error)`, `ocr_pdf` -> `(text, pages, error)`. Same pattern as `extract_native_text` -> `(text, page_count, error)`. Cost is filled even when an error follows, because the call was already paid for.
-  - `fill_missing_emails(..., lookup_enabled)` returns `(extract, cost, [errors])`, because a failed lookup never fails the row.
-  - `process_row` returns `(output_rows, cost)`. It never fails, failures are inside the rows.
-- Pure functions (no network, no disk) never use `try/except` and never log. They return the error and the caller logs it, because the caller knows the `row_index`. One exception: `json` parsing (`llm.parse_json_response`), because `json` has no non-raising parser. It catches only `json.JSONDecodeError`.
-- Split every module into pure logic and outside world calls. The pure parts get unit tests with fake data. The outside world parts are tested by one real run.
-- Clients (`service` for Sheets, the Mistral client, the OpenRouter client) are built once in `main.py` by a small `get_*` function and passed in as the first parameter. Never built inside a worker function, never built in `config.py`.
-- `logging.basicConfig(...)` lives in `main.py` only. Other files just call `logging.info(...)` etc. Never at module level anywhere else (it ran on import in `pdf_text.py` until 2026-10-08).
-- Settings and thresholds live in `config.py` as named constants, never as magic numbers inside functions.
-- Error messages are prefixed with the step that failed (`download:`, `strip:`, `native:`, `ocr:`, `prompt:`, `llm:`, `parse:`, `validate:`, `read header:`, `append:`), so a log line or sheet cell says where it broke.
-
-## Layout
-
-Reorganized 2026-11-14 (user request: too many files in the root). Only entry points and project files stay in the root; module docs below say `pipeline.py` etc. and mean `enrichment/pipeline.py`. Imports are `from enrichment.<module> import ...`; tests run from the repo root with `python -m unittest discover` (it recurses into `tests/`, a package). Paths in `config.py` (`prompts`, `.cache`) are relative to the repo root, so always run from there.
-
-```
-main.py                    entry point: argparse, logging setup, builds clients, calls run_pipeline
-cache_tool.py              thin entry point for `stats` and `prune`, like main.py but needs no sheet or clients
-enrichment/                the pipeline package (empty __init__.py)
-  config.py                secrets (fail loudly) then settings
-  pipeline.py              select rows, process each row, write results every WRITE_EVERY_ROWS
-  sheets.py                list tabs, read a tab into list[dict], create a tab, batch append list[dict] to a tab
-  sheet_link.py            parse the --link (sheet id + tab gid), pick the input tab
-  pdf_text.py              download PDF, strip amlaw wrapper, native text, OCR fallback, cap
-  llm.py                   OpenRouter client, one chat call, pure JSON reply parser
-  prompt_template.py       load a prompt file, fill {{name}} placeholders
-  extract.py               expert prompt LLM call, validate and clean the reply
-  email_lookup.py          Perplexity (via OpenRouter) lookup for attorneys with missing emails
-  format_output.py         turn the extract dict into flat output rows, one per attorney
-  cache.py                 expert + URL keyed cache of finished extracts, so no doc is paid for twice
-  cache_maintenance.py     cache stats and age based pruning (scan, summarize, select old, delete)
-  run_plan.py              pure: per row status (new / cached / prompt changed / lookup owed), counts, cost estimate, the stop rule
-tests/                     test_<module>.py, one per module in enrichment/ (empty __init__.py)
-prompts/experts/           one .txt per expert, filename is the expert key (--expert)
-prompts/email_lookup_system.txt   Perplexity system message
-prompts/email_lookup_user.txt     Perplexity user message template
-private/                   git-ignored: client meetings (meeting/), contract and pricing notes, build_plan.md, plan.md, the OCR infrastructure plan
-tasks/                     git-ignored: one task file per job for the junior engineer, plus README.md and TEMPLATE.md (see How we work)
-JUNIOR-QUESTIONS.md        git-ignored: the junior's questions and the senior's answers
-AGENTS.md                  the junior's rules (opencode loads it); engineering only, no client data
-opencode.json              opencode settings: the junior's model
-.env                       API keys, never committed
-.env.example               same keys with empty values, committed
-.gitignore                 secrets, caches, private/, tasks/, editor files (see below)
-README.md                  setup and usage for whoever runs the pipeline, committed
-```
 
 Clarified by the user 2026-11-14: expert names and the expert prompts are NOT proprietary and may stay in git; the deals with the client (fees, contract terms, meeting content) ARE. The user plans to make the GitHub repo private later. What may go to GitHub (user rule, 2026-11-14): never client personal information (names, contact details, sheet ids, meeting content) and never what we charge the client (fees, contract terms). Those live only in `private/` and this file. Before every commit, grep the staged files for client names, `$` amounts and sheet ids. Found and replaced on 2026-11-14 in tests: the real test sheet id (now a fake id), client tab names, and an opposing attorney's name in a comment. The real sheet id, those names and the author email remain in the already-pushed history (commits `10f39eb`, `b155a73`); rewriting history was not done (user's call).
 
@@ -488,28 +411,6 @@ Routine for a prompt change or a new column (also in README.md): edit the prompt
 
 A free way to check a link without processing anything: `--dry-run`. It logs `sheet <id>, input tab '<tab>', output tab '<tab>'` and the plan, and creates no tab. (`--start-row` past the last data row still works, but it creates the output tab if missing.) Output rows are appended, never deduplicated, so use `--start-row` to continue after a partial run instead of repeating rows.
 
-## Testing
-
-```
-uv run python -m unittest discover        all test files (185 tests on 2026-10-11)
-uv run python -m unittest tests.test_pdf_text   one file
-uv run ruff check .                       before every run
-```
-
-- Tests first, always. See RULE ONE at the top of this file for the full order.
-- Bug fixes start with a test from the real data (row 6 stamp text, the Cloudflare email reply). See RULE ONE.
-- Never nudge code or thresholds just to make one test pass. The test is a sample of the rule, fix the rule.
-- Test names say the expected behavior, not the input.
-- To prove a test can catch a bug, break the code on purpose in a scratch copy and confirm the test fails.
-- The lookup switch was checked the same way with a temporary cache folder: off run (1 extract call, cached `email_lookup: false`), then on run (1 lookup call only, cost added to the entry), then on again (no calls).
-- To check how the pieces connect without paying, run `process_row` on a real native PDF with a stub OpenRouter client (`SimpleNamespace` with `chat.completions.create` returning fixed `choices` and `usage.cost`) and `load_cached`/`save_cached` patched. Done 2026-10-08 for the cost, warning and email source changes.
-- Paid calls (OCR, LLM, lookup) are never run on every `main.py` run. Test them once, on purpose, with the user's approval.
-- Ruff warnings that stay on purpose, because they conflict with this file's style: `LOG015` (plain `logging.info` calls), `BLE001` (the two `except Exception` in `pdf_text.py`), `SIM103` (explicit `if` in `needs_ocr`), `PERF402` (explicit loop in `write_rows`). Everything else must be clean.
-
-## Verification
-
-Never confirm a fix by reading a diff. Run the code against the actual failing case and report pass or fail. Then read the real output (the sheet, the log), not just the exit code: the first 10 row run "succeeded" with a useless row 6 that only reading the output revealed.
-
 ## Lessons from this rewrite
 
 - `mistralai` v2 moved the import: `from mistralai.client import Mistral`. OCR is `client.ocr.process(model=..., document={"type": "document_url", "document_url": ...})`, text is in `response.pages[i].markdown`.
@@ -528,25 +429,10 @@ Never confirm a fix by reading a diff. Run the code against the actual failing c
 - n8n MCP (2026-10-11): `get_workflow_details` only works on workflows with `availableInMCP: true` (workflow Settings, "Available in MCP", or the bulk action in the list, which the user used). Confirm with `search_workflows` before reading; the user enabled the wrong copies twice because names are near duplicates, so give workflow ids, not names. A detail result is 50 to 130k chars: the harness either inlines it or saves it under `tool-results/`, and inlined ones are only in the session log (`~/.claude/projects/<project>/<session>.jsonl`). A scratch `collect.py` read both into one JSON per workflow, so no prompt was retyped by hand. The extraction prompt is the `chainLlm` node's `parameters.text` (or the `openAi` node's `responses.values[0].content`), with a leading `=` to strip.
 - Run time misquoted (2026-11-09). **What went wrong:** the agent told the user "248 complaints in about 20 minutes" today, from memory; the only timed run is the third run, 81 new complaints in 22 minutes (about 15 seconds each, so 248 would be about an hour). **The fix:** corrected in the reply and the client deck uses the real figure. **Why it matters:** speed is now a client selling point; quote only timed runs from this file, same rule as costs and test counts.
 
+- The email lookup on/off switch was checked with a temporary cache folder: off run (1 extract call, cached `email_lookup: false`), then on run (1 lookup call only, cost added to the entry), then on again (no calls).
 - Junior added an unasked column (2026-11-22, task 001). **What went wrong:** the junior's `schema.sql` gave `extracts` an extra `text` column that the task did not list and its report did not mention; all its tests passed because none checked the column list. **The fix:** sent back with a test-first fix (`test_extracts_has_exactly_the_planned_columns`), and the rule that any deviation from the task gets a line in the report. **Why it matters:** a green test run does not prove the junior did only what was asked; the senior reads the diff against the task, not just the report, and tasks should name a test for every shape that matters.
 
 - Test run hung on a missing test database (2026-11-22, senior). **What went wrong:** while reviewing 005 the senior ran its suite with `TEST_DATABASE_URL` pointing at `enrichment_test_005`, which did not exist; every database test waited on the pool (about 30 s each) and the command hit the 2 minute timeout. **The fix:** stopped it and reran without `TEST_DATABASE_URL` (005 needs no database): 231 OK, 27 skipped. **Why it matters:** only set `TEST_DATABASE_URL` to a database that exists (`enrichment_test`, or the task's `enrichment_test_NNN` once created); a wrong one does not fail fast, it hangs.
-
-## Lessons from the n8n version that still apply
-
-These cost real money and time to learn. Do not relearn them.
-
-- pdfserver.amlaw.com wraps PDFs in an HTML page. Find the first `%PDF` in the bytes and slice from there. Wrapped base64 starts `DQoNCg`, clean starts `JVBERi0`.
-- Cap extracted text at 250,000 chars, keep the first 70 percent and the last 30 percent. Apply the same cap to native text and OCR text.
-- Pin the Mistral model to `mistral-ocr-2512`. The `latest` alias silently moved to a version at double the price.
-- One OCR attempt per document. No retries on the OCR call. Retrying doubles the bill.
-- Cache finished rows. Never pay for the same document twice.
-- One attorney object per email address. First and last name are null unless stated in the document. Never infer a name from an email prefix.
-- Every row gets an outreach one liner, including not fit cases. No blanks.
-- When merging email lookup results back into a row, copy all existing fields and only overwrite the email. Hand picking fields drops the scoring columns.
-- Google Sheets: 60 reads and 60 writes per minute. Read the whole tab once, write in batches of 500.
-- Prompt output field names must match what `format_output.py` reads. Test this. All rows blank in a column means a mapping bug, some rows blank means source data.
-- The output sheet is shared across experts and has columns for every specialty. Unused columns for a given expert are expected. Write empty strings, do not drop them.
 
 ## Out of scope for now
 
@@ -558,7 +444,9 @@ Engineering status only. Client, contract and business status, and the dated log
 
 2026-11-22:
 
-- CLAUDE.md split (this file pushable, client notes in `private/CLAUDE-private.md`) and removed from `.gitignore`; not yet committed.
+- CLAUDE.md split (this file pushable, client notes in `private/CLAUDE-private.md`) and removed from `.gitignore`; committed as `8652d27 J:` (local, not pushed; the staged diff scanned clean).
+- Task 008 set up: worktree `.worktrees/008` on branch `task/008` from `8652d27`, test database `enrichment_test_008`. Its task file now says: `--output-tab` not given means the run stores NULL and the export uses `Output run <id>` (the id does not exist yet when `create_run` is called).
+- Task 006 set up to run alongside 008 (user request): worktree `.worktrees/006` on branch `task/006` from `8652d27`, no test database. Its dependency on 008 was dropped (its checks only need `--dry-run`). Docker Compose is v5.6.1 and names projects after the folder, so the junior must not `compose up/down` from the worktree (a second Postgres on 5433, or `down -v` deleting a volume): it checks the compose file with `docker compose --env-file ../../.env config`, the image with `docker run --network host --env-file ../../.env` against the existing dev database, and `backup.sh` with `COMPOSE_PROJECT_NAME=enrichment_automation_using_llm`. The full compose up (app + db) is checked on the VPS in task 007. Both 006 and 008 edit `README.md`, in different sections.
 - `main` is at `53fa475` (local, not pushed). Commits since the last push (`f49f23e`): `a63d589 D` AGENTS.md + opencode config, `93eaec8 E` task 001, `70f055d F` task 002, `f3ae610 G` task 003, `983d1c6` merge, `8422d7d H` task 005, `d7b4da6 I` task 004, `53fa475` merge. 247 tests pass on `main` with `TEST_DATABASE_URL` set to the local `enrichment_test` database.
 - Tasks: 001 (Postgres + schema), 002 (cache in Postgres; the dev database holds the imported 1,835 extracts and 88 OCR texts), 003 (job queue), 004 (parallel workers, `--workers`, `--resume`), 005 (export building blocks) are CLOSED and merged. Next: 008 (export every run to its own tab and a CSV, `--export`), then 006 (Docker + VPS), then 007 (first paid parallel run, senior with the user).
 - No worktrees open. Local Postgres: container `enrichment_automation_using_llm-db-1`, port 5433, dev database from `DATABASE_URL`, test database `enrichment_test`.
