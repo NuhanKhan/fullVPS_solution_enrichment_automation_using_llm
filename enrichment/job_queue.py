@@ -51,12 +51,14 @@ GET_RUN_SQL = (
 
 RUN_OUTPUT_SQL = "SELECT output_rows FROM jobs WHERE run_id = %s ORDER BY row_index"
 
+RUN_JOBS_SQL = "SELECT output_rows, input_row, error FROM jobs WHERE run_id = %s ORDER BY row_index"
+
 
 def create_run(
     pool: ConnectionPool,
     sheet_id: str,
     input_tab: str,
-    output_tab: str,
+    output_tab: str | None,
     expert: str,
     settings: dict | None,
 ) -> tuple[int | None, str | None]:
@@ -182,3 +184,22 @@ def run_output(pool: ConnectionPool, run_id: int) -> tuple[list[dict] | None, st
         if row[0] is not None:
             output.extend(row[0])
     return output, None
+
+
+def run_jobs(pool: ConnectionPool, run_id: int) -> tuple[list[dict] | None, str | None]:
+    """Every job of a run in row order, with its output, input row and error.
+
+    A job that a worker crashed on has output_rows NULL and an error. A job that was never claimed
+    (a stopped run) has both NULL and must stay out of the export.
+    """
+
+    try:
+        with pool.connection() as conn:
+            rows = conn.execute(RUN_JOBS_SQL, (run_id,)).fetchall()
+    except psycopg.Error as exc:
+        return None, f"db: run jobs: {exc}"
+
+    jobs = []
+    for row in rows:
+        jobs.append({"output_rows": row[0], "input_row": row[1], "error": row[2]})
+    return jobs, None

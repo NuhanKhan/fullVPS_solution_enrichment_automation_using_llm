@@ -8,9 +8,9 @@ For each row:
 2. Read its text layer, or OCR it with Mistral when the PDF is a scan.
 3. Send the text to an LLM with the expert's prompt. It returns the attorneys, a short case name, a summary, the expert fit (`strong_fit`, `possible_fit`, `not_fit`) and an outreach one-liner.
 4. For fit cases, look up attorneys whose email is not in the complaint (Perplexity, optional).
-5. Write one row per attorney to the `Output` tab.
+5. Export the run: one row per attorney to a new tab in the sheet and a CSV in `output/`.
 
-Runs locally, one row at a time.
+Rows run in parallel worker threads. The results stay in PostgreSQL until the run is exported at the end.
 
 ## Setup
 
@@ -60,9 +60,10 @@ Keep the link in quotes, it contains `&` and `#`.
 | `--link` | required | Google Sheets link (or a bare sheet id). The tab open when the link was copied is the input tab. |
 | `--expert` | required | Prompt file name in `prompts/experts/`, without `.txt`. |
 | `--input-tab` | from the link | Input tab by name. Overrides the link. Without either, the first tab is used. |
-| `--output-tab` | `Output` | Tab to append results to, in the same sheet. Created if missing. Must differ from the input tab. |
+| `--output-tab` | `Output run <run id>` | Tab to write this run's results to, in the same sheet. Created if missing. Must differ from the input tab. |
 | `--start-row` | `2` | First sheet row to process. |
 | `--limit` | all | Maximum number of rows to process. |
+| `--export RUN_ID` | | Write the CSV and the tab of an earlier run again, then exit. No sheet read, no processing, no paid calls. |
 | `--no-email-lookup` | lookup on | Skip the paid Perplexity email lookup. |
 | `--dry-run` | off | Show what the run would do and roughly what it costs, then stop. Nothing is paid for or written. |
 | `--max-cost` | no cap | Stop once this many dollars are spent. Finished rows are saved; the log says which `--start-row` continues. |
@@ -84,9 +85,12 @@ uv run python main.py --link "<sheet link>" --expert ariel_cohen_emergency_medic
 # See what a run would cost before paying, then run it with a $5 ceiling
 uv run python main.py --link "<sheet link>" --expert ariel_cohen_emergency_medicine --dry-run
 uv run python main.py --link "<sheet link>" --expert ariel_cohen_emergency_medicine --max-cost 5
+
+# Write the CSV and the tab of run 12 again (no sheet read, no processing)
+uv run python main.py --export 12
 ```
 
-Results are **appended**, never overwritten. Running the same rows twice writes them twice, so use `--start-row` to continue a run.
+Every run writes its own tab, never into an earlier run's tab, and the table is written in one go, not appended row by row. Running the same input rows twice still costs twice, so use `--start-row` to continue a sheet.
 
 To check a link without processing anything, use `--dry-run`. The log shows which sheet and tabs it resolved to, and the plan:
 
@@ -139,6 +143,16 @@ The dumps hold client case data; `backups/` is git-ignored. Copying them somewhe
 The input tab needs a header row with a `Complaint Link` column. Every other column is ignored. Rows whose link is empty or not a URL are skipped.
 
 ## The output
+
+Each run is exported when its workers finish: a CSV at `output/run_<run_id>.csv` and a tab in the input sheet named `Output run <run_id>` (unless `--output-tab` gave it another name). The tab is created if missing. The CSV is written before the sheet, so a failed sheet write still leaves the CSV on disk.
+
+The rows stay in the database, so nothing is lost if the export fails. The log says how to retry it:
+
+```
+uv run python main.py --export 12
+```
+
+`--export` reads only the database and that one sheet. It does not read the input tab and makes no paid calls. A run that `--max-cost` stopped early is exported too; rows that were never started are left out of the export and `--resume` continues them.
 
 One row per attorney. A case with no attorneys, or a row that failed, still gets exactly one row, so every input row is accounted for.
 
@@ -250,9 +264,12 @@ cache_tool.py            command line for cache stats and prune
 db_tool.py               command line for the PostgreSQL schema
 docker-compose.yml       local PostgreSQL on port 5433
 enrichment/              the pipeline code, one job per file
-  pipeline.py            the loop: open the sheet, process each row, write results
+  pipeline.py            the loop: open the sheet, queue rows, process them with workers
+  runner.py              worker threads: claim a job, process a row, finish the job
+  job_queue.py           runs and jobs in PostgreSQL: create, add, claim, finish, progress, output
+  export.py              output rows -> one table -> CSV and one sheet tab per run
   sheet_link.py          read the sheet id and tab from --link
-  sheets.py              Google Sheets: list tabs, read rows, create a tab, append rows
+  sheets.py              Google Sheets: list tabs, read rows, create a tab, write a table, append rows
   pdf_text.py            download, strip the amlaw wrapper, text layer, OCR fallback
   extract.py             the expert prompt LLM call and checks on its reply
   email_lookup.py        Perplexity lookup and the email_source / email_check flags

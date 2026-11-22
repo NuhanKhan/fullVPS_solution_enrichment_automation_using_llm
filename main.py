@@ -2,8 +2,12 @@ import argparse
 import logging
 import sys
 
-from enrichment.config import OUTPUT_TAB, WORKERS
+from googleapiclient.discovery import Resource
+from psycopg_pool import ConnectionPool
+
+from enrichment.config import OUTPUT_DIR, WORKERS
 from enrichment.db import get_db_pool
+from enrichment.export import export_run
 from enrichment.llm import get_openrouter_client
 from enrichment.pdf_text import get_mistral_client
 from enrichment.pipeline import resume_run, run_pipeline
@@ -24,12 +28,15 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--expert", default=None,
                         help="prompt file name in prompts/experts, without .txt (not needed with --resume)")
     parser.add_argument("--input-tab", default=None, help="overrides the tab in the link")
-    parser.add_argument("--output-tab", default=OUTPUT_TAB)
+    parser.add_argument("--output-tab", default=None,
+                        help="tab to write results to (default: a new 'Output run <run id>' tab)")
     parser.add_argument("--start-row", type=int, default=2, help="first sheet row to process")
     parser.add_argument("--limit", type=int, default=None, help="max rows to process")
     parser.add_argument("--workers", type=positive_int, default=WORKERS, help="parallel row workers")
     parser.add_argument("--resume", type=int, default=None,
                         help="continue a stopped run: requeue its stale jobs and process the rest")
+    parser.add_argument("--export", type=int, default=None,
+                        help="write the CSV and the tab of an earlier run again, then exit")
     parser.add_argument("--no-email-lookup", action="store_true", help="skip the paid Perplexity email lookup")
     parser.add_argument("--dry-run", action="store_true",
                         help="show what the run would do and roughly cost, then stop. Nothing is paid or written")
@@ -40,7 +47,10 @@ def parse_args() -> argparse.Namespace:
     prompt_change.add_argument("--keep-old", action="store_true",
                                help="use the cached answers from an older version of the prompt (free)")
     args = parser.parse_args()
-    if args.resume is None:
+    if args.export is not None:
+        if args.link or args.resume is not None:
+            parser.error("--export re-exports an existing run, do not pass --link or --resume")
+    elif args.resume is None:
         if not args.link:
             parser.error("--link is required unless --resume is given")
         if not args.expert:
@@ -59,6 +69,20 @@ def prompt_change_mode(args: argparse.Namespace) -> str:
     return "stop"
 
 
+def export_after_run(service: Resource, pool: ConnectionPool, summary: dict | None) -> dict | None:
+    """Export a run that processed rows. A failed export is logged; the rows stay in the database."""
+
+    if not summary or not summary.get("processed"):
+        return None
+    run_id = summary["run_id"]
+    result, error = export_run(service, pool, run_id, OUTPUT_DIR)
+    if error:
+        logging.error(f"{error}; the rows are in the database, retry with --export {run_id}")
+        return None
+    logging.info(f"run {run_id}: {result['rows']} rows in {result['csv_path']} and tab {result['tab']!r}")
+    return result
+
+
 def main():
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     # Library noise: pypdf font warnings, one line per HTTP request, Google discovery cache notice
@@ -68,24 +92,29 @@ def main():
     args = parse_args()
 
     pool = get_db_pool()
-    mistral_client = get_mistral_client()
-    openrouter_client = get_openrouter_client()
     try:
-        if args.resume is not None:
-            if args.no_email_lookup or args.redo_changed or args.keep_old:
-                logging.warning("--resume uses the email lookup and prompt change settings stored on the run; "
-                                "ignoring --no-email-lookup, --redo-changed and --keep-old")
-            summary, error = resume_run(
-                pool, mistral_client, openrouter_client, args.resume, args.expert, args.workers,
-                args.max_cost,
-            )
+        service = get_service()
+        if args.export is not None:
+            summary, error = export_run(service, pool, args.export, OUTPUT_DIR)
         else:
-            service = get_service()
-            summary, error = run_pipeline(
-                pool, service, mistral_client, openrouter_client, args.link, args.expert,
-                args.input_tab, args.output_tab, args.start_row, args.limit, not args.no_email_lookup,
-                prompt_change_mode(args), args.dry_run, args.max_cost, args.workers,
-            )
+            mistral_client = get_mistral_client()
+            openrouter_client = get_openrouter_client()
+            if args.resume is not None:
+                if args.no_email_lookup or args.redo_changed or args.keep_old:
+                    logging.warning("--resume uses the email lookup and prompt change settings stored on the run; "
+                                    "ignoring --no-email-lookup, --redo-changed and --keep-old")
+                summary, error = resume_run(
+                    pool, mistral_client, openrouter_client, args.resume, args.expert, args.workers,
+                    args.max_cost,
+                )
+            else:
+                summary, error = run_pipeline(
+                    pool, service, mistral_client, openrouter_client, args.link, args.expert,
+                    args.input_tab, args.output_tab, args.start_row, args.limit, not args.no_email_lookup,
+                    prompt_change_mode(args), args.dry_run, args.max_cost, args.workers,
+                )
+            if not error:
+                export_after_run(service, pool, summary)
     finally:
         pool.close()
 
