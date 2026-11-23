@@ -120,6 +120,7 @@ class FakeResponse:
     def __init__(self, content: str, cost: float):
         self.choices = [FakeChoice(content)]
         self.usage = FakeUsage(cost)
+        self.provider = "CoreWeave"
 
 
 class FakeCompletions:

@@ -382,7 +382,7 @@
             "type": "postgres",
             "uid": "enrichment"
           },
-          "rawSql": "SELECT started_at, step, status, duration_ms, cost, attempt, detail FROM v_steps WHERE run_id = ${run} AND row_index = ${row} ORDER BY started_at, id",
+          "rawSql": "SELECT started_at, step, status, provider, tokens_in, tokens_out, duration_ms, cost, attempt, detail FROM v_steps WHERE run_id = ${run} AND row_index = ${row} ORDER BY started_at, id",
           "rawQuery": true,
           "editorMode": "code"
         }
@@ -510,6 +510,58 @@
               {
                 "id": "custom.width",
                 "value": 140
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "provider"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 130
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "tokens_in"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "short"
+              },
+              {
+                "id": "decimals",
+                "value": 0
+              },
+              {
+                "id": "custom.width",
+                "value": 100
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "tokens_out"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "short"
+              },
+              {
+                "id": "decimals",
+                "value": 0
+              },
+              {
+                "id": "custom.width",
+                "value": 100
               }
             ]
           },

@@ -98,9 +98,10 @@ class FakeChoice:
 
 class FakeResponse:
 
-    def __init__(self, content: str, cost: float):
+    def __init__(self, content: str, cost: float, provider: str):
         self.choices = [FakeChoice(content)]
         self.usage = FakeUsage(cost)
+        self.provider = provider
 
 
 class FakeCompletions:
@@ -117,8 +118,8 @@ class FakeCompletions:
         self.calls += 1
         self.requests.append(kwargs)
         if "response_format" in kwargs:
-            return FakeResponse(json.dumps(self.extract_reply), self.cost)
-        return FakeResponse(json.dumps(self.lookup_reply), self.cost)
+            return FakeResponse(json.dumps(self.extract_reply), self.cost, "CoreWeave")
+        return FakeResponse(json.dumps(self.lookup_reply), self.cost, "Perplexity")
 
 
 class FakeOpenRouter:
@@ -139,7 +140,8 @@ class RecordedSteps:
     def __init__(self):
         self.steps = []
 
-    def record(self, step: str, status: str, started_at, duration_ms: int, cost: float, detail: str) -> None:
+    def record(self, step: str, status: str, started_at, duration_ms: int, cost: float, detail: str,
+               meta: dict | None = None) -> None:
         self.steps.append({
             "step": step,
             "status": status,
@@ -147,6 +149,7 @@ class RecordedSteps:
             "duration_ms": duration_ms,
             "cost": cost,
             "detail": detail,
+            "meta": meta,
         })
 
     def names(self) -> list[str]:
@@ -458,6 +461,18 @@ class TestProcessRowSteps(unittest.TestCase):
 
         self.assertEqual(recorded_rows, plain_rows)
         self.assertAlmostEqual(recorded_cost, plain_cost)
+
+    def test_output_rows_are_unchanged(self):
+        recorded_rows, recorded_cost = self.process(steps=self.steps)
+        self.clear_store()
+
+        plain_rows, plain_cost = self.process()
+
+        self.assertEqual(recorded_rows, plain_rows)
+        self.assertAlmostEqual(recorded_cost, plain_cost)
+        for key in recorded_rows[0]:
+            self.assertNotIn("provider", key)
+            self.assertNotIn("token", key)
 
     def test_recording_failure_does_not_change_the_row(self):
         # A recorder whose writes hit a run that does not exist: every insert fails and is swallowed.

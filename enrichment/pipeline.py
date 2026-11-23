@@ -309,15 +309,16 @@ def process_row(pool: ConnectionPool, mistral_client: Mistral, openrouter_client
 
     started = time.monotonic()
     started_at = now_utc()
-    extract, extract_cost, error = extract_case(openrouter_client, prompts["expert"], pdf_result["text"], row_index)
+    extract, extract_cost, extract_meta, error = extract_case(openrouter_client, prompts["expert"],
+                                                              pdf_result["text"], row_index)
     duration = elapsed_ms(started)
     cost += extract_cost
     if error:
-        steps.record("extract", "failed", started_at, duration, extract_cost, error)
+        steps.record("extract", "failed", started_at, duration, extract_cost, error, meta=extract_meta)
         logging.error(f"row {row_index}: extract: {error} (${cost:.4f} spent)")
         return (build_output_rows(expert, row, COMPLAINT_LINK_COLUMN, pdf_result, None, error), cost)
     steps.record("extract", "ok", started_at, duration, extract_cost,
-                 f"{extract.get('expert_fit')}, {len(extract['attorneys'])} attorneys")
+                 f"{extract.get('expert_fit')}, {len(extract['attorneys'])} attorneys", meta=extract_meta)
     extract = correct_extract(extract, row_index, prompts["oneliner_rules"])
     logging.info(f"row {row_index}: {extract.get('expert_fit')}, {len(extract['attorneys'])} attorneys")
     if extract["extract_warning"]:

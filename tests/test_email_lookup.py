@@ -5,11 +5,13 @@ from types import SimpleNamespace
 
 from psycopg_pool import ConnectionPool
 
+from enrichment.config import LOOKUP_PROVIDER
 from enrichment.db import apply_schema
 from enrichment.email_lookup import (
     build_lookup_messages,
     email_check,
     fill_missing_emails,
+    lookup_email,
     merge_email,
     needs_lookup,
     parse_lookup_email,
@@ -202,15 +204,18 @@ class FakeResponse:
     def __init__(self, content: str, cost: float):
         self.choices = [FakeChoice(content)]
         self.usage = FakeUsage(cost)
+        self.provider = "Perplexity"
 
 
 class FakeCompletions:
 
     def __init__(self):
         self.calls = 0
+        self.requests = []
 
     def create(self, **kwargs) -> FakeResponse:
         self.calls += 1
+        self.requests.append(kwargs)
         return FakeResponse(json.dumps({"emails": ["bo@ruizlaw.com"]}), 0.01)
 
 
@@ -222,6 +227,20 @@ class FakeOpenRouter:
     @property
     def calls(self) -> int:
         return self.chat.completions.calls
+
+
+class TestLookupEmail(unittest.TestCase):
+
+    def test_lookup_uses_the_lookup_rules(self):
+        client = FakeOpenRouter()
+
+        email, cost, meta, error = lookup_email(client, [{"role": "user", "content": "find the email"}])
+
+        self.assertIsNone(error)
+        self.assertEqual(email, "bo@ruizlaw.com")
+        self.assertAlmostEqual(cost, 0.01)
+        self.assertEqual(meta["provider"], "Perplexity")
+        self.assertEqual(client.chat.completions.requests[0]["extra_body"], {"provider": LOOKUP_PROVIDER})
 
 
 @unittest.skipUnless(TEST_DATABASE_URL, "TEST_DATABASE_URL is not set")

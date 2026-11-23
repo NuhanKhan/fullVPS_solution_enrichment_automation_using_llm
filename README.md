@@ -45,7 +45,7 @@ uv run python db_tool.py init    # create the five tables; safe to run again
 
 `db_tool.py init` reads `DATABASE_URL` from `.env` and applies `enrichment/schema.sql`. `docker-compose.yml` takes `POSTGRES_USER`, `POSTGRES_PASSWORD` and `POSTGRES_DB` from the same `.env`, so the two must agree. The data lives in the `pgdata` Docker volume; `docker compose down -v` deletes it.
 
-Every run also records what happened to each complaint in `job_steps`: one row per finished step (`cache`, `download`, `native_text`, `ocr`, `extract`, `email_lookup`) with its start, duration, cost, status and a short detail. A step row is written when the step ends, not when the row ends, so a run whose process is killed still shows what it already paid for. The detail never holds an attorney name, an email address or a prompt. After updating the code, run `db_tool.py init` once: it adds the `job_steps` table and the `jobs.attempts` column to a database made by an earlier version and keeps every existing run and job.
+Every run also records what happened to each complaint in `job_steps`: one row per finished step (`cache`, `download`, `native_text`, `ocr`, `extract`, `email_lookup`) with its start, duration, cost, status and a short detail. A step row is written when the step ends, not when the row ends, so a run whose process is killed still shows what it already paid for. The detail never holds an attorney name, an email address or a prompt. The `extract` and `email_lookup` steps also record which AI provider answered and how many tokens it took. After updating the code, run `db_tool.py init` once: it adds the `job_steps` table, the `jobs.attempts` column and the provider and token columns to a database made by an earlier version and keeps every existing run and job.
 
 ## Running
 
@@ -262,7 +262,7 @@ Open a tunnel from your machine, then open `http://127.0.0.1:3000` and log in as
 ssh -L 3000:127.0.0.1:3000 <user>@<your-server>
 ```
 
-The four screens are `Runs now` (live runs with progress bars, money spent today and in the last hour, failures in the last hour, rows in progress and how long they have been at it, and interrupted runs with the `--resume` hint), `One run` (pick a run, filter by status and fit, click a row number to open its steps), `One complaint` (pick a run and row: every step in order, duration, cost, status, detail and attempt), and `Trends` (cost per day and expert, average cost per complaint, scans against native text, failures by step, fit labels per expert). Times follow the browser's time zone and money is in US dollars. Runs made before task 017 have no steps; the screens show `no steps recorded` for them.
+The four screens are `Runs now` (live runs with progress bars, money spent today and in the last hour, failures in the last hour, rows in progress and how long they have been at it, and interrupted runs with the `--resume` hint), `One run` (pick a run, filter by status and fit, click a row number to open its steps), `One complaint` (pick a run and row: every step in order, duration, cost, status, provider, tokens, detail and attempt), and `Trends` (cost per day and expert, average cost per complaint, scans against native text, failures by step, fit labels per expert, and an `AI providers` table with calls, failures, cost, average cost, average seconds and tokens out per provider and step). Times follow the browser's time zone and money is in US dollars. Runs made before task 017 have no steps; the screens show `no steps recorded` for them, and steps made before task 023 show `not recorded` in the provider table.
 
 To change the database password, edit `GRAFANA_DB_PASSWORD` in `.env`, run `db_tool.py grafana-reader` again, then recreate Grafana so it reads the new value: `docker compose --profile grafana up -d --force-recreate grafana`. To change the Grafana admin password, the env value only sets it on the first start, so reset it in the running container instead, then update `.env` to match:
 
@@ -386,6 +386,26 @@ Set in `enrichment/config.py`:
 - Extraction: `deepseek/deepseek-v4.1-flash` via OpenRouter.
 - Email lookup: `perplexity/sonar` via OpenRouter.
 - OCR: `mistral-ocr-2512`, pinned on purpose (the `latest` alias moved to a version at double the price).
+
+## AI providers
+
+OpenRouter can route a request to any of dozens of endpoints, in different countries, with different data policies, precisions and prices. The pipeline does not let it choose. Every request carries the provider rule from `enrichment/config.py`, and only an endpoint that matches all of it may answer:
+
+- `EXTRACT_PROVIDER` for the extraction model: `coreweave/fp8`, then `inference-net/us`, then `open-inference/fp4` (lower precision, only when the other two cannot answer), nobody else; `zdr: true` (the provider keeps nothing), `data_collection: "deny"`, and `require_parameters: true` (the endpoint must honour JSON mode).
+- `LOOKUP_PROVIDER` for the Perplexity email lookup: `perplexity` only, `zdr: true`, `data_collection: "deny"`.
+
+`EXTRACT_PROVIDER_NAMES` and `LOOKUP_PROVIDER_NAMES` hold the display names those endpoints answer with. A reply from any other name, or with no name, fails the row with `llm: answered by <name>, which is not allowed` and its cost is kept. When no allowed endpoint can take the request, OpenRouter returns an error and the row fails like any other LLM error. Nothing is sent anywhere else and nothing is retried.
+
+The user chooses these providers. Changing a slug, adding one, or loosening `zdr` or `data_collection` needs a look at that provider's location and data policy first. Keep the slug and the display name in step: a name that does not match is treated as an unallowed provider.
+
+Who answered, and how many tokens it took, is stored on the `extract` and `email_lookup` steps in `job_steps` (`provider`, `tokens_in`, `tokens_out`, `tokens_reasoning`). The `One complaint` screen shows the first three columns of a step, and the `Trends` screen has an `AI providers` table with calls, failures, cost, average cost, average seconds and tokens out per provider and step. Steps with no AI call show as `not recorded`.
+
+After updating the code, run `db_tool.py init` once to add the columns and the view, then `db_tool.py grafana-reader` again, because the recreated view loses its grants:
+
+```
+uv run python db_tool.py init
+uv run python db_tool.py grafana-reader
+```
 
 ## Reading PDF text
 

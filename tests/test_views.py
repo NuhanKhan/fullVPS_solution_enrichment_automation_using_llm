@@ -409,6 +409,12 @@ class TestViewSafety(ViewTestCase):
                 for part in FORBIDDEN_COLUMN_PARTS:
                     self.assertNotIn(part, column.lower(), f"{view}.{column} names attorney data")
 
+    def test_v_steps_has_the_new_columns_at_the_end(self):
+        columns = self.view_columns()
+
+        self.assertEqual(columns["v_steps"][-4:],
+                         ["provider", "tokens_in", "tokens_out", "tokens_reasoning"])
+
     def test_no_view_value_holds_attorney_data(self):
         run_id = self.add_run()
         job_id = self.add_job(

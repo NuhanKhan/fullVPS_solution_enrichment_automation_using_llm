@@ -16,8 +16,9 @@ from psycopg_pool import ConnectionPool, PoolTimeout
 from enrichment.config import STEP_DETAIL_MAX_CHARS
 
 RECORD_STEP_SQL = (
-    "INSERT INTO job_steps (run_id, job_id, attempt, step, status, started_at, duration_ms, cost, detail) "
-    "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)"
+    "INSERT INTO job_steps (run_id, job_id, attempt, step, status, started_at, duration_ms, cost, detail, "
+    "provider, tokens_in, tokens_out, tokens_reasoning) "
+    "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)"
 )
 
 # Anything that looks like an email address, so a detail never holds one.
@@ -43,11 +44,23 @@ def clean_detail(text: str) -> str:
     return EMAIL_IN_TEXT.sub("<email>", one_line)[:STEP_DETAIL_MAX_CHARS]
 
 
+def meta_values(meta: dict | None) -> tuple:
+    """The provider and token columns of a step, with empty values when no AI call made it."""
+
+    values = meta or {}
+    return (
+        values.get("provider", ""),
+        values.get("tokens_in", 0),
+        values.get("tokens_out", 0),
+        values.get("tokens_reasoning", 0),
+    )
+
+
 class NoSteps:
     """The default recorder: every caller has one, and it does nothing."""
 
     def record(self, step: str, status: str, started_at: datetime, duration_ms: int,
-               cost: float = 0.0, detail: str = "") -> None:
+               cost: float = 0.0, detail: str = "", meta: dict | None = None) -> None:
         return None
 
 
@@ -64,12 +77,12 @@ class StepRecorder:
         self.attempt = attempt
 
     def record(self, step: str, status: str, started_at: datetime, duration_ms: int,
-               cost: float = 0.0, detail: str = "") -> None:
+               cost: float = 0.0, detail: str = "", meta: dict | None = None) -> None:
         try:
             with self.pool.connection() as conn:
                 conn.execute(RECORD_STEP_SQL, (
                     self.run_id, self.job_id, self.attempt, step, status,
-                    started_at, duration_ms, cost, clean_detail(detail),
+                    started_at, duration_ms, cost, clean_detail(detail), *meta_values(meta),
                 ))
         except (psycopg.Error, PoolTimeout) as exc:
             logging.warning(f"run {self.run_id} job {self.job_id}: step {step} not recorded: {exc}")

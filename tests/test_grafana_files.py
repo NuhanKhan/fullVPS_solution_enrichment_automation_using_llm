@@ -236,6 +236,14 @@ class TestDashboardDefaults(unittest.TestCase):
         self.assertIn("ORDER BY run_id DESC", panels[0]["targets"][0]["rawSql"])
         self.assertIn("/d/run?var-run=", json.dumps(panels[0]))
 
+    def test_complaint_steps_table_shows_provider_and_tokens(self):
+        panel = next(panel for panel in all_panels(self.dashboards["complaint.json"])
+                     if panel["title"] == "Steps")
+        sql = panel["targets"][0]["rawSql"]
+
+        for column in ("provider", "tokens_in", "tokens_out"):
+            self.assertIn(column, sql)
+
 
 @unittest.skipUnless(TEST_DATABASE_URL, "TEST_DATABASE_URL is not set")
 class TestDashboardDefaultsOnData(unittest.TestCase):
@@ -258,6 +266,17 @@ class TestDashboardDefaultsOnData(unittest.TestCase):
                          "VALUES (%s, 2, 'done', %s, '{}')",
                          (run_id, json.dumps([{"expert_fit": fit, "case_name_short": "A v B"}])))
         return run_id
+
+    def add_step(self, run_id: int, step: str, status: str = "ok", provider: str = "",
+                 cost: float = 0.0, duration_ms: int = 1000, tokens_out: int = 0) -> None:
+        with self.pool.connection() as conn:
+            job_id = conn.execute("SELECT id FROM jobs WHERE run_id = %s", (run_id,)).fetchone()[0]
+            conn.execute(
+                "INSERT INTO job_steps (run_id, job_id, attempt, step, status, started_at, "
+                "duration_ms, cost, detail, provider, tokens_out) "
+                "VALUES (%s, %s, 1, %s, %s, now(), %s, %s, '', %s, %s)",
+                (run_id, job_id, step, status, duration_ms, cost, provider, tokens_out),
+            )
 
     def rows(self, sql: str) -> list:
         with self.pool.connection() as conn:
@@ -294,6 +313,20 @@ class TestDashboardDefaultsOnData(unittest.TestCase):
                     cursor = conn.execute(substituted_sql(panel["targets"][0]["rawSql"]))
                     if any(column.type_display in ("text", "varchar") for column in cursor.description):
                         self.assertEqual(panel["options"]["reduceOptions"]["fields"], "/.*/", f"{name}: {panel['title']}")
+
+    def test_provider_table_runs_and_groups(self):
+        run_id = self.add_run("strong_fit")
+        self.add_step(run_id, "extract", "ok", "CoreWeave", 0.02, 1000, 50)
+        self.add_step(run_id, "extract", "failed", "CoreWeave", 0.01, 500, 0)
+        self.add_step(run_id, "email_lookup", "ok", "Perplexity", 0.005, 2000, 20)
+        self.add_step(run_id, "download", "ok", "", 0.0, 100, 0)
+        panel = next(panel for panel in all_panels(self.dashboards["trends.json"])
+                     if panel["title"] == "AI providers")
+
+        rows = self.rows(substituted_sql(panel["targets"][0]["rawSql"]))
+
+        self.assertEqual(rows[0][:4], ("CoreWeave", "extract", 2, 1))
+        self.assertEqual({row[0] for row in rows}, {"CoreWeave", "Perplexity", "not recorded"})
 
 
 class TestDashboardQueries(unittest.TestCase):

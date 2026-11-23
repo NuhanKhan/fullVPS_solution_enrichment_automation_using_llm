@@ -119,6 +119,7 @@ class TestApplySchema(unittest.TestCase):
         self.assertEqual(column_names(self.pool, "job_steps"), [
             "id", "run_id", "job_id", "attempt", "step", "status",
             "started_at", "duration_ms", "cost", "detail",
+            "provider", "tokens_in", "tokens_out", "tokens_reasoning",
         ])
 
     def test_schema_applies_to_an_old_database_and_keeps_rows(self):
@@ -157,6 +158,7 @@ class TestApplySchema(unittest.TestCase):
         self.assertEqual(columns, [
             "id", "run_id", "job_id", "attempt", "step", "status",
             "started_at", "duration_ms", "cost", "detail",
+            "provider", "tokens_in", "tokens_out", "tokens_reasoning",
         ])
 
     def test_extracts_has_exactly_the_planned_columns(self):

@@ -29,13 +29,35 @@ def reply_cost(usage: object) -> float:
     return float(cost)
 
 
-def chat(client: OpenAI, model: str, messages: list[dict], json_mode: bool) -> tuple[str | None, float, str | None]:
-    """One chat completion. Returns (reply text, cost, None) or (None, cost, error message).
+def empty_meta() -> dict:
+    """Who answered and how many tokens it took, when there is no reply to read it from."""
 
-    Cost is always a number. A failed request counts as 0.0, since OpenRouter returns no usage for it.
+    return {"provider": "", "tokens_in": 0, "tokens_out": 0, "tokens_reasoning": 0}
+
+
+def reply_meta(response: object) -> dict:
+    """Who answered and how many tokens it took, with zeros when the reply does not say."""
+
+    usage = getattr(response, "usage", None)
+    details = getattr(usage, "completion_tokens_details", None)
+    return {
+        "provider": getattr(response, "provider", None) or "",
+        "tokens_in": int(getattr(usage, "prompt_tokens", 0) or 0),
+        "tokens_out": int(getattr(usage, "completion_tokens", 0) or 0),
+        "tokens_reasoning": int(getattr(details, "reasoning_tokens", 0) or 0),
+    }
+
+
+def chat(client: OpenAI, model: str, messages: list[dict], json_mode: bool,
+         provider: dict, provider_names: tuple) -> tuple[str | None, float, dict, str | None]:
+    """One chat completion. Returns (reply text, cost, meta, None) or (None, cost, meta, error).
+
+    provider is the OpenRouter routing rule and provider_names the display names it may answer
+    with. A reply from any other provider is an error, and its cost is kept. Cost is always a
+    number; a failed request counts as 0.0, since OpenRouter returns no usage for it.
     """
 
-    kwargs = {"model": model, "messages": messages}
+    kwargs = {"model": model, "messages": messages, "extra_body": {"provider": provider}}
     if json_mode:
         kwargs["response_format"] = {"type": "json_object"}
 
@@ -43,19 +65,28 @@ def chat(client: OpenAI, model: str, messages: list[dict], json_mode: bool) -> t
         response = client.chat.completions.create(**kwargs)
     except APIError as e:
         logging.error(f"Error calling {model}: {e}")
-        return (None, 0.0, str(e))
+        return (None, 0.0, empty_meta(), str(e))
 
+    meta = reply_meta(response)
     cost = reply_cost(response.usage)
 
-    # OpenRouter can answer 200 with no choices when the upstream provider fails
+    # OpenRouter can answer 200 with no choices and no provider when the upstream provider fails
+    if not response.choices and not meta["provider"]:
+        return (None, cost, meta, f"{model} returned no choices")
+
+    if meta["provider"] not in provider_names:
+        error = f"answered by {meta['provider'] or 'an unknown provider'}, which is not allowed"
+        logging.error(f"Error calling {model}: {error}")
+        return (None, cost, meta, error)
+
     if not response.choices:
-        return (None, cost, f"{model} returned no choices")
+        return (None, cost, meta, f"{model} returned no choices")
 
     content = response.choices[0].message.content
     if not content:
-        return (None, cost, f"{model} returned an empty reply")
+        return (None, cost, meta, f"{model} returned an empty reply")
 
-    return (content, cost, None)
+    return (content, cost, meta, None)
 
 
 def parse_json_response(content: str) -> tuple[dict | None, str | None]:

@@ -93,6 +93,14 @@ class TestStepRecorder(unittest.TestCase):
                 (self.job_id,),
             ).fetchall()
 
+    def stored_meta(self) -> list[tuple]:
+        with self.pool.connection() as conn:
+            return conn.execute(
+                "SELECT provider, tokens_in, tokens_out, tokens_reasoning "
+                "FROM job_steps WHERE job_id = %s ORDER BY id",
+                (self.job_id,),
+            ).fetchall()
+
     def test_step_is_written_when_recorded(self):
         recorder = StepRecorder(self.pool, self.run_id, self.job_id, self.attempt)
 
@@ -119,6 +127,78 @@ class TestStepRecorder(unittest.TestCase):
         rows = self.stored_steps()
         self.assertAlmostEqual(float(rows[0][7]), 0.0123)
         self.assertEqual(rows[0][8], "strong_fit, 2 attorneys")
+
+    def test_extract_step_records_provider_and_tokens(self):
+        recorder = StepRecorder(self.pool, self.run_id, self.job_id, self.attempt)
+
+        recorder.record("extract", "ok", STARTED_AT, 900, 0.0123, "strong_fit, 2 attorneys",
+                        meta={"provider": "CoreWeave", "tokens_in": 1200, "tokens_out": 300,
+                              "tokens_reasoning": 40})
+
+        self.assertEqual(self.stored_meta(), [("CoreWeave", 1200, 300, 40)])
+
+    def test_failed_extract_records_provider_and_tokens(self):
+        recorder = StepRecorder(self.pool, self.run_id, self.job_id, self.attempt)
+
+        recorder.record("extract", "failed", STARTED_AT, 900, 0.0123, "llm: no choices",
+                        meta={"provider": "InferenceNet", "tokens_in": 1100, "tokens_out": 0,
+                              "tokens_reasoning": 0})
+
+        self.assertEqual(self.stored_meta(), [("InferenceNet", 1100, 0, 0)])
+
+    def test_lookup_step_records_provider_and_tokens(self):
+        recorder = StepRecorder(self.pool, self.run_id, self.job_id, self.attempt)
+
+        recorder.record("email_lookup", "ok", STARTED_AT, 400, 0.005, "found, domain matches firm",
+                        meta={"provider": "Perplexity", "tokens_in": 80, "tokens_out": 20,
+                              "tokens_reasoning": 0})
+
+        self.assertEqual(self.stored_meta(), [("Perplexity", 80, 20, 0)])
+
+    def test_other_steps_have_no_provider(self):
+        recorder = StepRecorder(self.pool, self.run_id, self.job_id, self.attempt)
+
+        recorder.record("download", "ok", STARTED_AT, 1200, 0.0, "1,204 KB")
+
+        self.assertEqual(self.stored_meta(), [("", 0, 0, 0)])
+
+    def test_new_columns_on_an_old_database_keep_rows(self):
+        with self.pool.connection() as conn:
+            for column in ("provider", "tokens_in", "tokens_out", "tokens_reasoning"):
+                conn.execute(f"ALTER TABLE job_steps DROP COLUMN {column} CASCADE")
+            conn.execute(
+                "INSERT INTO job_steps (run_id, job_id, attempt, step, status, started_at, "
+                "duration_ms, cost, detail) VALUES (%s, %s, %s, 'extract', 'ok', %s, 900, 0.01, 'old row')",
+                (self.run_id, self.job_id, self.attempt, STARTED_AT),
+            )
+
+        applied, error = apply_schema(self.pool)
+
+        self.assertIsNone(error)
+        self.assertTrue(applied)
+        self.assertEqual(self.stored_steps()[0][8], "old row")
+        self.assertEqual(self.stored_meta(), [("", 0, 0, 0)])
+
+    def test_schema_twice(self):
+        recorder = StepRecorder(self.pool, self.run_id, self.job_id, self.attempt)
+        recorder.record("extract", "ok", STARTED_AT, 900, 0.01, "not_fit, 0 attorneys",
+                        meta={"provider": "CoreWeave", "tokens_in": 10, "tokens_out": 5,
+                              "tokens_reasoning": 0})
+
+        first, first_error = apply_schema(self.pool)
+        second, second_error = apply_schema(self.pool)
+
+        self.assertIsNone(first_error)
+        self.assertIsNone(second_error)
+        self.assertTrue(first)
+        self.assertTrue(second)
+        self.assertEqual(self.stored_meta(), [("CoreWeave", 10, 5, 0)])
+        with self.pool.connection() as conn:
+            count = conn.execute(
+                "SELECT count(*) FROM information_schema.columns "
+                "WHERE table_schema = 'public' AND table_name = 'job_steps' AND column_name = 'provider'"
+            ).fetchone()[0]
+        self.assertEqual(count, 1)
 
     def test_database_error_is_swallowed_with_a_warning(self):
         recorder = StepRecorder(self.pool, 999999, 999999, 1)

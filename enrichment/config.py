@@ -46,6 +46,22 @@ EMAIL_LOOKUP_MODEL = "perplexity/sonar"
 LLM_TIMEOUT = 180
 LLM_MAX_RETRIES = 0  # one attempt per paid call, a retry can double the bill
 
+# The user chooses which providers may answer, and a change needs a look at their location and
+# data policy first. A request is only sent to these endpoints, in the US, that keep nothing
+# (zdr) and refuse data collection. OpenRouter fails the request when no endpoint matches; it is
+# never sent anywhere else. The last one runs at fp4 and only answers when the others cannot.
+EXTRACT_PROVIDER = {
+    "only": ["coreweave/fp8", "inference-net/us", "open-inference/fp4"],
+    "order": ["coreweave/fp8", "inference-net/us", "open-inference/fp4"],
+    "quantizations": ["fp8", "fp4"],
+    "zdr": True,
+    "data_collection": "deny",
+    "require_parameters": True,
+}
+EXTRACT_PROVIDER_NAMES = ("CoreWeave", "InferenceNet", "OpenInference")
+LOOKUP_PROVIDER = {"only": ["perplexity"], "zdr": True, "data_collection": "deny"}
+LOOKUP_PROVIDER_NAMES = ("Perplexity",)
+
 # Database
 DB_POOL_SIZE = 12
 WORKERS = 10  # parallel row workers; each one waits on HTTP most of the time
