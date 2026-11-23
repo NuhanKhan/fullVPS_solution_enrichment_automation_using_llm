@@ -16,6 +16,7 @@ from enrichment.llm import get_openrouter_client
 from enrichment.pdf_text import get_mistral_client
 from enrichment.pipeline import prepare_retry, resume_run, retry_plan, run_pipeline
 from enrichment.run_lock import release_run_lock
+from enrichment.run_plan import largest_row_message, left_out_message
 from enrichment.sheets import get_service
 
 
@@ -170,6 +171,8 @@ def retry_summary(run_id: int, plan: dict, dry_run: bool) -> dict:
         "retryable": len(plan["jobs"]),
         "kinds": plan["kinds"],
         "estimated_cost_usd": plan["estimated_cost_usd"],
+        "largest": plan.get("largest"),
+        "left_out": plan.get("left_out", 0),
     }
 
 
@@ -186,6 +189,9 @@ def retry_failed_run(service: Resource, pool: ConnectionPool, mistral_client, op
     plan, error = retry_plan(pool, run_id)
     if error:
         return (None, error)
+    left_out = left_out_message(plan.get("left_out", 0))
+    if left_out:
+        logging.info(left_out)
     if not plan["jobs"]:
         logging.info(f"retry: run {run_id} has no failed rows to retry")
         return (retry_summary(run_id, plan, dry_run), None)
@@ -194,6 +200,9 @@ def retry_failed_run(service: Resource, pool: ConnectionPool, mistral_client, op
             logging.info(f"retry: {count} rows failed at {kind}")
         logging.info(f"retry: run {run_id}: {len(plan['jobs'])} rows would be retried, "
                      f"about ${plan['estimated_cost_usd']:.2f}")
+        largest = largest_row_message(plan.get("largest"))
+        if largest:
+            logging.info(largest)
         return (retry_summary(run_id, plan, dry_run), None)
 
     prepared, error = prepare_retry(pool, service, run_id)

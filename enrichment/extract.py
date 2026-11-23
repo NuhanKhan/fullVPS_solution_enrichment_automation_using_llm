@@ -1,6 +1,6 @@
 from openai import OpenAI
 
-from enrichment.config import EXTRACT_MODEL
+from enrichment.config import EXTRACT_MAX_TOKENS, EXTRACT_MODEL
 from enrichment.llm import chat, parse_json_response
 from enrichment.prompt_template import fill_template
 
@@ -89,7 +89,8 @@ def extract_case(client: OpenAI, template: str, text: str, row_index: int) -> tu
     if error:
         return (None, 0.0, f"prompt: {error}")
 
-    content, cost, error = chat(client, EXTRACT_MODEL, [{"role": "user", "content": prompt}], json_mode=True)
+    content, cost, error = chat(client, EXTRACT_MODEL, [{"role": "user", "content": prompt}], json_mode=True,
+                                max_tokens=EXTRACT_MAX_TOKENS)
     if error:
         return (None, cost, f"llm: {error}")
 

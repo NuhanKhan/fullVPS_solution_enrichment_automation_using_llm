@@ -6,7 +6,11 @@ from unittest.mock import patch
 
 from psycopg_pool import ConnectionPool
 
-from enrichment.config import MISTRAL_OCR_COST_PER_PAGE
+from enrichment.config import (
+    EXTRACT_MAX_TOKENS,
+    EXTRACT_MODEL,
+    MISTRAL_OCR_COST_PER_PAGE,
+)
 from enrichment.db import apply_schema
 from enrichment.native_text import extract_native_text
 from enrichment.native_text_runner import read_native_text as child_read_native_text
@@ -92,24 +96,29 @@ class FakeMessage:
 
 class FakeChoice:
 
-    def __init__(self, content: str):
+    def __init__(self, content: str, finish_reason: str | None = None):
         self.message = FakeMessage(content)
+        if finish_reason is not None:
+            self.finish_reason = finish_reason
 
 
 class FakeResponse:
 
-    def __init__(self, content: str, cost: float):
-        self.choices = [FakeChoice(content)]
+    def __init__(self, content: str, cost: float, finish_reason: str | None = None):
+        self.choices = [FakeChoice(content, finish_reason)]
         self.usage = FakeUsage(cost)
 
 
 class FakeCompletions:
     """An extract call asks for JSON mode, the email lookup does not, so one fake serves both."""
 
-    def __init__(self, extract_reply: dict, lookup_reply: dict | None = None, cost: float = COST_PER_CALL):
+    def __init__(self, extract_reply: dict, lookup_reply: dict | None = None, cost: float = COST_PER_CALL,
+                 finish_reason: str | None = None, extract_content: str | None = None):
         self.extract_reply = extract_reply
         self.lookup_reply = lookup_reply if lookup_reply is not None else {"emails": []}
         self.cost = cost
+        self.finish_reason = finish_reason
+        self.extract_content = extract_content
         self.calls = 0
         self.requests = []
 
@@ -117,15 +126,19 @@ class FakeCompletions:
         self.calls += 1
         self.requests.append(kwargs)
         if "response_format" in kwargs:
-            return FakeResponse(json.dumps(self.extract_reply), self.cost)
-        return FakeResponse(json.dumps(self.lookup_reply), self.cost)
+            content = self.extract_content
+            if content is None:
+                content = json.dumps(self.extract_reply)
+            return FakeResponse(content, self.cost, self.finish_reason)
+        return FakeResponse(json.dumps(self.lookup_reply), self.cost, self.finish_reason)
 
 
 class FakeOpenRouter:
 
     def __init__(self, extract_reply: dict = EXTRACT_REPLY, lookup_reply: dict | None = None,
-                 cost: float = COST_PER_CALL):
-        completion = FakeCompletions(extract_reply, lookup_reply, cost)
+                 cost: float = COST_PER_CALL, finish_reason: str | None = None,
+                 extract_content: str | None = None):
+        completion = FakeCompletions(extract_reply, lookup_reply, cost, finish_reason, extract_content)
         self.chat = SimpleNamespace(completions=completion)
 
     @property
@@ -252,6 +265,20 @@ class TestProcessRowSteps(unittest.TestCase):
         self.assertEqual(output_rows[0]["pdf_downloaded"], "TRUE")
         self.assertEqual(openrouter.calls, 0)
         self.assertEqual(cost, 0.0)
+
+    def test_cut_off_reply_is_not_cached_and_its_cost_is_recorded(self):
+        openrouter = FakeOpenRouter(extract_content='{"attorneys": [', finish_reason="length")
+
+        output_rows, cost = self.process(openrouter=openrouter)
+
+        self.assertEqual(
+            output_rows[0]["extract_error"],
+            f"llm: {EXTRACT_MODEL} stopped at the limit of {EXTRACT_MAX_TOKENS} tokens",
+        )
+        self.assertAlmostEqual(cost, COST_PER_CALL)
+        with self.pool.connection() as conn:
+            cached = conn.execute("SELECT count(*) FROM extracts").fetchone()[0]
+        self.assertEqual(cached, 0)
 
     def test_output_is_unchanged_for_a_native_row(self):
         line = "the quick brown fox jumps over the lazy dog and keeps running"

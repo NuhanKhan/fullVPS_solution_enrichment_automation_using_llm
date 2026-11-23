@@ -1,8 +1,12 @@
+import json
 import unittest
+from types import SimpleNamespace
 
+from enrichment.config import EXTRACT_MAX_TOKENS
 from enrichment.extract import (
     build_extract_prompt,
     clean_attorneys,
+    extract_case,
     pick_opener,
     validate_extract,
 )
@@ -131,3 +135,53 @@ class TestValidateExtract(unittest.TestCase):
         result, error = validate_extract(data)
         self.assertIsNone(error)
         self.assertIn("[CASE_NAME]", result["extract_warning"])
+
+
+class FakeUsage:
+
+    def __init__(self, cost: float):
+        self.cost = cost
+
+
+class FakeMessage:
+
+    def __init__(self, content: str):
+        self.content = content
+
+
+class FakeChoice:
+
+    def __init__(self, content: str):
+        self.message = FakeMessage(content)
+        self.finish_reason = "stop"
+
+
+class FakeResponse:
+
+    def __init__(self, content: str, cost: float):
+        self.choices = [FakeChoice(content)]
+        self.usage = FakeUsage(cost)
+
+
+class FakeCompletions:
+
+    def __init__(self, reply: dict):
+        self.reply = reply
+        self.requests = []
+
+    def create(self, **kwargs) -> FakeResponse:
+        self.requests.append(kwargs)
+        return FakeResponse(json.dumps(self.reply), 0.02)
+
+
+class TestExtractCaseLimit(unittest.TestCase):
+
+    def test_extract_sends_the_limit(self):
+        completions = FakeCompletions({"attorneys": [], "outreach_one_liner": "An opening line."})
+        client = SimpleNamespace(chat=SimpleNamespace(completions=completions))
+
+        _, cost, error = extract_case(client, "Read:\n{{pdf_text}}", "COMPLAINT TEXT", 2)
+
+        self.assertIsNone(error)
+        self.assertAlmostEqual(cost, 0.02)
+        self.assertEqual(completions.requests[0]["max_tokens"], EXTRACT_MAX_TOKENS)

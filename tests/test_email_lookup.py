@@ -10,6 +10,7 @@ from enrichment.email_lookup import (
     build_lookup_messages,
     email_check,
     fill_missing_emails,
+    lookup_email,
     merge_email,
     needs_lookup,
     parse_lookup_email,
@@ -208,9 +209,11 @@ class FakeCompletions:
 
     def __init__(self):
         self.calls = 0
+        self.requests = []
 
     def create(self, **kwargs) -> FakeResponse:
         self.calls += 1
+        self.requests.append(kwargs)
         return FakeResponse(json.dumps({"emails": ["bo@ruizlaw.com"]}), 0.01)
 
 
@@ -222,6 +225,19 @@ class FakeOpenRouter:
     @property
     def calls(self) -> int:
         return self.chat.completions.calls
+
+
+class TestLookupEmailLimit(unittest.TestCase):
+
+    def test_lookup_sends_no_limit(self):
+        openrouter = FakeOpenRouter()
+
+        email, cost, error = lookup_email(openrouter, [{"role": "user", "content": "find the email"}])
+
+        self.assertIsNone(error)
+        self.assertEqual(email, "bo@ruizlaw.com")
+        self.assertAlmostEqual(cost, 0.01)
+        self.assertNotIn("max_tokens", openrouter.chat.completions.requests[0])
 
 
 @unittest.skipUnless(TEST_DATABASE_URL, "TEST_DATABASE_URL is not set")

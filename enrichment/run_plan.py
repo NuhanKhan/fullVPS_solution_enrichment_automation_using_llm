@@ -1,11 +1,72 @@
 import re
 
+from enrichment.config import (
+    ESTIMATED_COST_PER_ROW,
+    ESTIMATED_LLM_COST_PER_ROW,
+    MISTRAL_OCR_COST_PER_PAGE,
+    RETRY_MAX_ATTEMPTS,
+)
 from enrichment.email_lookup import needs_lookup
 from enrichment.lookup_rules import DEFAULT_RULE
 
 STATUSES = ("new", "cached", "prompt changed", "lookup owed", "no pdf")
 
 HTTP_HOST = re.compile(r"^https?://([^/?#]*)", re.IGNORECASE)
+PAGES_IN_DETAIL = re.compile(r"^\s*(\d[\d,]*) pages,")
+
+AI_FAILURE_STEPS = ("llm", "parse", "validate", "prompt")
+
+
+def pages_in_detail(detail: str | None) -> int | None:
+    """The page count at the start of a native_text detail, e.g. "84 pages, 84 chars". None otherwise."""
+
+    if not detail:
+        return None
+    match = PAGES_IN_DETAIL.match(detail)
+    if not match:
+        return None
+    return int(match.group(1).replace(",", ""))
+
+
+def retry_row_estimate(error: str | None, pages: int | None) -> float:
+    """Rough cost of trying one failed row again, read from the step that failed and its scan pages.
+
+    A scan is priced per page plus the extraction, a native row that failed in the AI only costs the
+    extraction, and anything else keeps the flat estimate. Unread steps are counted as scans of no
+    known length, which is the flat estimate.
+    """
+
+    step = ""
+    if error:
+        step = str(error).split(":", 1)[0].strip().lower()
+    if step == "ocr":
+        if pages is not None:
+            return pages * MISTRAL_OCR_COST_PER_PAGE + ESTIMATED_LLM_COST_PER_ROW
+        return ESTIMATED_COST_PER_ROW
+    if step in AI_FAILURE_STEPS:
+        return ESTIMATED_LLM_COST_PER_ROW
+    return ESTIMATED_COST_PER_ROW
+
+
+def largest_row_message(largest: dict | None) -> str | None:
+    """One log line for the costliest row a retry would run, or None when there is no row."""
+
+    if not largest:
+        return None
+    message = f"largest: row {largest['row_index']}, about ${largest['cost']:.2f}"
+    if largest.get("pages") is not None:
+        message += f" ({largest['pages']} page scan)"
+    return message
+
+
+def left_out_message(left_out: int) -> str | None:
+    """One log line for the failed rows a retry skips because they already used up their attempts."""
+
+    if not left_out:
+        return None
+    if left_out == 1:
+        return f"retry: 1 row was left out, already tried {RETRY_MAX_ATTEMPTS} times"
+    return f"retry: {left_out} rows were left out, already tried {RETRY_MAX_ATTEMPTS} times"
 
 
 def lookup_still_owed(cached: dict, lookup_enabled: bool, rule: dict | None) -> bool:

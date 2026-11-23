@@ -56,8 +56,11 @@ RUN_OUTPUT_SQL = "SELECT output_rows FROM jobs WHERE run_id = %s ORDER BY row_in
 RUN_JOBS_SQL = "SELECT output_rows, input_row, error FROM jobs WHERE run_id = %s ORDER BY row_index"
 
 RETRY_JOBS_SQL = (
-    "SELECT id, row_index, status, output_rows, input_row, error, cost "
-    "FROM jobs WHERE run_id = %s ORDER BY row_index"
+    "SELECT j.id, j.row_index, j.status, j.output_rows, j.input_row, j.error, j.cost, j.attempts, "
+    "(SELECT s.detail FROM job_steps s "
+    "WHERE s.job_id = j.id AND s.step = 'native_text' AND s.status = 'ok' "
+    "ORDER BY s.id DESC LIMIT 1) AS native_text "
+    "FROM jobs j WHERE j.run_id = %s ORDER BY j.row_index"
 )
 
 REQUEUE_JOBS_SQL = (
@@ -255,7 +258,10 @@ def run_jobs(pool: ConnectionPool, run_id: int) -> tuple[list[dict] | None, str 
 
 
 def run_jobs_for_retry(pool: ConnectionPool, run_id: int) -> tuple[list[dict] | None, str | None]:
-    """Every job of a run with its id and status, for choosing the failed rows to retry."""
+    """Every job of a run with its id, status, attempts and newest native_text detail, for a retry.
+
+    One query, including the detail subquery: an old run with no job_steps simply has None there.
+    """
 
     try:
         with pool.connection() as conn:
@@ -273,6 +279,8 @@ def run_jobs_for_retry(pool: ConnectionPool, run_id: int) -> tuple[list[dict] | 
             "input_row": row[4],
             "error": row[5],
             "cost": float(row[6]),
+            "attempts": row[7],
+            "native_text": row[8],
         })
     return jobs, None
 
