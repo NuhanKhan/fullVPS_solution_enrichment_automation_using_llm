@@ -1,8 +1,236 @@
 {
-  "default": {
-    "openers": ["I came across", "I stumbled upon"],
-    "tail": "and wanted to connect regarding expert review.",
-    "generic_issue": "the issues alleged",
-    "generic_suits": ["other", "non_relevant_case"]
-  }
+ "default": {
+  "openers": [
+   "I came across",
+   "I stumbled upon"
+  ],
+  "tail": "and wanted to connect regarding expert review.",
+  "generic_issue": "the issues alleged",
+  "generic_suits": [
+   "other",
+   "non_relevant_case"
+  ]
+ },
+ "ariel_cohen_emergency_medicine": {
+  "openers": [
+   "I came across",
+   "I stumbled upon"
+  ],
+  "tail": "and wanted to connect regarding emergency medicine expert review.",
+  "generic_issue": "the issues alleged",
+  "generic_suits": [
+   "other"
+  ]
+ },
+ "david_smith_product_liability": {
+  "openers": [
+   "I came across",
+   "I stumbled upon"
+  ],
+  "tail": "and wanted to connect regarding mechanical failure and safety engineering analysis.",
+  "generic_issue": "the equipment failure alleged",
+  "generic_suits": [
+   "non_relevant_case"
+  ]
+ },
+ "amanda_sedlik_ehr_nurse_consultant": {
+  "openers": [
+   "I came across",
+   "I stumbled upon"
+  ],
+  "angle_template": "and wanted to introduce a nurse consultant who may be a useful resource for this or another matter involving complex medical records.",
+  "angle_by_suit": {},
+  "default_angle": ""
+ },
+ "al_vangura_motor_vehicle": {
+  "openers": [
+   "I came across",
+   "I stumbled upon"
+  ],
+  "tail": "and wanted to connect regarding accident reconstruction and injury biomechanics analysis.",
+  "generic_issue": "the collision alleged",
+  "generic_suits": [
+   "non_relevant_case"
+  ]
+ },
+ "al_vangura_product_liability": {
+  "openers": [
+   "I came across",
+   "I stumbled upon"
+  ],
+  "tail": "and wanted to connect regarding engineering and failure analysis.",
+  "generic_issue": "the issues alleged",
+  "generic_suits": [
+   "other"
+  ]
+ },
+ "carl_berkowitz_transportation_safety": {
+  "openers": [
+   "I came across your recent filing for",
+   "I stumbled upon"
+  ],
+  "angle_template": "and was wondering if expert witness support in {angle} would be valuable to your team?",
+  "angle_by_suit": {
+   "personal_injury": "transportation safety, pedestrian safety or human factors",
+   "negligence": "transportation safety, roadway design or traffic engineering",
+   "property_damage": "roadway design, sight distance or traffic controls",
+   "premises": "slip biomechanics, trip biomechanics or fall biomechanics",
+   "wrongful_death": "transportation safety, intersection safety or crosswalk safety",
+   "civil_rights": "transit operations safety or bus operations safety"
+  },
+  "default_angle": "transportation safety, human factors or roadway design"
+ },
+ "sameer_somal_defamation_valuations": {
+  "openers": [
+   "I came across your recent filing for",
+   "I stumbled upon"
+  ],
+  "angle_template": "and was wondering if expert witness support in {angle} would be valuable to your team?",
+  "angle_by_suit": {
+   "defamation": "internet defamation and online reputation",
+   "privacy": "online reputation and reputational harm",
+   "unfair_competition": "internet defamation and economic damages",
+   "business_tort": "business valuation and economic damages",
+   "breach_of_contract": "business valuation and economic damages",
+   "employment": "reputational harm and lost business damages",
+   "personal_injury": "economic damages and lost earnings analysis",
+   "negligence": "economic damages and lost earnings analysis",
+   "civil_rights": "economic damages and lost earnings analysis"
+  },
+  "default_angle": "economic damages and business valuation"
+ },
+ "wayne_evans_gymnastics": {
+  "openers": [
+   "I came across",
+   "I stumbled upon"
+  ],
+  "tail": "and wanted to connect regarding expert support on coaching standards, athlete supervision, and skill progression.",
+  "generic_issue": "the issues alleged",
+  "generic_suits": [
+   "other"
+  ]
+ },
+ "artur_sadowski_police_procedures": {
+  "openers": [
+   "I came across",
+   "I stumbled upon"
+  ],
+  "tail": "and wanted to connect regarding police procedures and use-of-force review.",
+  "generic_issue": "the issues alleged",
+  "generic_suits": [
+   "other"
+  ]
+ },
+ "steve_white_forensic_pathology": {
+  "openers": [
+   "I came across your recent filing for",
+   "I stumbled upon"
+  ],
+  "angle_template": "and was wondering if expert witness support in cause and manner of death or autopsy interpretation would be valuable to your team?",
+  "angle_by_suit": {},
+  "default_angle": ""
+ },
+ "sandra_clark_andrew_zimbaldi_property_management": {
+  "openers": [
+   "I came across",
+   "I stumbled upon"
+  ],
+  "tail": "wanted to connect regarding property management and standards-of-care expertise.",
+  "generic_issue": "the issues alleged",
+  "generic_suits": [
+   "other"
+  ]
+ },
+ "cassandre_voltaire_wound_care": {
+  "openers": [
+   "I came across your recent filing for",
+   "I stumbled upon"
+  ],
+  "angle_template": "and was wondering if expert witness support in {angle} would be valuable to your team?",
+  "angle_by_suit": {
+   "medical_malpractice": "wound care standard of care, delayed wound recognition and treatment or medical causation and preventability",
+   "nursing_home_negligence": "pressure injury prevention and treatment, physician standard of care in skilled-nursing settings or medical causation and preventability",
+   "wrongful_death": "wound infection and osteomyelitis, delayed wound recognition and treatment or medical causation and preventability",
+   "personal_injury": "chronic wound management or wound care standard of care",
+   "negligence": "wound care standard of care or medical causation and preventability",
+   "premises_liability": "chronic wound management or care of medically complex and geriatric patients",
+   "product_liability": "negative-pressure wound therapy or chronic wound management",
+   "civil_rights": "delayed wound recognition and treatment or wound care standard of care"
+  },
+  "default_angle": "wound care standard of care or medical causation and preventability"
+ },
+ "elevators_escalators": {
+  "openers": [
+   "I came across",
+   "I stumbled upon"
+  ],
+  "tail": "and wanted to connect regarding mechanical failure and safety engineering analysis.",
+  "generic_issue": "the equipment failure alleged",
+  "generic_suits": [
+   "non_relevant_case"
+  ]
+ },
+ "kevin_meier_neurointensivist": {
+  "openers": [
+   "I came across",
+   "I stumbled upon"
+  ],
+  "tail": "and wanted to connect regarding neurocritical care expert review.",
+  "generic_issue": "the neurological issues alleged",
+  "generic_suits": [
+   "other"
+  ]
+ },
+ "raphael_sadiwa_physical_therapy": {
+  "openers": [
+   "I came across",
+   "I stumbled upon"
+  ],
+  "tail": "and wanted to connect regarding physical therapy standards of care and patient handling.",
+  "generic_issue": "the issues alleged",
+  "generic_suits": [
+   "other"
+  ]
+ },
+ "raphael_sadiwa_life_care_planner": {
+  "openers": [
+   "I came across",
+   "I stumbled upon"
+  ],
+  "tail": "and wanted to connect regarding life care planning and future care cost projections.",
+  "generic_issue": "the issues alleged",
+  "generic_suits": [
+   "other"
+  ]
+ },
+ "rob_wallace_trademark": {
+  "openers": [
+   "I came across",
+   "I stumbled upon"
+  ],
+  "tail": "and wanted to explore whether branding and trademark expertise may be helpful.",
+  "generic_issue": "the issues alleged",
+  "generic_suits": [
+   "other"
+  ]
+ },
+ "sam_morhaim_periodontics": {
+  "openers": [
+   "I came across your recent filing for",
+   "I stumbled upon"
+  ],
+  "angle_template": "and was wondering if expert witness support in {angle} would be valuable to your team?",
+  "angle_by_suit": {
+   "medical_malpractice": "periodontal standard of care, dental implant placement and failure or dental causation and clinical outcomes",
+   "nursing_home_negligence": "periodontal diagnosis and treatment, dental infections and osteomyelitis or dental causation and clinical outcomes",
+   "wrongful_death": "dental infections and osteomyelitis, oral-surgical complications or dental causation and clinical outcomes",
+   "personal_injury": "dental nerve injuries, oral-surgical complications or corrective and revision dental care",
+   "negligence": "periodontal standard of care or treatment planning and informed consent",
+   "premises_liability": "oral-surgical complications or corrective and revision dental care",
+   "product_liability": "dental implant placement and failure, implant biomechanics and osseointegration or peri-implantitis and implant-related bone loss",
+   "civil_rights": "periodontal standard of care or dental causation and clinical outcomes",
+   "breach_of_contract": "treatment planning and informed consent or corrective and revision dental care"
+  },
+  "default_angle": "periodontal standard of care, dental implant placement and failure or dental causation and clinical outcomes"
+ }
 }

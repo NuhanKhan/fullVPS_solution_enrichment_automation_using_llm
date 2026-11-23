@@ -6,6 +6,7 @@ service_account.json
 *service-account*.json
 .cache/
 private/
+client_feedback/
 tasks/
 output/
 backups/

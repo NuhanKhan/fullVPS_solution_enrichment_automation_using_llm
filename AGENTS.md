@@ -11,7 +11,7 @@ Only the senior edits this file. When a coding rule changes, it changes here and
 
 You are the junior engineer. The senior plans the work and writes your tasks in `tasks/`. Read `tasks/README.md`, then the task you are given.
 
-Do not open `CLAUDE.md`, `private/`, `.env`, `service_account.json` or `.cache/` unless your task tells you to read something specific in one of them. They hold business and client data, and history your task does not need.
+Do not open `CLAUDE.md`, `private/`, `client_feedback/`, `.env`, `service_account.json` or `.cache/` unless your task tells you to read something specific in one of them. They hold business and client data, and history your task does not need.
 
 ## What this project is
 
@@ -100,6 +100,7 @@ prompts/email_lookup_*.txt the email lookup system and user messages
 tasks/                     git-ignored: the junior's task files, README.md and TEMPLATE.md
 JUNIOR-QUESTIONS.md        git-ignored: the junior's questions and the senior's answers
 private/                   git-ignored: client and business notes (never read by the junior)
+client_feedback/           git-ignored: client recordings and feedback (never read by the junior)
 AGENTS.md                  this file
 CLAUDE.md                  the senior's project memory; imports this file
 opencode.json              opencode settings: the junior's model
@@ -151,7 +152,7 @@ The junior never does these. The senior does them only when the user asks or app
 
 - Run paid calls (OCR, LLM, email lookup, `main.py` without `--dry-run`).
 - Commit, push, or change git history.
-- Edit `.env`, `service_account.json`, `.cache/` or `private/`; the junior also never edits `CLAUDE.md`, this file or any prompt.
+- Edit `.env`, `service_account.json`, `.cache/`, `private/` or `client_feedback/`; the junior also never edits `CLAUDE.md`, this file or any prompt.
 - Change a prompt's wording (prompts belong to the user).
 - Put client names, contact details, sheet ids or prices in code, tests, logs or commit messages.
 - Run `docker compose down -v` or anything else that deletes a database volume.

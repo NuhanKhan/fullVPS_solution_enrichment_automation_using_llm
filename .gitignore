@@ -32,6 +32,9 @@ backups/
 # Private notes: client meetings, contract terms, plans (never pushed)
 private/
 
+# Client voice notes and feedback (never pushed)
+client_feedback/
+
 # Tool caches
 .ruff_cache/
 
