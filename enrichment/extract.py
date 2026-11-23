@@ -1,7 +1,12 @@
 from openai import OpenAI
 
-from enrichment.config import EXTRACT_MAX_TOKENS, EXTRACT_MODEL
-from enrichment.llm import chat, parse_json_response
+from enrichment.config import (
+    EXTRACT_MAX_TOKENS,
+    EXTRACT_MODEL,
+    EXTRACT_PROVIDER,
+    EXTRACT_PROVIDER_NAMES,
+)
+from enrichment.llm import chat, empty_meta, parse_json_response
 from enrichment.prompt_template import fill_template
 
 OPENER_PLACEHOLDER = "{{opener_number}}"
@@ -79,27 +84,29 @@ def validate_extract(data: dict) -> tuple[dict | None, str | None]:
     return ({**data, "attorneys": clean_attorneys(attorneys), "extract_warning": warning}, None)
 
 
-def extract_case(client: OpenAI, template: str, text: str, row_index: int) -> tuple[dict | None, float, str | None]:
-    """Send the complaint text with the expert prompt. Returns (extract, cost, None) or (None, cost, error).
+def extract_case(client: OpenAI, template: str, text: str, row_index: int) -> tuple[dict | None, float, dict, str | None]:
+    """Send the complaint text with the expert prompt. Returns (extract, cost, meta, None) or
+    (None, cost, meta, error).
 
     Cost is filled even on a parse or validate error, because the call was already paid for.
     """
 
     prompt, error = build_extract_prompt(template, text, row_index)
     if error:
-        return (None, 0.0, f"prompt: {error}")
+        return (None, 0.0, empty_meta(), f"prompt: {error}")
 
-    content, cost, error = chat(client, EXTRACT_MODEL, [{"role": "user", "content": prompt}], json_mode=True,
-                                max_tokens=EXTRACT_MAX_TOKENS)
+    content, cost, meta, error = chat(client, EXTRACT_MODEL, [{"role": "user", "content": prompt}],
+                                      json_mode=True, provider=EXTRACT_PROVIDER,
+                                      provider_names=EXTRACT_PROVIDER_NAMES, max_tokens=EXTRACT_MAX_TOKENS)
     if error:
-        return (None, cost, f"llm: {error}")
+        return (None, cost, meta, f"llm: {error}")
 
     data, error = parse_json_response(content)
     if error:
-        return (None, cost, f"parse: {error}")
+        return (None, cost, meta, f"parse: {error}")
 
     extract, error = validate_extract(data)
     if error:
-        return (None, cost, f"validate: {error}")
+        return (None, cost, meta, f"validate: {error}")
 
-    return (extract, cost, None)
+    return (extract, cost, meta, None)

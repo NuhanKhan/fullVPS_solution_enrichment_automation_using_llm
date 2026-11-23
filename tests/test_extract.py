@@ -2,7 +2,7 @@ import json
 import unittest
 from types import SimpleNamespace
 
-from enrichment.config import EXTRACT_MAX_TOKENS
+from enrichment.config import EXTRACT_MAX_TOKENS, EXTRACT_PROVIDER
 from enrichment.extract import (
     build_extract_prompt,
     clean_attorneys,
@@ -137,51 +137,45 @@ class TestValidateExtract(unittest.TestCase):
         self.assertIn("[CASE_NAME]", result["extract_warning"])
 
 
-class FakeUsage:
-
-    def __init__(self, cost: float):
-        self.cost = cost
-
-
-class FakeMessage:
-
-    def __init__(self, content: str):
-        self.content = content
-
-
-class FakeChoice:
-
-    def __init__(self, content: str):
-        self.message = FakeMessage(content)
-        self.finish_reason = "stop"
-
-
-class FakeResponse:
-
-    def __init__(self, content: str, cost: float):
-        self.choices = [FakeChoice(content)]
-        self.usage = FakeUsage(cost)
-
-
 class FakeCompletions:
 
     def __init__(self, reply: dict):
         self.reply = reply
         self.requests = []
 
-    def create(self, **kwargs) -> FakeResponse:
+    def create(self, **kwargs) -> SimpleNamespace:
         self.requests.append(kwargs)
-        return FakeResponse(json.dumps(self.reply), 0.02)
+        usage = SimpleNamespace(cost=0.01, prompt_tokens=1200, completion_tokens=300,
+                                completion_tokens_details=SimpleNamespace(reasoning_tokens=40))
+        message = SimpleNamespace(content=json.dumps(self.reply))
+        return SimpleNamespace(choices=[SimpleNamespace(message=message)], usage=usage,
+                               provider="CoreWeave")
 
 
-class TestExtractCaseLimit(unittest.TestCase):
+class FakeClient:
 
-    def test_extract_sends_the_limit(self):
-        completions = FakeCompletions({"attorneys": [], "outreach_one_liner": "An opening line."})
-        client = SimpleNamespace(chat=SimpleNamespace(completions=completions))
+    def __init__(self, reply: dict):
+        self.completions = FakeCompletions(reply)
+        self.chat = SimpleNamespace(completions=self.completions)
 
-        _, cost, error = extract_case(client, "Read:\n{{pdf_text}}", "COMPLAINT TEXT", 2)
+
+class TestExtractCase(unittest.TestCase):
+
+    def test_extract_uses_the_extract_rules(self):
+        client = FakeClient({"attorneys": [], "outreach_one_liner": "An opening line."})
+
+        extract, cost, meta, error = extract_case(client, "{{pdf_text}}", "COMPLAINT TEXT", 2)
 
         self.assertIsNone(error)
-        self.assertAlmostEqual(cost, 0.02)
-        self.assertEqual(completions.requests[0]["max_tokens"], EXTRACT_MAX_TOKENS)
+        self.assertEqual(extract["attorneys"], [])
+        self.assertAlmostEqual(cost, 0.01)
+        self.assertEqual(meta["provider"], "CoreWeave")
+        self.assertEqual(meta["tokens_in"], 1200)
+        self.assertEqual(client.completions.requests[0]["extra_body"], {"provider": EXTRACT_PROVIDER})
+
+    def test_extract_sends_the_limit(self):
+        client = FakeClient({"attorneys": [], "outreach_one_liner": "An opening line."})
+
+        extract_case(client, "Read:\n{{pdf_text}}", "COMPLAINT TEXT", 2)
+
+        self.assertEqual(client.completions.requests[0]["max_tokens"], EXTRACT_MAX_TOKENS)

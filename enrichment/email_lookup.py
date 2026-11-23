@@ -7,6 +7,8 @@ from enrichment.config import (
     EMAIL_LOOKUP_MODEL,
     FIRM_NAME_STOPWORDS,
     GENERIC_EMAIL_PREFIXES,
+    LOOKUP_PROVIDER,
+    LOOKUP_PROVIDER_NAMES,
 )
 from enrichment.llm import chat, parse_json_response
 from enrichment.lookup_rules import DEFAULT_RULE, case_wants_lookup
@@ -93,18 +95,19 @@ def email_check(email: str, firm: str | None) -> str:
     return "domain does not match firm"
 
 
-def lookup_email(client: OpenAI, messages: list[dict]) -> tuple[str | None, float, str | None]:
-    """One Perplexity call. Returns (email or "", cost, None) or (None, cost, error)."""
+def lookup_email(client: OpenAI, messages: list[dict]) -> tuple[str | None, float, dict, str | None]:
+    """One Perplexity call. Returns (email or "", cost, meta, None) or (None, cost, meta, error)."""
 
-    content, cost, error = chat(client, EMAIL_LOOKUP_MODEL, messages, json_mode=False)
+    content, cost, meta, error = chat(client, EMAIL_LOOKUP_MODEL, messages, json_mode=False,
+                                      provider=LOOKUP_PROVIDER, provider_names=LOOKUP_PROVIDER_NAMES)
     if error:
-        return (None, cost, f"llm: {error}")
+        return (None, cost, meta, f"llm: {error}")
 
     email, error = parse_lookup_email(content)
     if error:
-        return (None, cost, f"parse: {error}")
+        return (None, cost, meta, f"parse: {error}")
 
-    return (email, cost, None)
+    return (email, cost, meta, None)
 
 
 def fill_missing_emails(client: OpenAI, system: str, user_template: str, extract: dict,
@@ -158,20 +161,20 @@ def fill_missing_emails(client: OpenAI, system: str, user_template: str, extract
         result["search_query"] = messages[1]["content"]
         started = time.monotonic()
         started_at = now_utc()
-        email, cost, error = lookup_email(client, messages)
+        email, cost, meta, error = lookup_email(client, messages)
         duration = elapsed_ms(started)
         total_cost += cost
         if error:
             errors.append(f"email lookup for {attorney.get('first_name')} {attorney.get('last_name')}: {error}")
-            steps.record("email_lookup", "failed", started_at, duration, cost, error)
+            steps.record("email_lookup", "failed", started_at, duration, cost, error, meta=meta)
         elif email:
             result = merge_email(result, email)
             result["email_source"] = "lookup"
             result["email_check"] = email_check(email, firm)
             steps.record("email_lookup", "ok", started_at, duration, cost,
-                         f"found, {result['email_check']}")
+                         f"found, {result['email_check']}", meta=meta)
         else:
-            steps.record("email_lookup", "ok", started_at, duration, cost, "not found")
+            steps.record("email_lookup", "ok", started_at, duration, cost, "not found", meta=meta)
 
         attorneys.append(result)
 

@@ -5,6 +5,7 @@ from types import SimpleNamespace
 
 from psycopg_pool import ConnectionPool
 
+from enrichment.config import LOOKUP_PROVIDER
 from enrichment.db import apply_schema
 from enrichment.email_lookup import (
     build_lookup_messages,
@@ -203,6 +204,7 @@ class FakeResponse:
     def __init__(self, content: str, cost: float):
         self.choices = [FakeChoice(content)]
         self.usage = FakeUsage(cost)
+        self.provider = "Perplexity"
 
 
 class FakeCompletions:
@@ -227,17 +229,25 @@ class FakeOpenRouter:
         return self.chat.completions.calls
 
 
-class TestLookupEmailLimit(unittest.TestCase):
+class TestLookupEmail(unittest.TestCase):
 
-    def test_lookup_sends_no_limit(self):
-        openrouter = FakeOpenRouter()
+    def test_lookup_uses_the_lookup_rules(self):
+        client = FakeOpenRouter()
 
-        email, cost, error = lookup_email(openrouter, [{"role": "user", "content": "find the email"}])
+        email, cost, meta, error = lookup_email(client, [{"role": "user", "content": "find the email"}])
 
         self.assertIsNone(error)
         self.assertEqual(email, "bo@ruizlaw.com")
         self.assertAlmostEqual(cost, 0.01)
-        self.assertNotIn("max_tokens", openrouter.chat.completions.requests[0])
+        self.assertEqual(meta["provider"], "Perplexity")
+        self.assertEqual(client.chat.completions.requests[0]["extra_body"], {"provider": LOOKUP_PROVIDER})
+
+    def test_lookup_sends_no_limit(self):
+        client = FakeOpenRouter()
+
+        lookup_email(client, [{"role": "user", "content": "find the email"}])
+
+        self.assertNotIn("max_tokens", client.chat.completions.requests[0])
 
 
 @unittest.skipUnless(TEST_DATABASE_URL, "TEST_DATABASE_URL is not set")

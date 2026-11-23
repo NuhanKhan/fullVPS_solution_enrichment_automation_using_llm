@@ -68,6 +68,13 @@ CREATE INDEX IF NOT EXISTS job_steps_run_id_idx ON job_steps (run_id);
 
 ALTER TABLE jobs ADD COLUMN IF NOT EXISTS attempts int NOT NULL DEFAULT 0;
 
+-- Who answered an AI step and how many tokens it took. Safe on a database made by an earlier
+-- version: the columns are added with empty values and every existing step is kept.
+ALTER TABLE job_steps ADD COLUMN IF NOT EXISTS provider text NOT NULL DEFAULT '';
+ALTER TABLE job_steps ADD COLUMN IF NOT EXISTS tokens_in int NOT NULL DEFAULT 0;
+ALTER TABLE job_steps ADD COLUMN IF NOT EXISTS tokens_out int NOT NULL DEFAULT 0;
+ALTER TABLE job_steps ADD COLUMN IF NOT EXISTS tokens_reasoning int NOT NULL DEFAULT 0;
+
 -- Read-only views for Grafana. No attorney name, email, phone or address is reachable here,
 -- and no view hands out output_rows or input_row as a whole.
 -- The views are dropped before creation because a new column (live, state, in_progress) cannot
@@ -216,7 +223,11 @@ SELECT
     s.cost,
     regexp_replace(s.detail, '[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}', '<email>', 'g') AS detail,
     r.expert,
-    j.row_index
+    j.row_index,
+    s.provider,
+    s.tokens_in,
+    s.tokens_out,
+    s.tokens_reasoning
 FROM job_steps s
 JOIN runs r ON r.id = s.run_id
 JOIN jobs j ON j.id = s.job_id;

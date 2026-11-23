@@ -105,6 +105,30 @@ class TestGrafanaReader(unittest.TestCase):
                 rows = conn.execute(f"SELECT * FROM {view}").fetchall()
                 self.assertEqual(rows, [], f"{view} should answer with no rows")
 
+    def test_reader_can_read_the_new_columns(self):
+        run_id = self.add_run()
+        with self.pool.connection() as conn:
+            job_id = conn.execute(
+                "INSERT INTO jobs (run_id, row_index, status) VALUES (%s, 2, 'done') RETURNING id",
+                (run_id,),
+            ).fetchone()[0]
+            conn.execute(
+                "INSERT INTO job_steps (run_id, job_id, attempt, step, status, started_at, "
+                "duration_ms, cost, detail, provider, tokens_in, tokens_out, tokens_reasoning) "
+                "VALUES (%s, %s, 1, 'extract', 'ok', now(), 900, 0.01, '', 'CoreWeave', 1200, 300, 40)",
+                (run_id, job_id),
+            )
+        created, error = ensure_reader(self.pool, TEST_ROLE, FIRST_PASSWORD)
+        self.assertIsNone(error)
+        self.assertTrue(created)
+
+        with psycopg.connect(self.reader_url()) as conn:
+            row = conn.execute(
+                "SELECT provider, tokens_in, tokens_out, tokens_reasoning FROM v_steps"
+            ).fetchone()
+
+        self.assertEqual(row, ("CoreWeave", 1200, 300, 40))
+
     def test_reader_cannot_read_any_table(self):
         ensure_reader(self.pool, TEST_ROLE, FIRST_PASSWORD)
 
