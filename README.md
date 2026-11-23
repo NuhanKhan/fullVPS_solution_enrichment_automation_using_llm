@@ -96,10 +96,10 @@ Every run writes its own tab, never into an earlier run's tab, and the table is 
 To check a link without processing anything, use `--dry-run`. The log shows which sheet and tabs it resolved to, and the plan:
 
 ```
-plan for prompt 9f3bd9581a55: 248 rows, 60 cached (free), 180 prompt changed, 8 new, 0 lookup owed. Estimated cost about $2.26
+plan for prompt 9f3bd9581a55: 248 rows, 60 cached (free), 180 prompt changed, 8 new, 0 lookup owed, 0 no pdf. Estimated cost about $2.82
 ```
 
-The estimate is rough: $0.012 per row that needs the LLM (`ESTIMATED_COST_PER_ROW` in `enrichment/config.py`, the average of past runs). Use `--max-cost` when it matters.
+The estimate is rough: $0.015 per row that needs the LLM (`ESTIMATED_COST_PER_ROW` in `enrichment/config.py`, measured over a 258 row trial: $0.0085 per native PDF and $0.050 per scan). A link whose host is in `NON_PDF_HOSTS` (for example `formsite.com`) is counted as `no pdf`: it still runs and fails at `strip:` for free, so it costs nothing. Use `--max-cost` when it matters.
 
 ## Running a week from the job board
 
@@ -139,8 +139,8 @@ Google Sheets allows about 60 reads and 60 writes a minute, so a call that Googl
 The dry run prints one line per waiting file:
 
 ```
-row 12: Dr. Kathryn Maxwell -> katie_maxwell_family_medicine, 312 rows, 40 cached, 8 prompt changed, about $3.26
-board: 3 files, 412 rows, 90 cached, 20 prompt changed, about $4.10
+row 12: Dr. Kathryn Maxwell -> katie_maxwell_family_medicine, 312 rows, 40 cached, 8 prompt changed, 264 new, about $4.08
+board: 3 files, 412 rows, 90 cached, 302 new, 20 prompt changed, 0 no pdf, about $4.83
 ```
 
 With the default prompt mode, the dry run also warns which files a real run would leave `NOT STARTED`, for example `a real run would leave 1 files NOT STARTED (row 12); use --redo-changed (paid) or --keep-old (free)`.
@@ -236,13 +236,13 @@ One row per attorney. A case with no attorneys, or a row that failed, still gets
 
 New columns are added at the end of the header automatically. Existing columns never move.
 
-The one-liner is never blank: when the model returns nothing usable (blank, a leftover placeholder such as `[CASE_NAME]`, a drafting note, or a line too short to use), the pipeline writes one from `prompts/oneliner_fallbacks.json`, which holds the openers, tail and generic wording per expert, picks the opener by row so a rerun gives the same sentence, and marks the row with a warning. Phone and address are also filled across the complaint before the result is cached: attorneys at the same address share them, and any gap left after that is filled from the first phone or address in the complaint. `EMAIL_LOOKUP_SCOPE` in `enrichment/config.py` sets who gets an email lookup: `fit_only` (the default, `strong_fit` and `possible_fit` rows) or `all_named` (every named attorney without an email, whatever the fit).
+The one-liner is never blank: when the model returns nothing usable (blank, a leftover placeholder such as `[CASE_NAME]`, a drafting note, or a line too short to use), the pipeline writes one from `prompts/oneliner_fallbacks.json`, which holds the openers, tail and generic wording per expert, picks the opener by row so a rerun gives the same sentence, and marks the row with a warning. Phone and address are also filled across the complaint before the result is cached: attorneys at the same address share them, and any gap left after that is filled from the first phone or address in the complaint. `prompts/email_lookup_rules.json` sets who gets an email lookup, per expert: a field and the values that want a lookup (`expert_fit` with `strong_fit` and `possible_fit` by default, `high` and `medium` for Sedlik, `morhaim_status` for Morhaim), or `all_named` for every named attorney without an email whatever the fit. An attorney that was already asked keeps its `search_query` and is never asked again.
 
 ## Cost
 
 Every row logs its cost (`row 12: cost $0.0081`) and the run ends with a summary that includes `cost_usd`. Cost is never written to the sheet.
 
-Measured on real runs: about $0.008 to $0.012 per complaint. Scanned PDFs cost more ($2 per 1,000 OCR pages), and long complaints cost more in the LLM step.
+Measured on real runs: about $0.0085 per native PDF and $0.050 per scan, $0.015 per paid row over all of them (258 rows). Long complaints cost more in the LLM step.
 
 Paid calls are never retried, so a failure is not billed twice.
 
@@ -250,7 +250,7 @@ Paid calls are never retried, so a failure is not billed twice.
 
 Finished rows are cached in `.cache/`, keyed by expert and PDF link, so no document is paid for twice. Rerunning a cached row costs nothing. Rows that failed are not cached and are retried on the next run.
 
-A row cached during a `--no-email-lookup` run gets its email lookup on the next run with lookup on, paying only for the lookup.
+A row cached during an earlier run is still owed a lookup when lookup is on and an attorney under today's rule has never been tried (blank `search_query`); the next run pays only for that lookup. An attorney that was already tried is never asked again, even when nothing was found.
 
 Text from scanned (OCR) documents is kept too, in `.cache/ocr/`, keyed by PDF link only. Any expert and any prompt version reuses it, so a document is never OCR'd twice. Text-layer documents are simply downloaded again, which is free.
 
@@ -300,7 +300,7 @@ Prompts are committed to git, so `git log -p prompts/` shows what changed and wh
 ## Prompts
 
 - `prompts/experts/<expert>.txt`: one prompt per expert. The file name is the `--expert` value. It must contain `{{pdf_text}}` and `{{opener_number}}`, and keep the line `Return EXACTLY this JSON structure:` followed by the JSON shape (a test checks that every field in it reaches an output column). The JSON shape must have an `attorneys` list (`first_name`, `last_name`, `email`, `phone`, `address`), `case_name_short` and `outreach_one_liner`. Columns shared by all experts keep one name and one scale: `case_name_short` (format "Party A v Party B"), `expert_fit` (`strong_fit`, `possible_fit`, `not_fit`), `fit_reason`, `confidence_score` (0 to 100), and a one-liner on every row. Templates start with `[OPENER]`, not a hard-coded "I came across". Tests check all of this, and also that no prompt is a copy of another or contains leftover drafting text.
-- Email lookup runs for `expert_fit` values `strong_fit` and `possible_fit` by default (`EMAIL_LOOKUP_SCOPE` in `enrichment/config.py`; `all_named` looks up every named attorney without an email, whatever the fit). A prompt may keep its own scale in another field (for example `fit_level`), as long as it maps it onto `expert_fit`.
+- Email lookup follows `prompts/email_lookup_rules.json`, one rule per expert: a field and the values that want a lookup (`expert_fit` with `strong_fit` and `possible_fit` by default), or `all_named` for every named attorney without an email whatever the fit. A prompt may keep its own scale in another field (for example `fit_level`), and the rule can name that field. An expert without an entry uses `default`; if its prompt has no `strong_fit` and no rule, the run logs a warning that no lookups will run.
 - `prompts/experts/` holds 31 expert prompts. 28 were converted from the n8n workflows on 2026-10-11 and have not been run yet; do a `--dry-run` and a small `--limit` run before a full sheet.
 - `prompts/email_lookup_system.txt`, `prompts/email_lookup_user.txt`: the Perplexity lookup. Placeholders: `{{first_name}}`, `{{last_name}}`, `{{firm}}`, `{{address}}`, `{{phone}}`.
 
@@ -340,12 +340,13 @@ enrichment/              the pipeline code, one job per file
   pdf_text.py            download, strip the amlaw wrapper, text layer, OCR fallback
   extract.py             the expert prompt LLM call and checks on its reply
   email_lookup.py        Perplexity lookup and the email_source / email_check flags
+  lookup_rules.py        which cases each expert pays to look up (prompts/email_lookup_rules.json)
   format_output.py       one flat output row per attorney
   cache.py               the .cache/ files
   cache_maintenance.py   cache stats and age based pruning
   db.py                  PostgreSQL pool, schema apply, table list
   schema.sql             the four tables
-  run_plan.py            what a run will do per row (new, cached, prompt changed) and its rough cost
+  run_plan.py            what a run will do per row (new, cached, prompt changed, no pdf) and its rough cost
   llm.py                 OpenRouter client and JSON reply parsing
   prompt_template.py     load prompts and fill {{placeholders}}
   config.py              keys from .env, models, prices, defaults

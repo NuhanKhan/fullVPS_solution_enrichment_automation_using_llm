@@ -261,4 +261,4 @@ def format_plan(file_row: dict, counts: dict, estimate: float) -> str:
         rows += count
     return (f"row {file_row['row_index']}: {file_row['label']} -> {file_row['prompt_key']}, "
             f"{rows} rows, {counts['cached']} cached, {counts['prompt changed']} prompt changed, "
-            f"about ${estimate:.2f}")
+            f"{counts['new']} new, about ${estimate:.2f}")

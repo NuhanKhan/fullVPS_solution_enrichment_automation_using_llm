@@ -3,29 +3,26 @@ import re
 from openai import OpenAI
 
 from enrichment.config import (
-    EMAIL_LOOKUP_FITS,
     EMAIL_LOOKUP_MODEL,
-    EMAIL_LOOKUP_SCOPE,
     FIRM_NAME_STOPWORDS,
     GENERIC_EMAIL_PREFIXES,
 )
 from enrichment.llm import chat, parse_json_response
+from enrichment.lookup_rules import DEFAULT_RULE, case_wants_lookup
 from enrichment.prompt_template import fill_template
 
 EMAIL_PATTERN = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 WORD = re.compile(r"[a-z0-9]+")
 
 
-def needs_lookup(attorney: dict, expert_fit: str | None) -> bool:
-    """Look up named attorneys with no email. EMAIL_LOOKUP_SCOPE decides whether the fit matters."""
+def needs_lookup(attorney: dict, extract: dict, rule: dict | None) -> bool:
+    """Look up named attorneys with no email, on cases the expert's rule wants a lookup for."""
 
     if attorney.get("email"):
         return False
     if not attorney.get("first_name") and not attorney.get("last_name"):
         return False
-    if EMAIL_LOOKUP_SCOPE == "all_named":
-        return True
-    return expert_fit in EMAIL_LOOKUP_FITS
+    return case_wants_lookup(rule or DEFAULT_RULE, extract)
 
 
 def build_lookup_messages(system: str, user_template: str, attorney: dict, firm: str | None) -> tuple[list[dict] | None, str | None]:
@@ -109,22 +106,30 @@ def lookup_email(client: OpenAI, messages: list[dict]) -> tuple[str | None, floa
 
 
 def fill_missing_emails(client: OpenAI, system: str, user_template: str, extract: dict,
-                        lookup_enabled: bool) -> tuple[dict, float, list[str]]:
+                        lookup_enabled: bool, rule: dict | None = None) -> tuple[dict, float, list[str]]:
     """Look up missing emails. Adds needs_email_search, search_query, email_source and email_check to every attorney.
 
     With lookup_enabled False no call is made, but every attorney is still marked, so the columns stay the same.
+    An attorney with a search_query was already asked; it is skipped and its fields are kept as they are.
 
     Returns (new extract, total lookup cost, list of lookup errors for the caller to log). A failed
     lookup leaves that attorney's email empty, it never drops the row.
     """
 
-    expert_fit = extract.get("expert_fit")
     firm = extract.get("plaintiff_firm")
     attorneys = []
     errors = []
     total_cost = 0.0
 
     for attorney in extract["attorneys"]:
+        if attorney.get("search_query"):
+            result = {**attorney}
+            result.setdefault("needs_email_search", not attorney.get("email"))
+            result.setdefault("email_source", "document" if attorney.get("email") else "")
+            result.setdefault("email_check", "")
+            attorneys.append(result)
+            continue
+
         source = ""
         if attorney.get("email"):
             source = "document"
@@ -136,7 +141,7 @@ def fill_missing_emails(client: OpenAI, system: str, user_template: str, extract
             "email_check": "",
         }
 
-        if not lookup_enabled or not needs_lookup(attorney, expert_fit):
+        if not lookup_enabled or not needs_lookup(attorney, extract, rule):
             attorneys.append(result)
             continue
 

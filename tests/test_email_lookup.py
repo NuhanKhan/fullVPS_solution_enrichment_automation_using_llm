@@ -1,6 +1,11 @@
+import json
+import os
 import unittest
-from unittest.mock import patch
+from types import SimpleNamespace
 
+from psycopg_pool import ConnectionPool
+
+from enrichment.db import apply_schema
 from enrichment.email_lookup import (
     build_lookup_messages,
     email_check,
@@ -9,6 +14,17 @@ from enrichment.email_lookup import (
     needs_lookup,
     parse_lookup_email,
 )
+from enrichment.pipeline import use_cached
+from enrichment.store import load_extract, save_extract
+
+TEST_DATABASE_URL = os.getenv("TEST_DATABASE_URL")
+
+TEST_DB_POOL_SIZE = 2
+
+DROP_TABLES = "DROP TABLE IF EXISTS jobs, runs, ocr_texts, extracts CASCADE"
+
+RULE = {"field": "expert_fit", "values": ["strong_fit", "possible_fit"]}
+ALL_NAMED = {"all_named": True}
 
 
 def attorney(first="Ana", last="Ruiz", email=None, phone=None, address=None):
@@ -17,36 +33,21 @@ def attorney(first="Ana", last="Ruiz", email=None, phone=None, address=None):
 
 class TestNeedsLookup(unittest.TestCase):
 
-    def test_fit_case_with_missing_email_needs_lookup(self):
-        self.assertTrue(needs_lookup(attorney(), "strong_fit"))
-        self.assertTrue(needs_lookup(attorney(), "possible_fit"))
+    def test_named_attorney_with_email_is_never_looked_up(self):
+        self.assertFalse(needs_lookup(attorney(email="ana@firm.com"), {"expert_fit": "strong_fit"}, ALL_NAMED))
 
-    def test_not_fit_case_is_never_looked_up(self):
-        self.assertFalse(needs_lookup(attorney(), "not_fit"))
+    def test_named_attorney_with_no_email_on_a_fit_case_is_looked_up(self):
+        self.assertTrue(needs_lookup(attorney(), {"expert_fit": "strong_fit"}, RULE))
+        self.assertTrue(needs_lookup(attorney(), {"expert_fit": "possible_fit"}, RULE))
 
-    def test_attorney_with_email_is_not_looked_up(self):
-        self.assertFalse(needs_lookup(attorney(email="ana@firm.com"), "strong_fit"))
+    def test_attorney_on_a_not_fit_case_is_not_looked_up(self):
+        self.assertFalse(needs_lookup(attorney(), {"expert_fit": "not_fit"}, RULE))
 
-    def test_attorney_without_any_name_is_not_looked_up(self):
-        self.assertFalse(needs_lookup(attorney(first=None, last=None), "strong_fit"))
+    def test_unnamed_attorney_is_never_looked_up_even_with_all_named(self):
+        self.assertFalse(needs_lookup(attorney(first=None, last=None), {"expert_fit": "not_fit"}, ALL_NAMED))
 
     def test_last_name_alone_is_enough_to_look_up(self):
-        self.assertTrue(needs_lookup(attorney(first=None), "strong_fit"))
-
-
-class TestLookupScope(unittest.TestCase):
-
-    def test_lookup_scope_fit_only_skips_not_fit(self):
-        with patch("enrichment.email_lookup.EMAIL_LOOKUP_SCOPE", "fit_only"):
-            self.assertFalse(needs_lookup(attorney(), "not_fit"))
-            self.assertTrue(needs_lookup(attorney(), "strong_fit"))
-            self.assertTrue(needs_lookup(attorney(), "possible_fit"))
-
-    def test_lookup_scope_all_named_looks_up_not_fit_attorneys(self):
-        with patch("enrichment.email_lookup.EMAIL_LOOKUP_SCOPE", "all_named"):
-            self.assertTrue(needs_lookup(attorney(), "not_fit"))
-            self.assertFalse(needs_lookup(attorney(email="ana@firm.com"), "not_fit"))
-            self.assertFalse(needs_lookup(attorney(first=None, last=None), "not_fit"))
+        self.assertTrue(needs_lookup(attorney(first=None), {"expert_fit": "strong_fit"}, RULE))
 
 
 class TestBuildLookupMessages(unittest.TestCase):
@@ -156,3 +157,135 @@ class TestFillMissingEmailsWithLookupOff(unittest.TestCase):
         self.assertTrue(second["needs_email_search"])
         self.assertEqual(second["search_query"], "")
         self.assertEqual(second["email_source"], "")
+
+
+class TestFillMissingEmailsKeepsTriedAttorneys(unittest.TestCase):
+
+    def test_already_tried_attorney_is_not_looked_up_again_and_keeps_its_fields(self):
+        tried = {
+            **attorney(email=None),
+            "needs_email_search": True,
+            "search_query": "a question already asked",
+            "email_source": "",
+            "email_check": "",
+        }
+        extract = {"expert_fit": "strong_fit", "plaintiff_firm": "Ruiz LLP", "attorneys": [tried]}
+
+        # client=None: a lookup would crash, so this proves the tried attorney is not asked again
+        result, cost, errors = fill_missing_emails(None, "S", "U {{first_name}}", extract, True, RULE)
+
+        self.assertEqual(cost, 0.0)
+        self.assertEqual(errors, [])
+        self.assertEqual(result["attorneys"][0], tried)
+
+
+class FakeUsage:
+
+    def __init__(self, cost: float):
+        self.cost = cost
+
+
+class FakeMessage:
+
+    def __init__(self, content: str):
+        self.content = content
+
+
+class FakeChoice:
+
+    def __init__(self, content: str):
+        self.message = FakeMessage(content)
+
+
+class FakeResponse:
+
+    def __init__(self, content: str, cost: float):
+        self.choices = [FakeChoice(content)]
+        self.usage = FakeUsage(cost)
+
+
+class FakeCompletions:
+
+    def __init__(self):
+        self.calls = 0
+
+    def create(self, **kwargs) -> FakeResponse:
+        self.calls += 1
+        return FakeResponse(json.dumps({"emails": ["bo@ruizlaw.com"]}), 0.01)
+
+
+class FakeOpenRouter:
+
+    def __init__(self):
+        self.chat = SimpleNamespace(completions=FakeCompletions())
+
+    @property
+    def calls(self) -> int:
+        return self.chat.completions.calls
+
+
+@unittest.skipUnless(TEST_DATABASE_URL, "TEST_DATABASE_URL is not set")
+class TestOwedLookupWithDatabase(unittest.TestCase):
+
+    def setUp(self):
+        self.pool = ConnectionPool(TEST_DATABASE_URL, min_size=1, max_size=TEST_DB_POOL_SIZE, open=False)
+        self.pool.open()
+        self.pool.wait()
+        with self.pool.connection() as conn:
+            conn.execute(DROP_TABLES)
+        applied, error = apply_schema(self.pool)
+        self.assertIsNone(error)
+        self.assertTrue(applied)
+
+    def tearDown(self):
+        self.pool.close()
+
+    def test_owed_lookup_pays_only_for_the_untried_attorney(self):
+        url = "https://example.com/complaint.pdf"
+        tried = {
+            **attorney(email=None),
+            "needs_email_search": True,
+            "search_query": "a question already asked",
+            "email_source": "",
+            "email_check": "",
+        }
+        untried = {
+            **attorney(first="Bo", last="Li"),
+            "needs_email_search": True,
+            "search_query": "",
+            "email_source": "",
+            "email_check": "",
+        }
+        entry = {
+            "url": url,
+            "expert": "expert-a",
+            "prompt_version": "v1",
+            "source": "native",
+            "cost": 0.0,
+            "email_lookup": True,
+            "extract": {"expert_fit": "strong_fit", "plaintiff_firm": "Ruiz LLP",
+                        "attorneys": [tried, untried]},
+        }
+        saved, error = save_extract(self.pool, entry)
+        self.assertIsNone(error)
+        self.assertTrue(saved)
+        cached, error = load_extract(self.pool, "expert-a", url)
+        self.assertIsNone(error)
+
+        prompts = {
+            "expert_version": "v1",
+            "lookup_system": "S",
+            "lookup_user": "{{first_name}} {{last_name}} {{firm}} {{address}} {{phone}}",
+            "lookup_rule": RULE,
+        }
+        row = {"row_index": 2, "Complaint Link": url}
+        client = FakeOpenRouter()
+
+        output_rows, cost = use_cached(self.pool, client, prompts, "expert-a", row, cached, True)
+
+        self.assertEqual(client.calls, 1)
+        self.assertAlmostEqual(cost, 0.01)
+        self.assertEqual(output_rows[0]["search_query"], "a question already asked")
+        self.assertEqual(output_rows[0]["attorney_email"], "")
+        self.assertEqual(output_rows[1]["attorney_email"], "bo@ruizlaw.com")
+

@@ -42,10 +42,8 @@ LLM_MAX_RETRIES = 0  # one attempt per paid call, a retry can double the bill
 DB_POOL_SIZE = 12
 WORKERS = 10  # parallel row workers; each one waits on HTTP most of the time
 
-# Email lookup only runs for cases the expert would actually be pitched on
-EMAIL_LOOKUP_FITS = ("strong_fit", "possible_fit")
-# "fit_only" looks up the fits above; "all_named" looks up every named attorney without an email
-EMAIL_LOOKUP_SCOPE = "fit_only"
+# Email lookup only runs on cases the expert's rule says are worth paying for
+EMAIL_LOOKUP_RULES_PATH = "prompts/email_lookup_rules.json"
 
 # email_check on looked up emails. A flag for review, nothing is rejected.
 GENERIC_EMAIL_PREFIXES = (
@@ -81,4 +79,5 @@ ONELINER_FALLBACKS_PATH = "prompts/oneliner_fallbacks.json"
 CACHE_DIR = ".cache"
 CACHE_MAX_AGE_DAYS = 90  # cache_tool.py prune default: entries not written or used for this many days
 OCR_CACHE_DIR = ".cache/ocr"  # OCR text by PDF link, reused when a prompt changes so OCR is never paid twice
-ESTIMATED_COST_PER_ROW = 0.012  # for the run plan only; 2026-10-08 runs averaged $0.008 and $0.0117 per complaint
+ESTIMATED_COST_PER_ROW = 0.015  # for the run plan only; a 258 row trial averaged $0.0085 per native PDF, $0.050 per scan, $0.015 over all paid rows
+NON_PDF_HOSTS = ("formsite.com",)  # links on these hosts never hold a PDF; they fail at strip: for free
