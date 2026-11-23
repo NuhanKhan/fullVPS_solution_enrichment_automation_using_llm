@@ -11,6 +11,7 @@ from enrichment.config import (
     SHEETS_BATCH_SIZE,
     SHEETS_MAX_CELLS_PER_WRITE,
 )
+from enrichment.sheets_retry import execute
 
 SCOPES = ["https://www.googleapis.com/auth/spreadsheets"]
 
@@ -61,12 +62,13 @@ def get_sheet_links(service: Resource, sheet_id: str, range_name: str) -> tuple[
     """
 
     try:
-        grid = service.spreadsheets().get(
+        request = service.spreadsheets().get(
             spreadsheetId=sheet_id,
             ranges=[range_name],
             includeGridData=True,
             fields="sheets.data.rowData.values(hyperlink)",
-        ).execute()
+        )
+        grid = execute(request)
     except GOOGLE_ERRORS as e:
         logging.error(f"Error reading links in {range_name}: {e}")
         return (None, str(e))
@@ -88,12 +90,13 @@ def update_cell(service: Resource, sheet_id: str, tab: str, row_index: int, colu
 
     range_name = f"{quote_tab(tab)}!{column_letter(column_index)}{row_index}"
     try:
-        service.spreadsheets().values().update(
+        request = service.spreadsheets().values().update(
             spreadsheetId=sheet_id,
             range=range_name,
             valueInputOption="RAW",
             body={"values": [[value]]},
-        ).execute()
+        )
+        execute(request)
     except GOOGLE_ERRORS as e:
         logging.error(f"Error writing {range_name}: {e}")
         return (None, str(e))
@@ -106,12 +109,13 @@ def update_row(service: Resource, sheet_id: str, tab: str, row_index: int,
 
     range_name = f"{quote_tab(tab)}!A{row_index}"
     try:
-        service.spreadsheets().values().update(
+        request = service.spreadsheets().values().update(
             spreadsheetId=sheet_id,
             range=range_name,
             valueInputOption="RAW",
             body={"values": [values]},
-        ).execute()
+        )
+        execute(request)
     except GOOGLE_ERRORS as e:
         logging.error(f"Error writing row {row_index} of {tab}: {e}")
         return (None, str(e))
@@ -122,7 +126,8 @@ def get_tabs(service: Resource, sheet_id: str) -> tuple[list[dict] | None, str |
     """List tabs in sheet order. Returns ([{"title", "sheetId"}, ...], None) or (None, error)."""
 
     try:
-        meta = service.spreadsheets().get(spreadsheetId=sheet_id, fields="sheets.properties(title,sheetId)").execute()
+        request = service.spreadsheets().get(spreadsheetId=sheet_id, fields="sheets.properties(title,sheetId)")
+        meta = execute(request)
         tabs = []
         for sheet in meta.get("sheets", []):
             tabs.append({"title": sheet["properties"]["title"], "sheetId": sheet["properties"]["sheetId"]})
@@ -136,7 +141,8 @@ def get_sheet_values(service: Resource, sheet_id: str, range_name: str) -> tuple
 
     try:
         sheet = service.spreadsheets()
-        result = sheet.values().get(spreadsheetId=sheet_id, range=range_name).execute()
+        request = sheet.values().get(spreadsheetId=sheet_id, range=range_name)
+        result = execute(request)
         values = result.get("values", [])
 
         return (values, None)
@@ -155,10 +161,11 @@ def ensure_tab(service: Resource, sheet_id: str, tab: str) -> tuple[bool | None,
             return (False, None)
 
     try:
-        service.spreadsheets().batchUpdate(
+        request = service.spreadsheets().batchUpdate(
             spreadsheetId=sheet_id,
             body={"requests": [{"addSheet": {"properties": {"title": tab}}}]},
-        ).execute()
+        )
+        execute(request)
         logging.info(f"Created tab {tab}")
         return (True, None)
     except GOOGLE_ERRORS as e:
@@ -248,12 +255,13 @@ def write_table(service: Resource, sheet_id: str, tab: str, header: list[str],
         part_values.extend(part_rows)
 
         try:
-            service.spreadsheets().values().update(
+            request = service.spreadsheets().values().update(
                 spreadsheetId=sheet_id,
                 range=f"{quote_tab(tab)}!A{start_row}",
                 valueInputOption="RAW",
                 body={"values": part_values},
-            ).execute()
+            )
+            execute(request)
         except GOOGLE_ERRORS as e:
             logging.error(f"Error writing table to {tab} from row {start_row}: {e}")
             return (None, f"export: {e}")
@@ -296,12 +304,13 @@ def write_rows(service: Resource, sheet_id: str, tab: str, dicts: list[dict]) ->
 
     try:
         # 1. Header goes to row 1
-        service.spreadsheets().values().update(
+        request = service.spreadsheets().values().update(
             spreadsheetId=sheet_id,
             range=f"{quote_tab(tab)}!1:1",
             valueInputOption="RAW",
             body={"values": [merged_header]},
-        ).execute()
+        )
+        execute(request)
     except GOOGLE_ERRORS as e:
         logging.error(f"Error writing header to {tab}: {e}")
         return (None, f"write header: {e}")
@@ -310,13 +319,14 @@ def write_rows(service: Resource, sheet_id: str, tab: str, dicts: list[dict]) ->
     written = 0
     for batch in chunk_rows(rows, SHEETS_BATCH_SIZE):
         try:
-            service.spreadsheets().values().append(
+            request = service.spreadsheets().values().append(
                 spreadsheetId=sheet_id,
                 range=f"{quote_tab(tab)}!A1",
                 valueInputOption="RAW",
                 insertDataOption="INSERT_ROWS",
                 body={"values": batch},
-            ).execute()
+            )
+            execute(request)
         except GOOGLE_ERRORS as e:
             logging.error(f"Error appending rows to {tab} after {written} rows: {e}")
             return (None, f"append: {written} of {len(rows)} rows written: {e}")

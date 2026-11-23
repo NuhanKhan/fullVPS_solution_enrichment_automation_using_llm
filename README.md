@@ -133,6 +133,8 @@ For each waiting file the runner sets `STATUS` to `IN PROGRESS` and `Progress` t
 
 A file that cannot be opened, has no `Complaint Link` column, or fails in the database or the export gets `STATUS` `ERROR` and a `Progress` message with the step that failed. Its processed rows stay in the database, and the message says `--resume <id>` or `--export <id>`. The other files keep running. A file stopped by `--max-cost` stays `IN PROGRESS` with `Progress` `stopped at cost limit, run <id>: <done>/<rows>, resume with --resume <id>`.
 
+Google Sheets allows about 60 reads and 60 writes a minute, so a call that Google refuses with a 429 waits 5, 10, 20 and 40 seconds and is tried again; a busy board does not mark a file `ERROR` just for asking too fast.
+
 The dry run prints one line per waiting file:
 
 ```

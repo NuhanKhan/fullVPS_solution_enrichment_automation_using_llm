@@ -1,6 +1,8 @@
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
+import httplib2
 from googleapiclient.errors import HttpError
 
 from enrichment.sheets import (
@@ -8,11 +10,13 @@ from enrichment.sheets import (
     column_letter,
     dicts_to_rows,
     get_sheet_links,
+    get_sheet_values,
     merge_header,
     quote_tab,
     rows_to_dicts,
     update_cell,
     update_row,
+    write_rows,
     write_table,
 )
 
@@ -201,6 +205,13 @@ class FakeResponse:
 
 def http_error() -> HttpError:
     return HttpError(FakeResponse(), b'{"error": {"message": "boom"}}')
+
+
+def rate_limit_error() -> HttpError:
+    return HttpError(
+        resp=httplib2.Response({"status": 429}),
+        content=b'{"error": {"message": "Quota exceeded for quota metric \'Read requests\'"}}',
+    )
 
 
 class FakeRequest:
@@ -444,3 +455,111 @@ class TestUpdateRow(unittest.TestCase):
         self.assertTrue(written)
         self.assertEqual(service.calls[0]["range"], "'Week'!A1")
         self.assertEqual(service.calls[0]["values"], [row])
+
+
+class OutcomeRequest:
+    """A request whose execute raises or returns the next outcome in the list."""
+
+    def __init__(self, outcomes: list, executions: list):
+        self.outcomes = outcomes
+        self.executions = executions
+
+    def execute(self) -> dict:
+        self.executions.append(1)
+        outcome = self.outcomes.pop(0)
+        if isinstance(outcome, Exception):
+            raise outcome
+        return outcome
+
+
+class FakeOutcomeService:
+    """A Sheets service where each call fails or succeeds as the test says."""
+
+    def __init__(self, get_outcomes: list | None = None, update_outcomes: list | None = None,
+                 append_outcomes: list | None = None):
+        self.get_outcomes = get_outcomes if get_outcomes is not None else [{"values": []}]
+        self.update_outcomes = update_outcomes if update_outcomes is not None else [{}]
+        self.append_outcomes = append_outcomes if append_outcomes is not None else [{}]
+        self.get_executions = []
+        self.append_executions = []
+        self.append_bodies = []
+
+    def spreadsheets(self) -> "FakeOutcomeService":
+        return self
+
+    def values(self) -> "FakeOutcomeService":
+        return self
+
+    def get(self, spreadsheetId: str, range: str) -> OutcomeRequest:
+        return OutcomeRequest(self.get_outcomes, self.get_executions)
+
+    def update(self, spreadsheetId: str, range: str, valueInputOption: str, body: dict) -> OutcomeRequest:
+        return OutcomeRequest(self.update_outcomes, [])
+
+    def append(self, spreadsheetId: str, range: str, valueInputOption: str,
+               insertDataOption: str, body: dict) -> OutcomeRequest:
+        self.append_bodies.append(body["values"])
+        return OutcomeRequest(self.append_outcomes, self.append_executions)
+
+
+class TestSheetsRateLimit(unittest.TestCase):
+
+    def test_get_sheet_values_survives_a_rate_limit(self):
+        service = FakeOutcomeService(get_outcomes=[rate_limit_error(), {"values": [["a", "b"]]}])
+
+        with patch("enrichment.sheets_retry.time.sleep") as sleep:
+            values, error = get_sheet_values(service, "sheet-id", "'Week'!A1:B2")
+
+        self.assertIsNone(error)
+        self.assertEqual(values, [["a", "b"]])
+        self.assertEqual([call.args[0] for call in sleep.call_args_list], [5])
+
+    def test_get_sheet_values_returns_the_error_when_the_limit_does_not_clear(self):
+        service = FakeOutcomeService(get_outcomes=[rate_limit_error() for _ in range(5)])
+
+        with patch("enrichment.sheets_retry.time.sleep") as sleep:
+            values, error = get_sheet_values(service, "sheet-id", "'Week'!A1:B2")
+
+        self.assertIsNone(values)
+        self.assertIn("429", error)
+        self.assertEqual(len(service.get_executions), 5)
+        self.assertEqual([call.args[0] for call in sleep.call_args_list], [5, 10, 20, 40])
+
+    def test_write_rows_append_is_not_repeated_after_a_server_error(self):
+        # A 5xx may have happened after the append, so a second one could duplicate rows.
+        service = FakeOutcomeService(
+            get_outcomes=[{"values": [["name"]]}],
+            append_outcomes=[http_error()],
+        )
+
+        with patch("enrichment.sheets_retry.time.sleep") as sleep:
+            written, error = write_rows(service, "sheet-id", "Final", [{"name": "Ali"}])
+
+        self.assertIsNone(written)
+        self.assertTrue(error.startswith("append:"))
+        self.assertEqual(len(service.append_executions), 1)
+        sleep.assert_not_called()
+
+    def test_write_rows_append_is_repeated_once_after_a_rate_limit(self):
+        service = FakeOutcomeService(
+            get_outcomes=[{"values": [["name"]]}],
+            append_outcomes=[rate_limit_error(), {}],
+        )
+
+        with patch("enrichment.sheets_retry.time.sleep") as sleep:
+            written, error = write_rows(service, "sheet-id", "Final", [{"name": "Ali"}])
+
+        self.assertIsNone(error)
+        self.assertEqual(written, 1)
+        self.assertEqual(len(service.append_bodies), 1)
+        self.assertEqual(len(service.append_executions), 2)
+        self.assertEqual([call.args[0] for call in sleep.call_args_list], [5])
+
+
+class TestSheetsModuleUsesRetry(unittest.TestCase):
+
+    def test_every_sheets_call_goes_through_execute(self):
+        source_path = Path(__file__).resolve().parent.parent / "enrichment" / "sheets.py"
+        source = source_path.read_text(encoding="utf-8")
+
+        self.assertNotIn(".execute()", source)
