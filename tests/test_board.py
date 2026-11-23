@@ -144,6 +144,117 @@ class TestParseBoard(unittest.TestCase):
         self.assertIn("header", error)
 
 
+def file_row(row_index: int, skip_reason: str | None = None) -> dict:
+    prompt_key = PROMPT_KEY
+    if skip_reason:
+        prompt_key = None
+    return {"row_index": row_index, "label": LABEL, "file_link": LINK_ONE, "status": "",
+            "prompt_key": prompt_key, "skip_reason": skip_reason}
+
+
+class TestParseRows(unittest.TestCase):
+
+    def test_single_row(self):
+        rows, error = board.parse_rows("14")
+
+        self.assertIsNone(error)
+        self.assertEqual(rows, [14])
+
+    def test_list_with_spaces(self):
+        rows, error = board.parse_rows(" 14 , 16 ,33 ")
+
+        self.assertIsNone(error)
+        self.assertEqual(rows, [14, 16, 33])
+
+    def test_range(self):
+        rows, error = board.parse_rows("2-5")
+
+        self.assertIsNone(error)
+        self.assertEqual(rows, [2, 3, 4, 5])
+
+    def test_mixed_list_is_sorted_without_duplicates(self):
+        rows, error = board.parse_rows("9, 2-3, 5, 2, 4")
+
+        self.assertIsNone(error)
+        self.assertEqual(rows, [2, 3, 4, 5, 9])
+
+    def test_header_row_and_below_is_an_error(self):
+        for text in ("1", "1-3", "0"):
+            rows, error = board.parse_rows(text)
+            self.assertIsNone(rows)
+            self.assertTrue(error.startswith("board: --rows"), error)
+            self.assertIn("below", error)
+            self.assertIn(text, error)
+
+    def test_text_backward_range_and_empty_are_errors_naming_the_part(self):
+        cases = [("abc", "abc"), ("9-5", "9-5"), ("", "empty"), ("   ", "empty")]
+        for text, part in cases:
+            rows, error = board.parse_rows(text)
+            self.assertIsNone(rows)
+            self.assertTrue(error.startswith("board: --rows"), error)
+            self.assertIn(part, error)
+
+
+class TestChooseRows(unittest.TestCase):
+
+    def test_no_choice_keeps_every_runnable_row(self):
+        rows = [file_row(2), file_row(3, "status is 'DONE'"), file_row(4)]
+
+        chosen, error = board.choose_rows(rows, None)
+
+        self.assertIsNone(error)
+        self.assertEqual([row["row_index"] for row in chosen], [2, 4])
+
+    def test_only_chosen_rows_are_returned_in_board_order(self):
+        rows = [file_row(2), file_row(3), file_row(4)]
+
+        chosen, error = board.choose_rows(rows, [4, 2])
+
+        self.assertIsNone(error)
+        self.assertEqual([row["row_index"] for row in chosen], [2, 4])
+
+    def test_one_row_that_cannot_run_is_an_error(self):
+        rows = [file_row(2), file_row(3, "status is 'DONE'")]
+
+        chosen, error = board.choose_rows(rows, [3])
+
+        self.assertIsNone(chosen)
+        self.assertTrue(error.startswith("board: --rows"), error)
+        self.assertIn("row 3: status is 'DONE'", error)
+
+    def test_error_names_every_bad_row_with_its_reason(self):
+        rows = [file_row(2), file_row(3, "status is 'DONE'"),
+                file_row(4, "no prompt for 'Unknown Expert'"), file_row(6)]
+
+        chosen, error = board.choose_rows(rows, [2, 3, 4, 99])
+
+        self.assertIsNone(chosen)
+        self.assertIn("row 3: status is 'DONE'", error)
+        self.assertIn("row 4: no prompt for 'Unknown Expert'", error)
+        self.assertIn("row 99: not on the board", error)
+
+    def test_row_not_on_the_board_is_an_error(self):
+        rows = [file_row(2)]
+
+        chosen, error = board.choose_rows(rows, [99])
+
+        self.assertIsNone(chosen)
+        self.assertIn("row 99: not on the board", error)
+
+
+class TestIsResultHeader(unittest.TestCase):
+
+    def test_result_header_needs_both_columns(self):
+        self.assertTrue(board.is_result_header(["pdf_url", "expert_fit"]))
+        self.assertTrue(board.is_result_header(["case", "expert_fit", "pdf_url"]))
+        self.assertFalse(board.is_result_header(["pdf_url", "case"]))
+        self.assertFalse(board.is_result_header(["expert_fit", "case"]))
+        self.assertFalse(board.is_result_header([]))
+
+    def test_result_header_survives_a_bom_and_spaces(self):
+        self.assertTrue(board.is_result_header(["\ufeffpdf_url ", " expert_fit "]))
+
+
 class TestParseExpertMap(unittest.TestCase):
 
     def test_reads_label_to_prompt_key(self):

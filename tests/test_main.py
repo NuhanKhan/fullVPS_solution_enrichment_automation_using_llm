@@ -1,13 +1,15 @@
 import os
 import tempfile
 import unittest
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from psycopg_pool import ConnectionPool
 
 from enrichment.db import apply_schema
 from enrichment.job_queue import add_jobs, claim_job, create_run, finish_job, finish_run
-from main import export_after_run, finish_resumed_run, resume_existing_run
+from main import export_after_run, finish_resumed_run, parse_args, resume_existing_run
+from main import main as run_main
 from tests.test_board_runner import (
     BOARD_SHEET,
     BOARD_TAB,
@@ -294,3 +296,43 @@ class TestBoardResumeJoin(unittest.TestCase):
 
         self.assertIsNone(summary)
         self.assertIn("finished", error)
+
+
+class TestRowsOption(unittest.TestCase):
+
+    BOARD_LINK = "https://docs.google.com/spreadsheets/d/board-sheet/edit"
+
+    def test_rows_without_board_is_refused(self):
+        argv = ["main.py", "--link", "https://docs.google.com/spreadsheets/d/one/edit",
+                "--expert", EXPERT, "--rows", "2"]
+
+        with patch("sys.argv", argv), self.assertRaises(SystemExit):
+            parse_args()
+
+    def test_bad_rows_text_is_refused_before_any_client_is_built(self):
+        argv = ["main.py", "--board", self.BOARD_LINK, "--rows", "abc"]
+
+        with patch("sys.argv", argv), \
+                patch("main.get_db_pool") as pool, \
+                patch("main.get_service") as service, \
+                patch("main.run_board") as board, \
+                self.assertRaises(SystemExit):
+            run_main()
+
+        pool.assert_not_called()
+        service.assert_not_called()
+        board.assert_not_called()
+
+    def test_rows_reach_run_board(self):
+        argv = ["main.py", "--board", self.BOARD_LINK, "--rows", "14,16"]
+        pool = SimpleNamespace(close=lambda: None)
+
+        with patch("sys.argv", argv), \
+                patch("main.get_db_pool", return_value=pool), \
+                patch("main.get_service", return_value=object()), \
+                patch("main.get_mistral_client", return_value=None), \
+                patch("main.get_openrouter_client", return_value=None), \
+                patch("main.run_board", return_value=({"done": 0}, None)) as board:
+            run_main()
+
+        self.assertEqual(board.call_args.kwargs["rows_wanted"], [14, 16])

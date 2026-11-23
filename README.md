@@ -118,6 +118,7 @@ uv run python main.py --board "<link to the week tab>"
 | Option | Default | Meaning |
 |---|---|---|
 | `--board` | required | Link to the week tab. Processes every `NOT STARTED` row. |
+| `--rows` | every waiting row | Only these week tab rows (the header is row 1), as numbers and ranges: `14`, `14,16,33`, `2-5, 9`. Every named row must be runnable, or nothing runs. |
 | `--files` | `5` | Files processed at the same time. Each one gets its own Sheets service. |
 | `--workers` | `10` | Row workers inside each file. |
 | `--max-cost` | no cap | One total for the whole board. No new file starts and running files stop claiming rows once it is spent. |
@@ -127,6 +128,15 @@ uv run python main.py --board "<link to the week tab>"
 | `--keep-old` | | After a prompt change: use the cached answers from the older prompt (free). Without either flag, a file with such rows stays `NOT STARTED`. |
 
 Rows that cannot run are logged once and skipped (`skip row 7: no prompt for '...'`): a status other than `NOT STARTED`, no spreadsheet link in `FILE`, or an `EXPERT` label with no prompt file.
+
+To run only some rows of the week tab, name them with `--rows`. Row numbers are the sheet's own rows (the header is row 1), the same ones the log prints (`row 14: ...`):
+
+```
+uv run python main.py --board "<link to the week tab>" --rows 14,16,33
+uv run python main.py --board "<link to the week tab>" --rows 2-5,9 --dry-run
+```
+
+Rows you did not name are not touched and are counted as `not chosen`, not as skipped. A named row that cannot run stops the whole command before anything is written or paid for, and the error names every such row with its reason (`row 11: no prompt for '...'`, `row 5: status is 'DONE'`, `row 99: not on the board`). This is deliberate: a request for rows should never leave one out silently.
 
 If a file has rows scored with an older version of its prompt and neither `--redo-changed` nor `--keep-old` is given, the file is left `NOT STARTED` and `Progress` says how many rows are affected. Nothing is paid for or written to that file. Use `--dry-run` to see this before a real run.
 
@@ -140,10 +150,12 @@ The dry run prints one line per waiting file:
 
 ```
 row 12: Dr. Kathryn Maxwell -> katie_maxwell_family_medicine, 312 rows, 40 cached, 8 prompt changed, 264 new, about $4.08
-board: 3 files, 412 rows, 90 cached, 302 new, 20 prompt changed, 0 no pdf, about $4.83
+board: 3 files, 412 rows, 90 cached, 302 new, 20 prompt changed, 0 no pdf, 0 rows not chosen, 0 files already hold results, about $4.83
 ```
 
 With the default prompt mode, the dry run also warns which files a real run would leave `NOT STARTED`, for example `a real run would leave 1 files NOT STARTED (row 12); use --redo-changed (paid) or --keep-old (free)`.
+
+The dry run also reads row 1 of every other tab of each file, to see whether the file already holds results from the older system (a header with both `pdf_url` and `expert_fit`, for example in `Sheet1`). It warns `row 14: already holds results in tab 'Sheet1'` and the total line counts those files in `with_results`, so nobody pays to extract a file that is already finished. A tab that cannot be read is only a warning and never fails the file. A real run does not make this check.
 
 ## Continuing a stopped run
 

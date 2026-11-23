@@ -119,9 +119,11 @@ class FakeService:
     """
 
     def __init__(self, sheets: dict[str, dict[str, list[list]]] | None = None,
-                 links: dict[tuple[str, str, int, int], str] | None = None):
+                 links: dict[tuple[str, str, int, int], str] | None = None,
+                 unreadable: set[tuple[str, str]] | None = None):
         self.sheets = sheets if sheets is not None else {}
         self.links = links if links is not None else {}
+        self.unreadable = unreadable if unreadable is not None else set()
         self.gids = {}
         self.next_gid = 200
         self.writes = []
@@ -199,6 +201,8 @@ class FakeValues:
         title, _cell = parse_range(range)
         rows = self.service.tab(spreadsheetId, title)
         if rows is None:
+            raise http_error()
+        if (spreadsheetId, title) in self.service.unreadable:
             raise http_error()
         self.service.reads.append({"range": range, "values": [list(row) for row in rows]})
         return FakeRequest({"values": [list(row) for row in rows]})
@@ -377,11 +381,13 @@ class TestRunBoard(unittest.TestCase):
     def run_the_board(self, board_service: FakeService, file_services: list[FakeService],
             openrouter: FakeOpenRouter | None = None, workers: int = 1,
             max_cost: float | None = None, dry_run: bool = False,
-            prompt_change: str = "stop") -> tuple[dict | None, str | None]:
+            prompt_change: str = "stop",
+            rows_wanted: list[int] | None = None) -> tuple[dict | None, str | None]:
         return run_board(
             self.pool, board_service, file_services, None, openrouter or FakeOpenRouter(),
             self.board_link(), self.tmp_dir.name, workers=workers, max_cost=max_cost,
             dry_run=dry_run, lookup_enabled=False, prompt_change=prompt_change,
+            rows_wanted=rows_wanted,
         )
 
     def resume_the_board(self, service: FakeService, run_id: int,
@@ -934,6 +940,169 @@ class TestRunBoard(unittest.TestCase):
         self.assertIn("export: boom", progress)
         self.assertIn(f"--resume {run_id}", progress)
         self.assertIn(f"--export {run_id}", progress)
+
+
+    def test_only_chosen_rows_run_and_the_others_are_untouched(self):
+        links = [self.file_link(f"file-{number}") for number in range(3)]
+        board_service = self.make_board(links)
+        shared = {f"file-{number}": {"Final": complaint_rows(2, f"file-{number}")} for number in range(3)}
+        file_services = [FakeService(shared)]
+
+        summary, error = self.run_the_board(board_service, file_services, rows_wanted=[2])
+
+        self.assertIsNone(error)
+        self.assertEqual(summary["files"], 1)
+        self.assertEqual(summary["done"], 1)
+        self.assertEqual(summary["not_chosen"], 2)
+        self.assertEqual(summary["skipped"], 0)
+        self.assertEqual(self.count_rows("runs"), 1)
+        self.assertEqual(self.count_rows("jobs"), 2)
+        self.assertEqual(self.board_cell(board_service, 2, STATUS_COLUMN), "DONE")
+        for row_number in (3, 4):
+            self.assertEqual(self.board_cell(board_service, row_number, STATUS_COLUMN), "NOT STARTED")
+            self.assertEqual(self.writes_to(board_service, BOARD_TAB, f"C{row_number}"), [])
+            self.assertEqual(self.writes_to(board_service, BOARD_TAB, f"E{row_number}"), [])
+
+    def test_bad_row_choice_writes_nothing_and_creates_no_run(self):
+        board_service = self.make_board([self.file_link("file-0"), self.file_link("file-1")],
+                                        statuses=["NOT STARTED", "DONE"])
+        file_services = [self.make_file_service("file-0")]
+        before = [list(row) for row in board_service.sheets[BOARD_SHEET][BOARD_TAB]]
+
+        summary, error = self.run_the_board(board_service, file_services, rows_wanted=[3])
+
+        self.assertIsNone(summary)
+        self.assertIn("row 3: status is 'DONE'", error)
+        self.assertEqual(board_service.writes, [])
+        self.assertEqual(board_service.sheets[BOARD_SHEET][BOARD_TAB], before)
+        self.assertEqual(self.count_rows("runs"), 0)
+        self.assertEqual(self.count_rows("jobs"), 0)
+
+    def test_summary_counts_not_chosen_apart_from_skipped(self):
+        rows = [
+            list(HEADERS),
+            [LABEL, "Open file", "NOT STARTED", "2026-11-20"],
+            [LABEL, "Open file", "DONE", "2026-11-20"],
+            ["Unknown Expert", "Open file", "NOT STARTED", "2026-11-20"],
+        ]
+        links = {
+            (BOARD_SHEET, BOARD_TAB, 1, 1): self.file_link("file-0"),
+            (BOARD_SHEET, BOARD_TAB, 2, 1): self.file_link("file-0"),
+            (BOARD_SHEET, BOARD_TAB, 3, 1): self.file_link("file-0"),
+        }
+        board_service = FakeService({BOARD_SHEET: {BOARD_TAB: rows}}, links)
+        before = [list(row) for row in rows]
+        file_services = [self.make_file_service("file-0", rows=1)]
+
+        chosen_summary, error = self.run_the_board(board_service, file_services, rows_wanted=[2])
+
+        self.assertIsNone(error)
+        self.assertEqual(chosen_summary["not_chosen"], 2)
+        self.assertEqual(chosen_summary["skipped"], 0)
+
+        again = FakeService({BOARD_SHEET: {BOARD_TAB: before}}, dict(links))
+        all_summary, error = self.run_the_board(again, file_services)
+
+        self.assertIsNone(error)
+        self.assertEqual(all_summary["not_chosen"], 0)
+        self.assertEqual(all_summary["skipped"], 2)
+
+    def test_dry_run_plans_only_chosen_rows(self):
+        links = [self.file_link(f"file-{number}") for number in range(2)]
+        board_service = self.make_board(links)
+        file_services = [self.make_file_service(f"file-{number}") for number in range(2)]
+
+        summary, error = self.run_the_board(board_service, file_services, dry_run=True,
+                                            rows_wanted=[2])
+
+        self.assertIsNone(error)
+        self.assertEqual(summary["files"], 1)
+        self.assertEqual(summary["rows"], 2)
+        self.assertEqual(summary["not_chosen"], 1)
+        self.assertEqual(board_service.writes, [])
+        self.assertEqual(file_services[1].reads, [])
+        self.assertEqual(file_services[1].writes, [])
+        self.assertEqual(self.count_rows("runs"), 0)
+
+    def test_chosen_rows_still_respect_the_cost_limit(self):
+        links = [self.file_link(f"file-{number}") for number in range(3)]
+        board_service = self.make_board(links)
+        shared = {f"file-{number}": {"Final": complaint_rows(10, f"file-{number}")} for number in range(3)}
+        file_services = [FakeService(shared)]
+
+        summary, error = self.run_the_board(board_service, file_services, workers=1,
+                                            max_cost=0.01, rows_wanted=[2, 3])
+
+        self.assertIsNone(error)
+        self.assertEqual(summary["files"], 2)
+        self.assertEqual(summary["stopped"], 1)
+        self.assertEqual(summary["left_not_started"], 1)
+        self.assertEqual(summary["not_chosen"], 1)
+        self.assertEqual(self.board_cell(board_service, 3, STATUS_COLUMN), "NOT STARTED")
+        self.assertEqual(self.writes_to(board_service, BOARD_TAB, "C3"), [])
+        self.assertEqual(self.writes_to(board_service, BOARD_TAB, "C4"), [])
+
+    def test_dry_run_warns_about_a_tab_with_results(self):
+        board_service = self.make_board([self.file_link("file-0")])
+        file_service = FakeService({"file-0": {
+            "Final": complaint_rows(2, "file-0"),
+            "Sheet1": [["pdf_url", "expert_fit"], ["https://example.com/a.pdf", "strong_fit"]],
+        }})
+
+        with self.assertLogs(level="WARNING") as captured:
+            summary, error = self.run_the_board(board_service, [file_service], dry_run=True)
+
+        self.assertIsNone(error)
+        self.assertEqual(summary["with_results"], 1)
+        self.assertIn("row 2: already holds results in tab 'Sheet1'", "\n".join(captured.output))
+
+    def test_file_with_one_tab_makes_no_extra_read(self):
+        board_service = self.make_board([self.file_link("file-0")])
+        file_service = self.make_file_service("file-0", rows=2)
+
+        summary, error = self.run_the_board(board_service, [file_service], dry_run=True)
+
+        self.assertIsNone(error)
+        self.assertEqual(summary["with_results"], 0)
+        self.assertEqual(len(file_service.reads), 1)
+
+    def test_unreadable_tab_does_not_fail_the_file(self):
+        board_service = self.make_board([self.file_link("file-0")])
+        file_service = FakeService(
+            {"file-0": {
+                "Final": complaint_rows(2, "file-0"),
+                "Sheet1": [["pdf_url", "expert_fit"], ["https://example.com/a.pdf", "strong_fit"]],
+            }},
+            unreadable={("file-0", "Sheet1")},
+        )
+
+        with self.assertLogs(level="WARNING") as captured:
+            summary, error = self.run_the_board(board_service, [file_service], dry_run=True)
+
+        self.assertIsNone(error)
+        self.assertEqual(summary["errors"], 0)
+        self.assertEqual(summary["files"], 1)
+        self.assertEqual(summary["with_results"], 0)
+        self.assertIn("cannot read", "\n".join(captured.output))
+
+    def test_total_counts_files_with_results(self):
+        links = [self.file_link(f"file-{number}") for number in range(2)]
+        board_service = self.make_board(links)
+        shared = {
+            "file-0": {
+                "Final": complaint_rows(2, "file-0"),
+                "Sheet1": [["pdf_url", "expert_fit"], ["https://example.com/a.pdf", "strong_fit"]],
+            },
+            "file-1": {"Final": complaint_rows(2, "file-1")},
+        }
+        file_services = [FakeService(shared)]
+
+        with self.assertLogs(level="INFO") as captured:
+            summary, error = self.run_the_board(board_service, file_services, dry_run=True)
+
+        self.assertIsNone(error)
+        self.assertEqual(summary["with_results"], 1)
+        self.assertIn("1 files already hold results", "\n".join(captured.output))
 
 
 class TestProgressWriter(unittest.TestCase):

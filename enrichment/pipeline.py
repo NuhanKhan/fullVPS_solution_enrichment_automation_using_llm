@@ -249,7 +249,7 @@ def plan_rows(pool: ConnectionPool, selected: list[dict], expert: str, current_v
 
 
 def open_sheet(service: Resource, link: str, input_tab: str | None) -> tuple[dict | None, str | None]:
-    """Turn the --link (and optional --input-tab) into {"sheet_id", "input_tab"}."""
+    """Turn the --link (and optional --input-tab) into {"sheet_id", "input_tab", "titles"}."""
 
     parsed, error = parse_sheet_link(link)
     if error:
@@ -264,7 +264,10 @@ def open_sheet(service: Resource, link: str, input_tab: str | None) -> tuple[dic
     if error:
         return (None, error)
 
-    return ({"sheet_id": parsed["sheet_id"], "input_tab": tab}, None)
+    titles = []
+    for entry in tabs:
+        titles.append(entry["title"])
+    return ({"sheet_id": parsed["sheet_id"], "input_tab": tab, "titles": titles}, None)
 
 
 def resume_details(pool: ConnectionPool, run_id: int, expert: str | None,

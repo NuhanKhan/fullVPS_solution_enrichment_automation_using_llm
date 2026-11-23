@@ -48,12 +48,21 @@ def parse_args() -> argparse.Namespace:
                         help="link to a week tab on the job board: process every NOT STARTED row")
     parser.add_argument("--files", type=positive_int, default=BOARD_FILES,
                         help="files processed at the same time on the board")
+    parser.add_argument("--rows", default=None,
+                        help="only these week tab rows, for example 14,16,33 or 2-5 (with --board)")
     prompt_change = parser.add_mutually_exclusive_group()
     prompt_change.add_argument("--redo-changed", action="store_true",
                                help="extract again the rows made with an older version of the prompt (paid)")
     prompt_change.add_argument("--keep-old", action="store_true",
                                help="use the cached answers from an older version of the prompt (free)")
     args = parser.parse_args()
+    if args.rows is not None:
+        if args.board is None:
+            parser.error("--rows only works with --board")
+        rows_wanted, error = board.parse_rows(args.rows)
+        if error:
+            parser.error(error)
+        args.rows = rows_wanted
     if args.board is not None:
         if args.export is not None or args.resume is not None or args.link:
             parser.error("--board reads the files from the week tab, do not pass --link, --resume or --export")
@@ -157,7 +166,7 @@ def main():
             summary, error = run_board(
                 pool, board_service, file_services, mistral_client, openrouter_client, args.board,
                 OUTPUT_DIR, args.workers, args.max_cost, args.dry_run, not args.no_email_lookup,
-                prompt_change_mode(args),
+                prompt_change_mode(args), rows_wanted=args.rows,
             )
         else:
             service = get_service()

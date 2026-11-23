@@ -139,7 +139,29 @@ def open_complaints(service: Resource, file_row: dict) -> tuple[dict | None, str
         return (None, f"board: input tab {input_tab} has no {COMPLAINT_LINK_COLUMN!r} column")
 
     selected = select_rows(rows, COMPLAINT_LINK_COLUMN, 2, None)
-    return ({"sheet_id": sheet_id, "input_tab": input_tab, "selected": selected}, None)
+    return ({"sheet_id": sheet_id, "input_tab": input_tab, "titles": sheet["titles"],
+             "selected": selected}, None)
+
+
+def tabs_with_results(service: Resource, sheet_id: str, titles: list[str],
+                      input_tab: str) -> list[str]:
+    """The other tabs of a file whose header is a result header from an older system.
+
+    Reads row 1 of every tab except the input tab. A tab that cannot be read is logged and
+    left out: this check never fails a file.
+    """
+
+    found = []
+    for title in titles:
+        if title == input_tab:
+            continue
+        values, error = get_sheet_values(service, sheet_id, f"{quote_tab(title)}!1:1")
+        if error:
+            logging.warning(f"board: cannot read the header of tab {title!r}: {error}")
+            continue
+        if values and board.is_result_header(values[0]):
+            found.append(title)
+    return found
 
 
 def plan_file(pool: ConnectionPool, service: Resource, file_row: dict,
@@ -159,7 +181,9 @@ def plan_file(pool: ConnectionPool, service: Resource, file_row: dict,
                          prompts["lookup_rule"], NON_PDF_HOSTS)
     counts = count_statuses(statuses)
     estimate = estimate_cost(counts, prompt_change, ESTIMATED_COST_PER_ROW)
-    return ({"rows": len(opened["selected"]), "counts": counts, "estimate": estimate}, None)
+    result_tabs = tabs_with_results(service, opened["sheet_id"], opened["titles"], opened["input_tab"])
+    return ({"rows": len(opened["selected"]), "counts": counts, "estimate": estimate,
+             "result_tabs": result_tabs}, None)
 
 
 def fail_file(file_row: dict, columns: dict, write_cell, message: str, run_id: int | None,
@@ -441,7 +465,7 @@ def resume_board_run(pool: ConnectionPool, service: Resource, mistral_client: Mi
 
 def dry_run_board(pool: ConnectionPool, file_services: list[Resource], runnable: list[dict],
                   skipped: list[dict], lookup_enabled: bool,
-                  prompt_change: str) -> tuple[dict | None, str | None]:
+                  prompt_change: str, not_chosen: int = 0) -> tuple[dict | None, str | None]:
     """Read every runnable file, log what it would cost, and write nothing anywhere."""
 
     total_rows = 0
@@ -451,6 +475,7 @@ def dry_run_board(pool: ConnectionPool, file_services: list[Resource], runnable:
     total_no_pdf = 0
     total_cost = 0.0
     errors = 0
+    with_results = 0
     would_stay_not_started = []
 
     for position, file_row in enumerate(runnable):
@@ -468,6 +493,10 @@ def dry_run_board(pool: ConnectionPool, file_services: list[Resource], runnable:
         total_cost += plan["estimate"]
         if prompt_change == "stop" and plan["counts"]["prompt changed"] > 0:
             would_stay_not_started.append(file_row)
+        if plan["result_tabs"]:
+            with_results += 1
+            names = ", ".join(repr(title) for title in plan["result_tabs"])
+            logging.warning(f"row {file_row['row_index']}: already holds results in tab {names}")
         logging.info(board.format_plan(file_row, plan["counts"], plan["estimate"]))
 
     if would_stay_not_started:
@@ -485,12 +514,15 @@ def dry_run_board(pool: ConnectionPool, file_services: list[Resource], runnable:
         "no_pdf": total_no_pdf,
         "would_stay_not_started": len(would_stay_not_started),
         "skipped": len(skipped),
+        "not_chosen": not_chosen,
+        "with_results": with_results,
         "errors": errors,
         "estimated_cost_usd": round(total_cost, 4),
     }
     logging.info(f"board: {len(runnable)} files, {total_rows} rows, {total_cached} cached, "
                  f"{total_new} new, {total_prompt_changed} prompt changed, "
-                 f"{total_no_pdf} no pdf, about ${total_cost:.2f}")
+                 f"{total_no_pdf} no pdf, {not_chosen} rows not chosen, "
+                 f"{with_results} files already hold results, about ${total_cost:.2f}")
     return (summary, None)
 
 
@@ -505,9 +537,12 @@ def board_columns(headers: list[str]) -> dict:
 def run_board(pool: ConnectionPool, board_service: Resource, file_services: list[Resource],
               mistral_client: Mistral, openrouter_client: OpenAI, link: str, output_dir: str,
               workers: int, max_cost: float | None, dry_run: bool,
-              lookup_enabled: bool, prompt_change: str) -> tuple[dict | None, str | None]:
-    """Read the week tab, run every waiting file, and leave the board up to date.
+              lookup_enabled: bool, prompt_change: str,
+              rows_wanted: list[int] | None = None) -> tuple[dict | None, str | None]:
+    """Read the week tab, run the waiting files, and leave the board up to date.
 
+    rows_wanted restricts the run to those board rows; None runs every runnable row. A wanted
+    row that cannot run stops the whole board before anything is written or paid for.
     Returns (summary, None) or (None, error) when the board itself cannot be read or set up.
     A file that fails only marks its row ERROR; the other files keep running.
     """
@@ -536,19 +571,30 @@ def run_board(pool: ConnectionPool, board_service: Resource, file_services: list
     if error:
         return (None, f"board: {error}")
 
+    runnable, error = board.choose_rows(rows, rows_wanted)
+    if error:
+        return (None, error)
+
     skipped = []
-    runnable = []
-    for row in rows:
-        if row["skip_reason"]:
-            skipped.append(row)
-            logging.info(f"skip row {row['row_index']}: {row['skip_reason']}")
-        else:
-            runnable.append(row)
+    not_chosen = []
+    if rows_wanted is None:
+        for row in rows:
+            if row["skip_reason"]:
+                skipped.append(row)
+                logging.info(f"skip row {row['row_index']}: {row['skip_reason']}")
+    else:
+        chosen_indexes = set()
+        for row in runnable:
+            chosen_indexes.add(row["row_index"])
+        for row in rows:
+            if row["row_index"] not in chosen_indexes:
+                not_chosen.append(row)
     logging.info(f"board {sheet_id}, tab {tab!r}: {len(runnable)} files to run, "
-                 f"{len(skipped)} rows skipped")
+                 f"{len(skipped)} rows skipped, {len(not_chosen)} rows not chosen")
 
     if dry_run:
-        return dry_run_board(pool, file_services, runnable, skipped, lookup_enabled, prompt_change)
+        return dry_run_board(pool, file_services, runnable, skipped, lookup_enabled, prompt_change,
+                             len(not_chosen))
 
     lock = threading.Lock()
 
@@ -641,6 +687,7 @@ def run_board(pool: ConnectionPool, board_service: Resource, file_services: list
         "stopped": counts["stopped"],
         "prompt_changed": counts["prompt_changed"],
         "skipped": len(skipped),
+        "not_chosen": len(not_chosen),
         "left_not_started": start["left"],
         "rows": counts["rows"],
         "cost_usd": round(cost, 4),
@@ -648,6 +695,7 @@ def run_board(pool: ConnectionPool, board_service: Resource, file_services: list
     logging.info(f"board: {counts['done']} files done, {counts['errors']} errors, "
                  f"{counts['stopped']} stopped at the cost limit, "
                  f"{counts['prompt_changed']} left NOT STARTED by prompt, "
-                 f"{len(skipped)} rows skipped, {start['left']} files not started, "
+                 f"{len(skipped)} rows skipped, {len(not_chosen)} rows not chosen, "
+                 f"{start['left']} files not started, "
                  f"{counts['rows']} rows, ${cost:.2f}")
     return (summary, None)

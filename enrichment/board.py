@@ -164,6 +164,81 @@ def parse_board(values: list[list], links: list[list], expert_map: dict[str, str
     return (rows, None)
 
 
+def parse_rows(text: str) -> tuple[list[int] | None, str | None]:
+    """The row numbers of a --rows request: numbers and inclusive ranges, sorted, no duplicates."""
+
+    if not text or not text.strip():
+        return (None, "board: --rows is empty")
+
+    numbers = set()
+    for part in text.split(","):
+        token = part.strip()
+        if "-" in token:
+            pieces = token.split("-")
+            if len(pieces) != 2 or not pieces[0].strip().isdigit() or not pieces[1].strip().isdigit():
+                return (None, f"board: --rows: {token!r} is not a number")
+            start = int(pieces[0])
+            end = int(pieces[1])
+            if start < 2:
+                return (None, f"board: --rows: {token!r} is below row 2 (the header is row 1)")
+            if end < start:
+                return (None, f"board: --rows: range {token!r} runs backwards")
+            for number in range(start, end + 1):
+                numbers.add(number)
+        else:
+            if not token.isdigit():
+                return (None, f"board: --rows: {token!r} is not a number")
+            number = int(token)
+            if number < 2:
+                return (None, f"board: --rows: {token!r} is below row 2 (the header is row 1)")
+            numbers.add(number)
+    return (sorted(numbers), None)
+
+
+def choose_rows(rows: list[dict], wanted: list[int] | None) -> tuple[list[dict] | None, str | None]:
+    """The rows a run may touch: every runnable row, or exactly the wanted ones.
+
+    A wanted row that cannot run is an error that names every such row, so a request for rows
+    never leaves one out silently.
+    """
+
+    if wanted is None:
+        chosen = []
+        for row in rows:
+            if not row["skip_reason"]:
+                chosen.append(row)
+        return (chosen, None)
+
+    by_index = {}
+    for row in rows:
+        by_index[row["row_index"]] = row
+
+    chosen = []
+    problems = []
+    for row_index in wanted:
+        row = by_index.get(row_index)
+        if row is None:
+            problems.append(f"row {row_index}: not on the board")
+        elif row["skip_reason"]:
+            problems.append(f"row {row_index}: {row['skip_reason']}")
+        else:
+            chosen.append(row)
+
+    if problems:
+        return (None, "board: --rows: " + "; ".join(problems))
+    chosen.sort(key=lambda row: row["row_index"])
+    return (chosen, None)
+
+
+def is_result_header(header: list) -> bool:
+    """True when a tab's header is another system's result output: pdf_url and expert_fit."""
+
+    names = []
+    for value in header:
+        names.append(str(value).replace("\ufeff", "").strip())
+    return "pdf_url" in names and "expert_fit" in names
+
+
 def parse_expert_map(text: str) -> tuple[dict[str, str] | None, str | None]:
     """Read prompts/expert_map.csv: columns board_label,prompt_key, one label per line."""
 
