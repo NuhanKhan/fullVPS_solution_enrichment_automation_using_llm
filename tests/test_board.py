@@ -260,7 +260,7 @@ class TestPlanLine(unittest.TestCase):
         self.assertEqual(
             line,
             f"row 12: Dr. Kathryn Maxwell -> {PROMPT_KEY}, 312 rows, 40 cached, 0 prompt changed, "
-            "about $3.26",
+            "272 new, about $3.26",
         )
 
     def test_plan_line_shows_prompt_changed_rows(self):

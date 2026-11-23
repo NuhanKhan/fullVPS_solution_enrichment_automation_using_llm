@@ -65,6 +65,7 @@ PROMPTS = {
     "expert_version": "v1",
     "lookup_system": "look up the email",
     "lookup_user": "{{first_name}} {{last_name}} {{firm}} {{address}} {{phone}}",
+    "lookup_rule": {"field": "expert_fit", "values": ["strong_fit", "possible_fit"]},
     "oneliner_rules": ONELINER_RULES,
 }
 

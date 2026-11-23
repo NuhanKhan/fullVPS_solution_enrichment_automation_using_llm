@@ -9,7 +9,9 @@ from psycopg_pool import ConnectionPool
 from enrichment import runner
 from enrichment.config import (
     COMPLAINT_LINK_COLUMN,
+    EMAIL_LOOKUP_RULES_PATH,
     ESTIMATED_COST_PER_ROW,
+    NON_PDF_HOSTS,
     ONELINER_FALLBACKS_PATH,
     PROMPTS_DIR,
     STALE_JOB_MINUTES,
@@ -19,6 +21,7 @@ from enrichment.extract import extract_case
 from enrichment.firm_contacts import fill_from_complaint, share_firm_contacts
 from enrichment.format_output import build_output_rows
 from enrichment.job_queue import add_jobs, create_run, get_run, requeue_stale
+from enrichment.lookup_rules import load_lookup_rules, rule_for_expert
 from enrichment.oneliner_fallback import (
     FALLBACK_WARNING,
     load_fallbacks,
@@ -91,6 +94,14 @@ def load_prompts(expert: str) -> tuple[dict | None, str | None]:
         prompts[name] = text
     prompts["expert_version"] = prompt_version(prompts["expert"])
 
+    rules, error = load_lookup_rules(EMAIL_LOOKUP_RULES_PATH)
+    if error:
+        return (None, error)
+    prompts["lookup_rule"] = rule_for_expert(rules, expert)
+    if expert not in rules and "strong_fit" not in prompts["expert"]:
+        logging.warning(f"no email lookups will run: the prompt of {expert} has no strong_fit "
+                        f"and no rule in {EMAIL_LOOKUP_RULES_PATH}")
+
     fallbacks, error = load_fallbacks(ONELINER_FALLBACKS_PATH)
     if error:
         return (None, f"prompt {ONELINER_FALLBACKS_PATH}: {error}")
@@ -123,6 +134,7 @@ def lookup_and_cache(pool: ConnectionPool, openrouter_client: OpenAI, prompts: d
 
     extract, cost, lookup_errors = fill_missing_emails(
         openrouter_client, prompts["lookup_system"], prompts["lookup_user"], entry["extract"], lookup_enabled,
+        prompts["lookup_rule"],
     )
     for lookup_error in lookup_errors:
         logging.error(f"row {row_index}: {lookup_error}")
@@ -163,7 +175,7 @@ def use_cached(pool: ConnectionPool, openrouter_client: OpenAI, prompts: dict, e
     pdf_result = {"text": "", "source": cached["source"], "error": None, "cost": 0.0}
     entry = {**cached, "cost": cached.get("cost", 0.0)}
 
-    if lookup_still_owed(cached, lookup_enabled):
+    if lookup_still_owed(cached, lookup_enabled, prompts["lookup_rule"]):
         logging.info(f"row {row_index}: cache hit, running the email lookup it skipped before")
         extract, cost = lookup_and_cache(pool, openrouter_client, prompts, row_index, entry, lookup_enabled)
         logging.info(f"row {row_index}: cost ${cost:.4f}")
@@ -192,7 +204,8 @@ def process_row(pool: ConnectionPool, mistral_client: Mistral, openrouter_client
     if error:
         logging.warning(f"row {row_index}: could not read the cache, processing again: {error}")
     if cached:
-        if row_status(cached, prompts["expert_version"], lookup_enabled) != "prompt changed" or not redo_changed:
+        if row_status(cached, prompts["expert_version"], lookup_enabled,
+                      prompts["lookup_rule"]) != "prompt changed" or not redo_changed:
             return use_cached(pool, openrouter_client, prompts, expert, row, cached, lookup_enabled)
         logging.info(f"row {row_index}: prompt changed since {cached.get('prompt_version')}, extracting again")
 
@@ -223,13 +236,15 @@ def process_row(pool: ConnectionPool, mistral_client: Mistral, openrouter_client
 
 
 def plan_rows(pool: ConnectionPool, selected: list[dict], expert: str, current_version: str,
-              lookup_enabled: bool) -> list[str]:
+              lookup_enabled: bool, rule: dict | None = None,
+              non_pdf_hosts: tuple = ()) -> list[str]:
     """What the run would do with each selected row, read from the store only. Free."""
 
     statuses = []
     for row in selected:
-        cached, _ = peek_extract(pool, expert, row[COMPLAINT_LINK_COLUMN].strip())
-        statuses.append(row_status(cached, current_version, lookup_enabled))
+        url = row[COMPLAINT_LINK_COLUMN].strip()
+        cached, _ = peek_extract(pool, expert, url)
+        statuses.append(row_status(cached, current_version, lookup_enabled, rule, url, non_pdf_hosts))
     return statuses
 
 
@@ -339,7 +354,8 @@ def run_pipeline(pool: ConnectionPool, service: Resource, mistral_client: Mistra
         lookup_state = "off"
     logging.info(f"{len(selected)} rows to process from {input_tab}, expert {expert}, email lookup {lookup_state}")
 
-    counts = count_statuses(plan_rows(pool, selected, expert, prompts["expert_version"], lookup_enabled))
+    counts = count_statuses(plan_rows(pool, selected, expert, prompts["expert_version"], lookup_enabled,
+                                      prompts["lookup_rule"], NON_PDF_HOSTS))
     estimate = estimate_cost(counts, prompt_change, ESTIMATED_COST_PER_ROW)
     logging.info(plan_message(counts, prompts["expert_version"], prompt_change, estimate))
     stop_error = prompt_change_error(counts, prompt_change)

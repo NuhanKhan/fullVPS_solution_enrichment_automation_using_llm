@@ -28,6 +28,7 @@ from enrichment.config import (
     COMPLAINT_LINK_COLUMN,
     ESTIMATED_COST_PER_ROW,
     EXPERT_MAP_PATH,
+    NON_PDF_HOSTS,
     PROMPTS_DIR,
 )
 from enrichment.export import export_run
@@ -100,7 +101,8 @@ def plan_file(pool: ConnectionPool, service: Resource, file_row: dict,
         return (None, f"board: {error}")
 
     statuses = plan_rows(pool, opened["selected"], file_row["prompt_key"],
-                         prompts["expert_version"], lookup_enabled)
+                         prompts["expert_version"], lookup_enabled,
+                         prompts["lookup_rule"], NON_PDF_HOSTS)
     counts = count_statuses(statuses)
     estimate = estimate_cost(counts, prompt_change, ESTIMATED_COST_PER_ROW)
     return ({"rows": len(opened["selected"]), "counts": counts, "estimate": estimate}, None)
@@ -236,7 +238,9 @@ def dry_run_board(pool: ConnectionPool, file_services: list[Resource], runnable:
 
     total_rows = 0
     total_cached = 0
+    total_new = 0
     total_prompt_changed = 0
+    total_no_pdf = 0
     total_cost = 0.0
     errors = 0
     would_stay_not_started = []
@@ -250,7 +254,9 @@ def dry_run_board(pool: ConnectionPool, file_services: list[Resource], runnable:
             continue
         total_rows += plan["rows"]
         total_cached += plan["counts"]["cached"]
+        total_new += plan["counts"]["new"]
         total_prompt_changed += plan["counts"]["prompt changed"]
+        total_no_pdf += plan["counts"]["no pdf"]
         total_cost += plan["estimate"]
         if prompt_change == "stop" and plan["counts"]["prompt changed"] > 0:
             would_stay_not_started.append(file_row)
@@ -266,14 +272,17 @@ def dry_run_board(pool: ConnectionPool, file_services: list[Resource], runnable:
         "files": len(runnable),
         "rows": total_rows,
         "cached": total_cached,
+        "new": total_new,
         "prompt_changed": total_prompt_changed,
+        "no_pdf": total_no_pdf,
         "would_stay_not_started": len(would_stay_not_started),
         "skipped": len(skipped),
         "errors": errors,
         "estimated_cost_usd": round(total_cost, 4),
     }
     logging.info(f"board: {len(runnable)} files, {total_rows} rows, {total_cached} cached, "
-                 f"{total_prompt_changed} prompt changed, about ${total_cost:.2f}")
+                 f"{total_new} new, {total_prompt_changed} prompt changed, "
+                 f"{total_no_pdf} no pdf, about ${total_cost:.2f}")
     return (summary, None)
 
 

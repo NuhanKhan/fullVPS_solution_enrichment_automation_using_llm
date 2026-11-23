@@ -20,6 +20,7 @@ TEST_DATABASE_URL = os.getenv("TEST_DATABASE_URL")
 TEST_DB_POOL_SIZE = 4
 COST_PER_CALL = 0.01
 NATIVE_TEXT_COST = 0.0
+COST_PER_ROW = 0.015
 
 DROP_TABLES = "DROP TABLE IF EXISTS jobs, runs, ocr_texts, extracts CASCADE"
 
@@ -46,6 +47,7 @@ PROMPTS = {
     "expert_version": "v1",
     "lookup_system": "look up the email",
     "lookup_user": "{{first_name}} {{last_name}} {{firm}} {{address}} {{phone}}",
+    "lookup_rule": {"field": "expert_fit", "values": ["strong_fit", "possible_fit"]},
     "oneliner_rules": {
         "openers": ["I came across", "I stumbled upon"],
         "tail": "and wanted to connect about expert review.",
@@ -686,12 +688,32 @@ class TestRunBoard(unittest.TestCase):
         self.assertTrue(summary["dry_run"])
         self.assertEqual(summary["files"], 2)
         self.assertEqual(summary["rows"], 4)
-        self.assertAlmostEqual(summary["estimated_cost_usd"], 4 * 0.012, places=4)
+        self.assertAlmostEqual(summary["estimated_cost_usd"], 4 * COST_PER_ROW, places=4)
         self.assertEqual(board_service.writes, [])
         for service in file_services:
             self.assertEqual(service.writes, [])
         self.assertEqual(self.count_rows("runs"), 0)
         self.assertEqual(self.count_rows("jobs"), 0)
+
+    def test_board_dry_run_total_leaves_out_no_pdf_rows(self):
+        board_service = self.make_board([self.file_link("file-0")])
+        file_service = FakeService({"file-0": {"Final": [
+            ["Complaint Link", "Case"],
+            ["https://formsite.com/form/1", "case a"],
+            ["https://example.com/file-0/0.pdf", "case b"],
+        ]}})
+
+        with self.assertLogs(level="INFO") as captured:
+            summary, error = self.run_the_board(board_service, [file_service], dry_run=True)
+
+        self.assertIsNone(error)
+        self.assertEqual(summary["rows"], 2)
+        self.assertEqual(summary["new"], 1)
+        self.assertEqual(summary["no_pdf"], 1)
+        self.assertAlmostEqual(summary["estimated_cost_usd"], COST_PER_ROW, places=4)
+        output = "\n".join(captured.output)
+        self.assertIn("1 new", output)
+        self.assertIn("1 no pdf", output)
 
     def test_each_file_thread_only_uses_its_own_sheets_service(self):
         links = [self.file_link(f"file-{number}") for number in range(4)]
