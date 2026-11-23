@@ -54,7 +54,7 @@ Follow the style of the user's existing repos exactly.
 - Catch the narrowest exceptions that cover outside-world failures (`requests.RequestException`, `HttpError`/`TransportError`/`OSError`, `openai.APIError`, `psycopg.Error`, `OSError`/`JSONDecodeError`), so code bugs still crash loudly. Deliberate exceptions: `pdf_text.py` keeps `except Exception` around `pypdf` and Mistral because both raise many unrelated types, and the worker loop in `runner.py` catches `Exception` around `process_row` so one buggy row cannot stop the other workers.
 - Return shape for anything that can fail: a tuple with the error slot last, `(result, None)` on success, `(None, "message")` on failure. Exactly one is filled. The caller checks `if error:`. Known, deliberate variations:
   - A cache or store miss is `(None, None)`, not an error (`load_cached`, `store.load_extract`, `store.load_ocr_text`, `job_queue.get_run`, `job_queue.claim_job` when the queue is empty).
-  - Paid calls return their cost as a middle slot, always a number: `chat` -> `(content, cost, error)`, `extract_case` -> `(extract, cost, error)`, `lookup_email` -> `(email, cost, error)`, `ocr_pdf` -> `(text, pages, error)`. Same pattern as `extract_native_text` -> `(text, page_count, error)`. Cost is filled even when an error follows, because the call was already paid for.
+  - Paid calls return their cost as a middle slot, always a number: `chat` -> `(content, cost, meta, error)`, `extract_case` -> `(extract, cost, meta, error)`, `lookup_email` -> `(email, cost, meta, error)` (`meta` is always a dict: who answered and the tokens), `ocr_pdf` -> `(text, pages, error)`. Same pattern as `extract_native_text` -> `(text, page_count, error)`. Cost is filled even when an error follows, because the call was already paid for.
   - `fill_missing_emails(..., lookup_enabled)` returns `(extract, cost, [errors])`, because a failed lookup never fails the row.
   - `process_row` returns `(output_rows, cost)`. It never fails; failures are inside the rows.
 - Pure functions (no network, no disk, no database) never use `try/except` and never log. They return the error and the caller logs it, because the caller knows the `row_index`. One exception: JSON parsing (`llm.parse_json_response`), because `json` has no non-raising parser. It catches only `json.JSONDecodeError`.
@@ -136,6 +136,7 @@ Do not relearn them.
 
 - pdfserver.amlaw.com wraps PDFs in an HTML page. Find the first `%PDF` in the bytes and slice from there. Wrapped base64 starts `DQoNCg`, clean starts `JVBERi0`.
 - Cap extracted text at 250,000 chars, keep the first 70 percent and the last 30 percent. Apply the same cap to native text and OCR text.
+- Every AI call says who may answer it (`provider` rules: allowed US providers, no data retention). A call without rules may go anywhere, at a price that differs by a factor of 6.
 - Pin the Mistral OCR model to `mistral-ocr-2512`. The `latest` alias silently moved to a version at double the price.
 - One attempt per paid call. No retries on OCR or LLM calls (`LLM_MAX_RETRIES = 0`). A retry can double the bill. One exception (user decision 2026-11-24): an OCR call that Mistral refuses with HTTP 503 (overloaded) may be repeated after a pause.
 - Never pay for the same document twice: check the store before OCR or an LLM call.
