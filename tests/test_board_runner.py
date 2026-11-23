@@ -80,10 +80,13 @@ def http_error() -> HttpError:
 
 class FakeRequest:
 
-    def __init__(self, result: dict | None = None):
+    def __init__(self, result: dict | None = None, on_execute=None):
         self.result = result or {}
+        self.on_execute = on_execute
 
     def execute(self) -> dict:
+        if self.on_execute is not None:
+            self.on_execute()
         return self.result
 
 
@@ -130,9 +133,19 @@ class FakeService:
         self.reads = []
         self.threads = set()
         self.on_write = None
+        self.on_request = None
+        self.on_execute = None
         for sheet_id, tabs in self.sheets.items():
             for title in tabs:
                 self.add_gid(sheet_id, title)
+
+    def check_request(self, kind: str, range_name: str, values: list | None = None) -> None:
+        if self.on_request is not None:
+            self.on_request(kind, range_name, values)
+
+    def check_execute(self, range_name: str, values: list | None = None) -> None:
+        if self.on_execute is not None:
+            self.on_execute(range_name, values)
 
     def add_gid(self, sheet_id: str, title: str) -> int:
         gid = self.next_gid
@@ -158,6 +171,7 @@ class FakeSpreadsheets:
     def get(self, spreadsheetId: str, fields: str, ranges: list[str] | None = None,
             includeGridData: bool | None = None) -> FakeRequest:
         self.service.threads.add(threading.get_ident())
+        self.service.check_request("get", ranges[0] if ranges else "")
         tabs = self.service.sheets.get(spreadsheetId)
         if tabs is None:
             raise http_error()
@@ -186,6 +200,7 @@ class FakeSpreadsheets:
     def batchUpdate(self, spreadsheetId: str, body: dict) -> FakeRequest:
         self.service.threads.add(threading.get_ident())
         title = body["requests"][0]["addSheet"]["properties"]["title"]
+        self.service.check_request("batchUpdate", title)
         self.service.sheets[spreadsheetId][title] = []
         self.service.add_gid(spreadsheetId, title)
         return FakeRequest()
@@ -198,6 +213,7 @@ class FakeValues:
 
     def get(self, spreadsheetId: str, range: str) -> FakeRequest:
         self.service.threads.add(threading.get_ident())
+        self.service.check_request("read", range)
         title, _cell = parse_range(range)
         rows = self.service.tab(spreadsheetId, title)
         if rows is None:
@@ -209,6 +225,7 @@ class FakeValues:
 
     def update(self, spreadsheetId: str, range: str, valueInputOption: str, body: dict) -> FakeRequest:
         self.service.threads.add(threading.get_ident())
+        self.service.check_request("update", range, body["values"])
         title, cell = parse_range(range)
         rows = self.service.tab(spreadsheetId, title)
         if rows is None:
@@ -228,7 +245,7 @@ class FakeValues:
         self.service.writes.append(write)
         if self.service.on_write is not None:
             self.service.on_write(write)
-        return FakeRequest()
+        return FakeRequest(on_execute=lambda: self.service.check_execute(range, values))
 
 
 class FakeUsage:
@@ -941,6 +958,47 @@ class TestRunBoard(unittest.TestCase):
         self.assertIn(f"--resume {run_id}", progress)
         self.assertIn(f"--export {run_id}", progress)
 
+    def test_file_becomes_done_when_the_connection_broke_before_the_upload(self):
+        board_service = self.make_board([self.file_link("file-0")])
+        file_service = self.make_file_service("file-0", rows=2)
+
+        def break_before_the_upload(range_name: str, values: list | None) -> None:
+            if range_name.startswith("'Output'!"):
+                file_service.on_execute = None
+                raise BrokenPipeError(32, "Broken pipe")
+
+        file_service.on_execute = break_before_the_upload
+
+        with patch("enrichment.sheets_retry.time.sleep"):
+            summary, error = self.run_the_board(board_service, [file_service])
+
+        self.assertIsNone(error)
+        self.assertEqual(summary["done"], 1)
+        self.assertEqual(summary["errors"], 0)
+        self.assertEqual(self.run_statuses(), ["finished"])
+        self.assertEqual(self.board_cell(board_service, 2, STATUS_COLUMN), "DONE")
+        self.assertIn("/edit#gid=", self.board_cell(board_service, 2, OUTPUT_COLUMN))
+
+    def test_board_status_is_right_when_its_own_connection_broke(self):
+        board_service = self.make_board([self.file_link("file-0")])
+        file_service = self.make_file_service("file-0", rows=2)
+
+        def break_on_the_done_status(range_name: str, values: list | None) -> None:
+            if range_name == f"'{BOARD_TAB}'!C2" and values == [["DONE"]]:
+                board_service.on_execute = None
+                raise BrokenPipeError(32, "Broken pipe")
+
+        board_service.on_execute = break_on_the_done_status
+
+        with patch("enrichment.sheets_retry.time.sleep"):
+            summary, error = self.run_the_board(board_service, [file_service])
+
+        self.assertIsNone(error)
+        self.assertEqual(summary["done"], 1)
+        self.assertEqual(summary["errors"], 0)
+        statuses = [values[0][0] for values in self.writes_to(board_service, BOARD_TAB, "C2")]
+        self.assertNotIn("ERROR", statuses)
+        self.assertEqual(self.board_cell(board_service, 2, STATUS_COLUMN), "DONE")
 
     def test_only_chosen_rows_run_and_the_others_are_untouched(self):
         links = [self.file_link(f"file-{number}") for number in range(3)]

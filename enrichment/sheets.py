@@ -1,6 +1,7 @@
 import json
 import logging
 
+import httplib2
 from google.auth.exceptions import TransportError
 from google.oauth2 import service_account
 from googleapiclient.discovery import Resource, build
@@ -11,12 +12,12 @@ from enrichment.config import (
     SHEETS_BATCH_SIZE,
     SHEETS_MAX_CELLS_PER_WRITE,
 )
-from enrichment.sheets_retry import execute
+from enrichment.sheets_retry import execute, is_broken_connection
 
 SCOPES = ["https://www.googleapis.com/auth/spreadsheets"]
 
 # Google API errors plus network failures. Code bugs (KeyError, TypeError) still crash on purpose.
-GOOGLE_ERRORS = (HttpError, TransportError, OSError)
+GOOGLE_ERRORS = (HttpError, TransportError, OSError, httplib2.ServerNotFoundError)
 
 def get_service() -> Resource:
     credentials = service_account.Credentials.from_service_account_file(
@@ -68,7 +69,7 @@ def get_sheet_links(service: Resource, sheet_id: str, range_name: str) -> tuple[
             includeGridData=True,
             fields="sheets.data.rowData.values(hyperlink)",
         )
-        grid = execute(request)
+        grid = execute(request, repeat_safe=True)
     except GOOGLE_ERRORS as e:
         logging.error(f"Error reading links in {range_name}: {e}")
         return (None, str(e))
@@ -96,7 +97,7 @@ def update_cell(service: Resource, sheet_id: str, tab: str, row_index: int, colu
             valueInputOption="RAW",
             body={"values": [[value]]},
         )
-        execute(request)
+        execute(request, repeat_safe=True)
     except GOOGLE_ERRORS as e:
         logging.error(f"Error writing {range_name}: {e}")
         return (None, str(e))
@@ -115,7 +116,7 @@ def update_row(service: Resource, sheet_id: str, tab: str, row_index: int,
             valueInputOption="RAW",
             body={"values": [values]},
         )
-        execute(request)
+        execute(request, repeat_safe=True)
     except GOOGLE_ERRORS as e:
         logging.error(f"Error writing row {row_index} of {tab}: {e}")
         return (None, str(e))
@@ -127,7 +128,7 @@ def get_tabs(service: Resource, sheet_id: str) -> tuple[list[dict] | None, str |
 
     try:
         request = service.spreadsheets().get(spreadsheetId=sheet_id, fields="sheets.properties(title,sheetId)")
-        meta = execute(request)
+        meta = execute(request, repeat_safe=True)
         tabs = []
         for sheet in meta.get("sheets", []):
             tabs.append({"title": sheet["properties"]["title"], "sheetId": sheet["properties"]["sheetId"]})
@@ -142,7 +143,7 @@ def get_sheet_values(service: Resource, sheet_id: str, range_name: str) -> tuple
     try:
         sheet = service.spreadsheets()
         request = sheet.values().get(spreadsheetId=sheet_id, range=range_name)
-        result = execute(request)
+        result = execute(request, repeat_safe=True)
         values = result.get("values", [])
 
         return (values, None)
@@ -160,12 +161,30 @@ def ensure_tab(service: Resource, sheet_id: str, tab: str) -> tuple[bool | None,
         if existing["title"] == tab:
             return (False, None)
 
+    request = service.spreadsheets().batchUpdate(
+        spreadsheetId=sheet_id,
+        body={"requests": [{"addSheet": {"properties": {"title": tab}}}]},
+    )
     try:
-        request = service.spreadsheets().batchUpdate(
-            spreadsheetId=sheet_id,
-            body={"requests": [{"addSheet": {"properties": {"title": tab}}}]},
-        )
-        execute(request)
+        execute(request, repeat_safe=False)
+        logging.info(f"Created tab {tab}")
+        return (True, None)
+    except GOOGLE_ERRORS as e:
+        if not is_broken_connection(e):
+            logging.error(f"Error creating tab {tab}: {e}")
+            return (None, str(e))
+
+    # addSheet is not repeated blindly: the broken call may still have made the tab.
+    tabs, error = get_tabs(service, sheet_id)
+    if error:
+        return (None, error)
+    for existing in tabs:
+        if existing["title"] == tab:
+            logging.info(f"Created tab {tab}")
+            return (True, None)
+
+    try:
+        execute(request, repeat_safe=False)
         logging.info(f"Created tab {tab}")
         return (True, None)
     except GOOGLE_ERRORS as e:
@@ -261,7 +280,7 @@ def write_table(service: Resource, sheet_id: str, tab: str, header: list[str],
                 valueInputOption="RAW",
                 body={"values": part_values},
             )
-            execute(request)
+            execute(request, repeat_safe=True)
         except GOOGLE_ERRORS as e:
             logging.error(f"Error writing table to {tab} from row {start_row}: {e}")
             return (None, f"export: {e}")
@@ -310,7 +329,7 @@ def write_rows(service: Resource, sheet_id: str, tab: str, dicts: list[dict]) ->
             valueInputOption="RAW",
             body={"values": [merged_header]},
         )
-        execute(request)
+        execute(request, repeat_safe=True)
     except GOOGLE_ERRORS as e:
         logging.error(f"Error writing header to {tab}: {e}")
         return (None, f"write header: {e}")
@@ -326,7 +345,8 @@ def write_rows(service: Resource, sheet_id: str, tab: str, dicts: list[dict]) ->
                 insertDataOption="INSERT_ROWS",
                 body={"values": batch},
             )
-            execute(request)
+            # An append is never repeated: the first one may have landed before the error.
+            execute(request, repeat_safe=False)
         except GOOGLE_ERRORS as e:
             logging.error(f"Error appending rows to {tab} after {written} rows: {e}")
             return (None, f"append: {written} of {len(rows)} rows written: {e}")

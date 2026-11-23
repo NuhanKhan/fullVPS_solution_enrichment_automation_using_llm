@@ -1,3 +1,4 @@
+import http.client
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -6,11 +7,14 @@ import httplib2
 from googleapiclient.errors import HttpError
 
 from enrichment.sheets import (
+    GOOGLE_ERRORS,
     chunk_rows,
     column_letter,
     dicts_to_rows,
+    ensure_tab,
     get_sheet_links,
     get_sheet_values,
+    get_tabs,
     merge_header,
     quote_tab,
     rows_to_dicts,
@@ -365,12 +369,16 @@ class TestColumnLetter(unittest.TestCase):
 
 class FakeGridSpreadsheets:
 
-    def __init__(self, row_data: list | None = None, error: Exception | None = None):
+    def __init__(self, row_data: list | None = None, error: Exception | None = None,
+                 outcomes: list | None = None):
         self.row_data = row_data or []
         self.error = error
+        self.outcomes = outcomes
 
     def get(self, spreadsheetId: str, ranges: list[str], includeGridData: bool,
             fields: str) -> FakeRequest:
+        if self.outcomes is not None:
+            return OutcomeRequest(self.outcomes, [])
         if self.error:
             raise self.error
         return FakeRequest({"sheets": [{"data": [{"rowData": self.row_data}]}]})
@@ -378,12 +386,14 @@ class FakeGridSpreadsheets:
 
 class FakeGridService:
 
-    def __init__(self, row_data: list | None = None, error: Exception | None = None):
+    def __init__(self, row_data: list | None = None, error: Exception | None = None,
+                 outcomes: list | None = None):
         self.row_data = row_data
         self.error = error
+        self.outcomes = outcomes
 
     def spreadsheets(self) -> FakeGridSpreadsheets:
-        return FakeGridSpreadsheets(self.row_data, self.error)
+        return FakeGridSpreadsheets(self.row_data, self.error, self.outcomes)
 
 
 class TestGetSheetLinks(unittest.TestCase):
@@ -554,6 +564,217 @@ class TestSheetsRateLimit(unittest.TestCase):
         self.assertEqual(len(service.append_bodies), 1)
         self.assertEqual(len(service.append_executions), 2)
         self.assertEqual([call.args[0] for call in sleep.call_args_list], [5])
+
+
+def broken_pipe() -> BrokenPipeError:
+    return BrokenPipeError(32, "Broken pipe")
+
+
+class FakeTabsOutcomes:
+    """A tab listing that fails or answers each outcome in turn."""
+
+    def __init__(self, outcomes: list):
+        self.outcomes = list(outcomes)
+        self.calls = 0
+
+    def spreadsheets(self) -> "FakeTabsOutcomes":
+        return self
+
+    def get(self, spreadsheetId: str, fields: str) -> OutcomeRequest:
+        self.calls += 1
+        return OutcomeRequest(self.outcomes, [])
+
+
+class TableUpdateRequest:
+    """The write lands on Google's side; the answer to update broken_part is lost."""
+
+    def __init__(self, service: "FakeTableService", range_name: str, values: list):
+        self.service = service
+        self.range_name = range_name
+        self.values = values
+
+    def execute(self) -> dict:
+        self.service.updates += 1
+        self.service.apply(self.range_name, self.values)
+        if self.service.updates == self.service.broken_part:
+            raise broken_pipe()
+        return {}
+
+
+class FakeTableService:
+    """A tab that already exists; the update numbered broken_part lands and then breaks."""
+
+    def __init__(self, broken_part: int = 99):
+        self.broken_part = broken_part
+        self.updates = 0
+        self.sheet = []
+
+    def spreadsheets(self) -> "FakeTableService":
+        return self
+
+    def get(self, spreadsheetId: str, fields: str) -> FakeRequest:
+        return FakeRequest({"sheets": [{"properties": {"title": "Final", "sheetId": 1}}]})
+
+    def values(self) -> "FakeTableService":
+        return self
+
+    def update(self, spreadsheetId: str, range: str, valueInputOption: str,
+               body: dict) -> TableUpdateRequest:
+        return TableUpdateRequest(self, range, body["values"])
+
+    def apply(self, range_name: str, values: list) -> None:
+        start = int(range_name.rsplit("A", 1)[1])
+        for offset, row in enumerate(values):
+            number = start - 1 + offset
+            while len(self.sheet) <= number:
+                self.sheet.append([])
+            self.sheet[number] = list(row)
+
+
+class AddSheetRequest:
+    """addSheet lands (or not), then the first answer is lost on the way back."""
+
+    def __init__(self, service: "FakeAddSheetService", title: str):
+        self.service = service
+        self.title = title
+
+    def execute(self) -> dict:
+        self.service.add_calls += 1
+        if self.service.add_calls == 1:
+            if self.service.creates_before_first_error:
+                self.service.tabs.append(self.title)
+            raise broken_pipe()
+        self.service.tabs.append(self.title)
+        return {}
+
+
+class FakeAddSheetService:
+    """A service whose only tab is Final; addSheet reports a broken connection once."""
+
+    def __init__(self, creates_before_first_error: bool):
+        self.tabs = ["Final"]
+        self.add_calls = 0
+        self.creates_before_first_error = creates_before_first_error
+
+    def spreadsheets(self) -> "FakeAddSheetService":
+        return self
+
+    def get(self, spreadsheetId: str, fields: str) -> FakeRequest:
+        sheets = []
+        for index, title in enumerate(self.tabs):
+            sheets.append({"properties": {"title": title, "sheetId": index}})
+        return FakeRequest({"sheets": sheets})
+
+    def batchUpdate(self, spreadsheetId: str, body: dict) -> AddSheetRequest:
+        title = body["requests"][0]["addSheet"]["properties"]["title"]
+        return AddSheetRequest(self, title)
+
+
+class TestSheetsBrokenConnection(unittest.TestCase):
+
+    def test_reads_survive_a_broken_connection(self):
+        values_service = FakeOutcomeService(
+            get_outcomes=[broken_pipe(), {"values": [["a", "b"]]}],
+        )
+        tabs_service = FakeTabsOutcomes([
+            broken_pipe(),
+            {"sheets": [{"properties": {"title": "Week", "sheetId": 1}}]},
+        ])
+        row_data = [{"values": [{"formattedValue": "Open file",
+                                 "hyperlink": "https://example.com/file"}]}]
+        grid_service = FakeGridService(outcomes=[
+            broken_pipe(),
+            {"sheets": [{"data": [{"rowData": row_data}]}]},
+        ])
+
+        with patch("enrichment.sheets_retry.time.sleep") as sleep:
+            values, values_error = get_sheet_values(values_service, "sheet-id", "'Week'")
+            tabs, tabs_error = get_tabs(tabs_service, "sheet-id")
+            links, links_error = get_sheet_links(grid_service, "sheet-id", "'Week'")
+
+        self.assertIsNone(values_error)
+        self.assertEqual(values, [["a", "b"]])
+        self.assertIsNone(tabs_error)
+        self.assertEqual(tabs, [{"title": "Week", "sheetId": 1}])
+        self.assertIsNone(links_error)
+        self.assertEqual(links, [["https://example.com/file"]])
+        self.assertEqual([call.args[0] for call in sleep.call_args_list], [1, 1, 1])
+
+    def test_status_write_survives_a_broken_connection(self):
+        service = FakeOutcomeService(update_outcomes=[broken_pipe(), {}])
+
+        with patch("enrichment.sheets_retry.time.sleep") as sleep:
+            written, error = update_cell(service, "sheet-id", "Week", 32, 2, "DONE")
+
+        self.assertEqual((written, error), (True, None))
+        self.assertEqual([call.args[0] for call in sleep.call_args_list], [1])
+
+    def test_write_table_survives_a_broken_connection_in_the_second_part(self):
+        service = FakeTableService(broken_part=2)
+        rows = [[index, "ariel"] for index in range(2, 8)]
+
+        with patch("enrichment.sheets.SHEETS_MAX_CELLS_PER_WRITE", 6), \
+                patch("enrichment.sheets_retry.time.sleep") as sleep:
+            written, error = write_table(service, "sheet-id", "Final", TABLE_HEADER, rows)
+
+        self.assertIsNone(error)
+        self.assertEqual(written, (len(rows) + 1) * len(TABLE_HEADER))
+        self.assertEqual(service.sheet, [TABLE_HEADER] + rows)
+        self.assertEqual([call.args[0] for call in sleep.call_args_list], [1])
+
+    def test_append_is_never_repeated_after_a_broken_connection(self):
+        service = FakeOutcomeService(
+            get_outcomes=[{"values": [["name"]]}],
+            append_outcomes=[broken_pipe(), {}],
+        )
+
+        with patch("enrichment.sheets_retry.time.sleep") as sleep:
+            written, error = write_rows(service, "sheet-id", "Final", [{"name": "Ali"}])
+
+        self.assertIsNone(written)
+        self.assertTrue(error.startswith("append:"))
+        self.assertEqual(len(service.append_executions), 1)
+        self.assertEqual(len(service.append_bodies), 1)
+        sleep.assert_not_called()
+
+    def test_ensure_tab_sees_the_tab_that_was_made_before_the_error(self):
+        service = FakeAddSheetService(creates_before_first_error=True)
+
+        with patch("enrichment.sheets_retry.time.sleep") as sleep:
+            created, error = ensure_tab(service, "sheet-id", "Output")
+
+        self.assertEqual((created, error), (True, None))
+        self.assertEqual(service.add_calls, 1)
+        self.assertIn("Output", service.tabs)
+        sleep.assert_not_called()
+
+    def test_ensure_tab_tries_again_when_the_tab_is_missing(self):
+        service = FakeAddSheetService(creates_before_first_error=False)
+
+        with patch("enrichment.sheets_retry.time.sleep") as sleep:
+            created, error = ensure_tab(service, "sheet-id", "Output")
+
+        self.assertEqual((created, error), (True, None))
+        self.assertEqual(service.add_calls, 2)
+        self.assertIn("Output", service.tabs)
+        sleep.assert_not_called()
+
+    def test_google_errors_cover_dropped_connections(self):
+        self.assertIn(httplib2.ServerNotFoundError, GOOGLE_ERRORS)
+
+        for error in (httplib2.ServerNotFoundError("boom"),
+                      http.client.RemoteDisconnected("boom")):
+            with self.subTest(error=type(error).__name__):
+                self.assertTrue(any(isinstance(error, kind) for kind in GOOGLE_ERRORS))
+
+    def test_every_execute_call_in_sheets_says_if_it_is_safe(self):
+        source_path = Path(__file__).resolve().parent.parent / "enrichment" / "sheets.py"
+        source = source_path.read_text(encoding="utf-8")
+        calls = [line.strip() for line in source.splitlines() if "execute(" in line]
+
+        self.assertTrue(calls)
+        for line in calls:
+            self.assertIn("repeat_safe=", line)
 
 
 class TestSheetsModuleUsesRetry(unittest.TestCase):
