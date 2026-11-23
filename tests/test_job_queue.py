@@ -12,7 +12,7 @@ from enrichment.job_queue import (
     finish_job,
     finish_run,
     get_run,
-    requeue_stale,
+    requeue_working,
     run_jobs,
     run_output,
     run_progress,
@@ -173,12 +173,11 @@ class TestQueue(unittest.TestCase):
         self.assertIsNone(claim_error)
         self.assertIsNone(again)
 
-    def test_requeue_stale_puts_old_working_jobs_back(self):
+    def test_requeue_working_puts_a_job_back_right_away(self):
         self.add_rows(1)
         claimed, _ = claim_job(self.pool, self.run_id)
-        self.age_job(claimed["id"], minutes=10)
 
-        requeued, requeue_error = requeue_stale(self.pool, self.run_id, 5)
+        requeued, requeue_error = requeue_working(self.pool, self.run_id)
         claimed_again, claim_error = claim_job(self.pool, self.run_id)
 
         self.assertIsNone(requeue_error)
@@ -186,18 +185,22 @@ class TestQueue(unittest.TestCase):
         self.assertIsNone(claim_error)
         self.assertEqual(claimed_again["row_index"], claimed["row_index"])
 
-    def test_requeue_stale_leaves_recent_working_jobs_alone(self):
-        self.add_rows(1)
-        claimed, _ = claim_job(self.pool, self.run_id)
+    def test_requeue_working_leaves_done_jobs_alone(self):
+        self.add_rows(2)
+        first, _ = claim_job(self.pool, self.run_id)
+        finish_job(self.pool, first["id"], [{"name": "a"}], 0.25, None)
+        second, _ = claim_job(self.pool, self.run_id)
 
-        requeued, requeue_error = requeue_stale(self.pool, self.run_id, 60)
+        requeued, requeue_error = requeue_working(self.pool, self.run_id)
+        jobs, jobs_error = run_jobs(self.pool, self.run_id)
         claimed_again, claim_error = claim_job(self.pool, self.run_id)
 
-        self.assertEqual(claimed["row_index"], 2)
         self.assertIsNone(requeue_error)
-        self.assertEqual(requeued, 0)
+        self.assertEqual(requeued, 1)
+        self.assertIsNone(jobs_error)
+        self.assertEqual(jobs[0]["output_rows"], [{"name": "a"}])
         self.assertIsNone(claim_error)
-        self.assertIsNone(claimed_again)
+        self.assertEqual(claimed_again["id"], second["id"])
 
     def test_run_progress_counts_and_sums_cost(self):
         self.add_rows(3)
@@ -253,13 +256,6 @@ class TestQueue(unittest.TestCase):
         self.assertEqual(status, "finished")
         self.assertIsNotNone(finished_at)
 
-    def age_job(self, job_id: int, minutes: int) -> None:
-        with self.pool.connection() as conn:
-            conn.execute(
-                "UPDATE jobs SET started_at = now() - make_interval(mins => %s) WHERE id = %s",
-                (minutes, job_id),
-            )
-
 
 @unittest.skipUnless(TEST_DATABASE_URL, "TEST_DATABASE_URL is not set")
 class TestQueueErrors(unittest.TestCase):
@@ -273,7 +269,7 @@ class TestQueueErrors(unittest.TestCase):
             "claim_job": lambda: claim_job(bad_pool, 1),
             "finish_job": lambda: finish_job(bad_pool, 1, [], 0.0, None),
             "get_run": lambda: get_run(bad_pool, 1),
-            "requeue_stale": lambda: requeue_stale(bad_pool, 1, 5),
+            "requeue_working": lambda: requeue_working(bad_pool, 1),
             "run_progress": lambda: run_progress(bad_pool, 1),
             "finish_run": lambda: finish_run(bad_pool, 1, "finished"),
             "set_run_output_tab": lambda: set_run_output_tab(bad_pool, 1, "Output run 1"),

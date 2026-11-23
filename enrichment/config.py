@@ -41,7 +41,6 @@ LLM_MAX_RETRIES = 0  # one attempt per paid call, a retry can double the bill
 # Database
 DB_POOL_SIZE = 12
 WORKERS = 10  # parallel row workers; each one waits on HTTP most of the time
-STALE_JOB_MINUTES = 15  # a working job older than this was left by a crashed run and is requeued on --resume
 
 # Email lookup only runs for cases the expert would actually be pitched on
 EMAIL_LOOKUP_FITS = ("strong_fit", "possible_fit")
@@ -67,7 +66,7 @@ WRITE_EVERY_ROWS = 10
 
 # Job board: the week tab holds one row per expert file. Only NOT STARTED rows are picked up.
 BOARD_FILES = 5  # files processed at the same time on the board
-BOARD_PROGRESS_EVERY_JOBS = 25  # one Progress cell write per this many finished jobs
+BOARD_PROGRESS_SECONDS = 15  # one live Progress cell write per file per this many seconds
 BOARD_OUTPUT_TAB = "Output"
 EXPERT_MAP_PATH = "prompts/expert_map.csv"
 BOARD_STATUS_WAITING = "NOT STARTED"

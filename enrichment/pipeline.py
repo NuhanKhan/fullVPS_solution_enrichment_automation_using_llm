@@ -12,13 +12,12 @@ from enrichment.config import (
     ESTIMATED_COST_PER_ROW,
     ONELINER_FALLBACKS_PATH,
     PROMPTS_DIR,
-    STALE_JOB_MINUTES,
 )
 from enrichment.email_lookup import fill_missing_emails
 from enrichment.extract import extract_case
 from enrichment.firm_contacts import fill_from_complaint, share_firm_contacts
 from enrichment.format_output import build_output_rows
-from enrichment.job_queue import add_jobs, create_run, get_run, requeue_stale
+from enrichment.job_queue import add_jobs, create_run, get_run, requeue_working
 from enrichment.oneliner_fallback import (
     FALLBACK_WARNING,
     load_fallbacks,
@@ -27,6 +26,7 @@ from enrichment.oneliner_fallback import (
 )
 from enrichment.pdf_text import get_pdf_text
 from enrichment.prompt_template import load_prompt, prompt_version
+from enrichment.run_lock import acquire_run_lock, release_run_lock
 from enrichment.run_plan import (
     count_statuses,
     estimate_cost,
@@ -252,12 +252,14 @@ def open_sheet(service: Resource, link: str, input_tab: str | None) -> tuple[dic
     return ({"sheet_id": parsed["sheet_id"], "input_tab": tab}, None)
 
 
-def resume_run(pool: ConnectionPool, mistral_client: Mistral, openrouter_client: OpenAI, run_id: int,
-               expert: str | None, workers: int, max_cost: float | None) -> tuple[dict | None, str | None]:
-    """Continue a running or stopped run with the expert and settings stored on it. No sheet read.
+def resume_details(pool: ConnectionPool, run_id: int, expert: str | None,
+                   allow_finished: bool = False) -> tuple[dict | None, str | None]:
+    """The run and the settings a resume uses, after the checks every resume shares.
 
-    expert is only checked when given: it must match the run, so --expert cannot silently change the prompt
-    a resume uses. lookup_enabled and prompt_change always come from the run's settings.
+    expert is only checked when given: it must match the run, so --expert cannot silently change the
+    prompt a resume uses. lookup_enabled and prompt_change always come from the run's settings.
+    A finished run is only resumed when allow_finished is set, which a board run needs because its
+    export may have failed after the workers finished.
     """
 
     run, error = get_run(pool, run_id)
@@ -265,31 +267,55 @@ def resume_run(pool: ConnectionPool, mistral_client: Mistral, openrouter_client:
         return (None, error)
     if run is None:
         return (None, f"resume: run {run_id} not found")
-    if run["status"] == "finished":
+    if run["status"] == "finished" and not allow_finished:
         return (None, f"resume: run {run_id} is finished, nothing to do")
     if expert is not None and expert != run["expert"]:
         return (None, f"resume: run {run_id} was made with expert {run['expert']}, not {expert}")
 
     settings = run["settings"] or {}
+    return ({"run": run, "lookup_enabled": settings.get("lookup_enabled", True),
+             "prompt_change": settings.get("prompt_change", "stop")}, None)
+
+
+def resume_run(pool: ConnectionPool, mistral_client: Mistral, openrouter_client: OpenAI, run_id: int,
+               expert: str | None, workers: int, max_cost: float | None) -> tuple[dict | None, str | None]:
+    """Continue a running or stopped run with the expert and settings stored on it. No sheet read.
+
+    Every working job goes back in the queue right away, because this process holds the run lock:
+    such a job belongs to a process that died. Then the workers continue the rest.
+    """
+
+    details, error = resume_details(pool, run_id, expert)
+    if error:
+        return (None, error)
+
+    run = details["run"]
     expert = run["expert"]
-    lookup_enabled = settings.get("lookup_enabled", True)
-    prompt_change = settings.get("prompt_change", "stop")
+    lookup_enabled = details["lookup_enabled"]
+    prompt_change = details["prompt_change"]
 
     prompts, error = load_prompts(expert)
     if error:
         return (None, error)
 
-    requeued, error = requeue_stale(pool, run_id, STALE_JOB_MINUTES)
+    lock_connection, error = acquire_run_lock(pool.conninfo, run_id)
     if error:
         return (None, error)
-    lookup_state = "on"
-    if not lookup_enabled:
-        lookup_state = "off"
-    logging.info(f"run {run_id}: {requeued} stale jobs back in the queue, expert {expert}, "
-                 f"email lookup {lookup_state}")
+    try:
+        requeued, error = requeue_working(pool, run_id)
+        if error:
+            return (None, error)
+        lookup_state = "on"
+        if not lookup_enabled:
+            lookup_state = "off"
+        logging.info(f"run {run_id}: {requeued} working jobs back in the queue, expert {expert}, "
+                     f"email lookup {lookup_state}")
 
-    return runner.run_workers(pool, mistral_client, openrouter_client, prompts, expert, run_id,
-                              workers, lookup_enabled, prompt_change == "redo", max_cost)
+        return runner.run_workers(pool, mistral_client, openrouter_client, prompts, expert, run_id,
+                                  workers, lookup_enabled, prompt_change == "redo", max_cost,
+                                  lock_connection=lock_connection)
+    finally:
+        release_run_lock(lock_connection)
 
 
 def run_pipeline(pool: ConnectionPool, service: Resource, mistral_client: Mistral,

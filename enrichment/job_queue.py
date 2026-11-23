@@ -29,10 +29,10 @@ FINISH_JOB_SQL = (
     "WHERE id = %s"
 )
 
-REQUEUE_STALE_SQL = (
+REQUEUE_WORKING_SQL = (
     "UPDATE jobs "
     "SET status = 'queued', started_at = NULL "
-    "WHERE run_id = %s AND status = 'working' AND started_at < now() - make_interval(mins => %s)"
+    "WHERE run_id = %s AND status = 'working'"
 )
 
 RUN_PROGRESS_SQL = (
@@ -118,13 +118,19 @@ def finish_job(
     return True, None
 
 
-def requeue_stale(pool: ConnectionPool, run_id: int, older_than_minutes: int) -> tuple[int | None, str | None]:
+def requeue_working(pool: ConnectionPool, run_id: int) -> tuple[int | None, str | None]:
+    """Put every working job of a run back in the queue, right away.
+
+    Only called while this process holds the run lock, so no other worker can be running them:
+    a working job belongs to a process that died or stopped before it could finish the row.
+    """
+
     try:
         with pool.connection() as conn:
-            cursor = conn.execute(REQUEUE_STALE_SQL, (run_id, older_than_minutes))
+            cursor = conn.execute(REQUEUE_WORKING_SQL, (run_id,))
             count = cursor.rowcount
     except psycopg.Error as exc:
-        return None, f"db: requeue stale: {exc}"
+        return None, f"db: requeue working: {exc}"
     return count, None
 
 

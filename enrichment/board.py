@@ -51,6 +51,58 @@ def link_cell(links: list[list], row_position: int, column: int) -> str:
     return row[column]
 
 
+def board_settings(settings: dict | None) -> dict | None:
+    """The board row a run came from, or None for a run started from a sheet link."""
+
+    if not settings:
+        return None
+    return settings.get("board")
+
+
+def file_link_sheet_id(link: str) -> str | None:
+    """The spreadsheet id of a FILE cell link, or None when it is not a spreadsheet link."""
+
+    parsed, error = parse_sheet_link(link)
+    if error:
+        return None
+    return parsed["sheet_id"]
+
+
+def row_is_run(values: list[list], links: list[list], position: int, label: str, sheet_id: str,
+               expert_column: int, file_column: int) -> bool:
+    """True when this row still holds the run's EXPERT label and points at the run's file sheet."""
+
+    if position >= len(values):
+        return False
+    if cell(values[position], expert_column).strip() != label:
+        return False
+    link = link_cell(links, position, file_column).strip()
+    return file_link_sheet_id(link) == sheet_id
+
+
+def find_run_row(values: list[list], links: list[list], row_index: int, label: str, sheet_id: str,
+                 expert_column: int, file_column: int) -> tuple[int | None, str | None]:
+    """The board row of a resumed run: the stored one when it still matches, else the single match.
+
+    Returns (row_index, None) or (None, reason). A reason that says how many rows matched lets the
+    caller warn and continue the run without board updates.
+    """
+
+    if row_is_run(values, links, row_index - 1, label, sheet_id, expert_column, file_column):
+        return (row_index, None)
+
+    matches = []
+    for position in range(1, len(values)):
+        if row_is_run(values, links, position, label, sheet_id, expert_column, file_column):
+            matches.append(position + 1)
+
+    if len(matches) == 1:
+        return (matches[0], None)
+    if not matches:
+        return (None, f"no board row holds {label!r} and the file link any more")
+    return (None, f"{len(matches)} board rows hold {label!r} and the file link")
+
+
 def parse_board(values: list[list], links: list[list], expert_map: dict[str, str],
                 prompt_keys: set[str]) -> tuple[list[dict] | None, str | None]:
     """One dict per data row of the week tab, in board order.

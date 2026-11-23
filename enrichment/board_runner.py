@@ -5,12 +5,14 @@ file through the pipeline (several files at the same time), and keeps STATUS, Pr
 Output up to date. Board logic lives in board.py; this file talks to Sheets and the database.
 
 The Google Sheets client is not thread safe. The board is written through one service behind
-a lock, and each file slot in --files has its own service.
+a lock, and each file slot in --files has its own service. A resumed board run uses one service.
 """
 
 import logging
 import os
 import threading
+import time
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 
 from googleapiclient.discovery import Resource
@@ -21,7 +23,7 @@ from psycopg_pool import ConnectionPool
 from enrichment import board
 from enrichment.config import (
     BOARD_OUTPUT_TAB,
-    BOARD_PROGRESS_EVERY_JOBS,
+    BOARD_PROGRESS_SECONDS,
     BOARD_STATUS_DONE,
     BOARD_STATUS_ERROR,
     BOARD_STATUS_RUNNING,
@@ -31,8 +33,21 @@ from enrichment.config import (
     PROMPTS_DIR,
 )
 from enrichment.export import export_run
-from enrichment.job_queue import add_jobs, create_run, set_run_output_tab
-from enrichment.pipeline import load_prompts, open_sheet, plan_rows, select_rows
+from enrichment.job_queue import (
+    add_jobs,
+    create_run,
+    requeue_working,
+    run_progress,
+    set_run_output_tab,
+)
+from enrichment.pipeline import (
+    load_prompts,
+    open_sheet,
+    plan_rows,
+    resume_details,
+    select_rows,
+)
+from enrichment.run_lock import acquire_run_lock, release_run_lock
 from enrichment.run_plan import count_statuses, estimate_cost
 from enrichment.runner import CostGate, run_workers
 from enrichment.sheets import (
@@ -44,6 +59,45 @@ from enrichment.sheets import (
     update_cell,
     update_row,
 )
+
+
+def now_seconds() -> float:
+    return time.monotonic()
+
+
+class ProgressWriter:
+    """Writes one file's live Progress at most once per BOARD_PROGRESS_SECONDS.
+
+    The start and final writes go through write_cell, which waits for the board lock. A live write
+    never makes a worker wait: when the board lock is busy, try_write_cell returns False and this
+    write is skipped. The next finished job tries again.
+    """
+
+    def __init__(self, write_cell: Callable[[int, int | None, str], None],
+                 try_write_cell: Callable[[int, int | None, str], bool],
+                 every_seconds: float = BOARD_PROGRESS_SECONDS,
+                 clock: Callable[[], float] | None = None):
+        self.write_cell = write_cell
+        self.try_write_cell = try_write_cell
+        self.every_seconds = every_seconds
+        self.clock = clock if clock is not None else now_seconds
+        self.last_write = 0.0
+
+    def start(self, row_index: int, column: int | None, text: str) -> None:
+        self.write_cell(row_index, column, text)
+        self.last_write = self.clock()
+
+    def live(self, row_index: int, column: int | None, text: str) -> bool:
+        now = self.clock()
+        if now - self.last_write < self.every_seconds:
+            return False
+        if not self.try_write_cell(row_index, column, text):
+            return False
+        self.last_write = now
+        return True
+
+    def finish(self, row_index: int, column: int | None, text: str) -> None:
+        self.write_cell(row_index, column, text)
 
 
 def read_expert_map(path: str) -> tuple[dict | None, str | None]:
@@ -115,13 +169,61 @@ def fail_file(file_row: dict, columns: dict, write_cell, message: str, run_id: i
     write_cell(row_index, columns["progress"], board.progress_error(message, run_id))
     logging.error(f"board: row {row_index}: {message}")
     return {"row_index": row_index, "status": "error", "run_id": run_id,
-            "rows": rows, "cost_usd": cost, "error": message}
+            "rows": rows, "cost_usd": cost, "error": message, "board": True}
+
+
+def finish_file(pool: ConnectionPool, service: Resource, run_id: int, sheet_id: str, file_row: dict,
+                columns: dict, write_cell, output_dir: str, summary: dict) -> dict:
+    """The end of a board file's run: cost stop, export, DONE, Progress, Output link or ERROR.
+
+    Shared by the normal run and the resume, so the two cannot drift apart. The row count and the
+    cost come from the run's jobs, so a resume reports the whole run, not only its own session.
+    """
+
+    row_index = file_row["row_index"]
+    progress, error = run_progress(pool, run_id)
+    if error:
+        return fail_file(file_row, columns, write_cell, error, run_id, 0, 0.0)
+    done = progress["done"]
+    total = progress["queued"] + progress["working"] + progress["done"]
+    cost = float(progress["cost"])
+
+    if summary["stopped_early"]:
+        write_cell(row_index, columns["progress"], board.progress_stopped(run_id, done, total))
+        logging.warning(f"board: row {row_index}: stopped at the cost limit, run {run_id}")
+        return {"row_index": row_index, "status": "stopped", "run_id": run_id,
+                "rows": done, "cost_usd": cost, "error": None, "board": True}
+
+    result, error = export_run(service, pool, run_id, output_dir)
+    if error:
+        return fail_file(file_row, columns, write_cell, error, run_id, done, cost)
+
+    tabs, error = get_tabs(service, sheet_id)
+    if error:
+        return fail_file(file_row, columns, write_cell, f"board: {error}", run_id, done, cost)
+
+    gid = None
+    for tab in tabs:
+        if tab["title"] == result["tab"]:
+            gid = tab["sheetId"]
+
+    write_cell(row_index, columns["status"], BOARD_STATUS_DONE)
+    write_cell(row_index, columns["progress"], board.progress_done(run_id, done, cost))
+    if gid is not None:
+        write_cell(row_index, columns["output"], board.output_link(sheet_id, gid))
+    else:
+        logging.warning(f"board: row {row_index}: tab {result['tab']!r} not found after export, "
+                        "no Output link")
+    logging.info(f"board: row {row_index}: run {run_id} done, {done} rows, ${cost:.4f}")
+    return {"row_index": row_index, "status": "done", "run_id": run_id,
+            "rows": done, "cost_usd": cost, "error": None, "board": True}
 
 
 def run_file(pool: ConnectionPool, service: Resource, mistral_client: Mistral,
              openrouter_client: OpenAI, file_row: dict, columns: dict, write_cell,
              workers: int, lookup_enabled: bool, prompt_change: str, max_cost: float | None,
-             gate: CostGate, output_dir: str) -> dict:
+             gate: CostGate, output_dir: str, board_row: dict | None = None,
+             try_write_cell=None) -> dict:
     """Run one board row: plan it, STATUS IN PROGRESS, its own run, export, then DONE or ERROR."""
 
     row_index = file_row["row_index"]
@@ -168,6 +270,7 @@ def run_file(pool: ConnectionPool, service: Resource, mistral_client: Mistral,
         "prompt_change": prompt_change,
         "workers": workers,
         "max_cost": max_cost,
+        "board": board_row,
     }
     run_id, error = create_run(pool, sheet_id, opened["input_tab"], BOARD_OUTPUT_TAB, expert, settings)
     if error:
@@ -183,11 +286,12 @@ def run_file(pool: ConnectionPool, service: Resource, mistral_client: Mistral,
     if error:
         return fail_file(file_row, columns, write_cell, error, run_id, 0, 0.0)
     logging.info(f"board: row {row_index}: run {run_id}, {added} jobs, output tab {tab_name!r}")
-    write_cell(row_index, columns["progress"], board.progress_running(run_id, 0, len(selected)))
+
+    writer = ProgressWriter(write_cell, try_write_cell or write_cell)
+    writer.start(row_index, columns["progress"], board.progress_running(run_id, 0, len(selected)))
 
     def on_progress(done: int, total: int) -> None:
-        if done % BOARD_PROGRESS_EVERY_JOBS == 0:
-            write_cell(row_index, columns["progress"], board.progress_running(run_id, done, total))
+        writer.live(row_index, columns["progress"], board.progress_running(run_id, done, total))
 
     summary, error = run_workers(
         pool, mistral_client, openrouter_client, prompts, expert, run_id, workers,
@@ -196,37 +300,141 @@ def run_file(pool: ConnectionPool, service: Resource, mistral_client: Mistral,
     if error:
         return fail_file(file_row, columns, write_cell, error, run_id, 0, 0.0)
 
-    cost = summary["cost_usd"]
-    if summary["stopped_early"]:
-        write_cell(row_index, columns["progress"],
-                   board.progress_stopped(run_id, summary["processed"], len(selected)))
-        logging.warning(f"board: row {row_index}: stopped at the cost limit, run {run_id}")
-        return {"row_index": row_index, "status": "stopped", "run_id": run_id,
-                "rows": summary["processed"], "cost_usd": cost, "error": None}
+    return finish_file(pool, service, run_id, sheet_id, file_row, columns, write_cell,
+                       output_dir, summary)
 
-    result, error = export_run(service, pool, run_id, output_dir)
+
+def resume_board_run(pool: ConnectionPool, service: Resource, mistral_client: Mistral,
+                     openrouter_client: OpenAI, run_id: int, expert: str | None, workers: int,
+                     max_cost: float | None, output_dir: str) -> tuple[dict | None, str | None]:
+    """Continue a board file's run and keep its STATUS, Progress and Output up to date.
+
+    The board tab is read once and the run's row is found by its EXPERT label and FILE link (the
+    stored row when it still matches, else the single matching row). Working jobs go back in the
+    queue right away, because this process holds the run lock. A run that is already finished (its
+    export failed or the process died during it) goes straight to the shared end: no worker, no
+    requeue, no paid call. When no row matches, or several do, the run still finishes and only the
+    board is left alone: the board must never fail a run.
+    """
+
+    details, error = resume_details(pool, run_id, expert, allow_finished=True)
     if error:
-        return fail_file(file_row, columns, write_cell, error, run_id, len(selected), cost)
+        return (None, error)
+    run = details["run"]
+    stored = board.board_settings(run["settings"])
+    if stored is None:
+        return (None, f"resume: run {run_id} has no board row")
 
-    tabs, error = get_tabs(service, sheet_id)
+    finished = run["status"] == "finished"
+    prompts = None
+    if not finished:
+        prompts, error = load_prompts(run["expert"])
+        if error:
+            return (None, error)
+
+    lock_connection, error = acquire_run_lock(pool.conninfo, run_id)
     if error:
-        return fail_file(file_row, columns, write_cell, f"board: {error}", run_id, len(selected), cost)
+        return (None, error)
+    try:
+        lock = threading.Lock()
 
-    gid = None
-    for tab in tabs:
-        if tab["title"] == result["tab"]:
-            gid = tab["sheetId"]
+        def write_cell(row_index: int | None, column_index: int | None, value: str) -> None:
+            if row_index is None or column_index is None:
+                return
+            with lock:
+                _, write_error = update_cell(service, stored["sheet_id"], stored["tab"],
+                                             row_index, column_index, value)
+            if write_error:
+                logging.error(f"board: row {row_index}: {write_error}")
 
-    write_cell(row_index, columns["status"], BOARD_STATUS_DONE)
-    write_cell(row_index, columns["progress"], board.progress_done(run_id, len(selected), cost))
-    if gid is not None:
-        write_cell(row_index, columns["output"], board.output_link(sheet_id, gid))
-    else:
-        logging.warning(f"board: row {row_index}: tab {result['tab']!r} not found after export, "
-                        "no Output link")
-    logging.info(f"board: row {row_index}: run {run_id} done, {len(selected)} rows, ${cost:.4f}")
-    return {"row_index": row_index, "status": "done", "run_id": run_id,
-            "rows": len(selected), "cost_usd": cost, "error": None}
+        def try_write_cell(row_index: int | None, column_index: int | None, value: str) -> bool:
+            if row_index is None or column_index is None:
+                return True
+            if not lock.acquire(blocking=False):
+                return False
+            try:
+                _, write_error = update_cell(service, stored["sheet_id"], stored["tab"],
+                                             row_index, column_index, value)
+            finally:
+                lock.release()
+            if write_error:
+                logging.error(f"board: row {row_index}: {write_error}")
+            return True
+
+        columns = {"status": None, "progress": None, "output": None}
+        row_index = None
+        values, read_error = get_sheet_values(service, stored["sheet_id"], quote_tab(stored["tab"]))
+        if read_error:
+            logging.warning(f"board: resume run {run_id}: cannot read the board, continuing without "
+                            f"board updates: {read_error}")
+        else:
+            headers = values[0] if values else []
+            expert_column = board.header_index(headers, board.EXPERT_HEADER)
+            file_column = board.header_index(headers, board.FILE_HEADER)
+            if expert_column is None or file_column is None:
+                logging.warning(f"board: resume run {run_id}: the board has no EXPERT or FILE column, "
+                                "continuing without board updates")
+            else:
+                links, link_error = get_sheet_links(service, stored["sheet_id"], quote_tab(stored["tab"]))
+                if link_error:
+                    logging.warning(f"board: resume run {run_id}: cannot read the board links, "
+                                    f"continuing without board updates: {link_error}")
+                else:
+                    row_index, reason = board.find_run_row(values, links, stored["row_index"],
+                                                           stored["expert_label"], run["sheet_id"],
+                                                           expert_column, file_column)
+                    if row_index is None:
+                        logging.warning(f"board: resume run {run_id}: {reason}, continuing without "
+                                        "board updates")
+                    else:
+                        columns = board_columns(headers)
+
+        file_row = {"row_index": row_index if row_index is not None else stored["row_index"],
+                    "label": stored["expert_label"], "file_link": "", "status": "",
+                    "prompt_key": run["expert"], "skip_reason": None}
+
+        if finished:
+            summary = {"stopped_early": False, "jobs_left": 0, "processed": 0}
+            saved = finish_file(pool, service, run_id, run["sheet_id"], file_row, columns,
+                                write_cell, output_dir, summary)
+            return (saved, None)
+
+        requeued, error = requeue_working(pool, run_id)
+        if error:
+            return (None, error)
+
+        progress, error = run_progress(pool, run_id)
+        if error:
+            return (None, error)
+        done = progress["done"]
+        total = progress["queued"] + progress["working"] + progress["done"]
+        lookup_state = "on"
+        if not details["lookup_enabled"]:
+            lookup_state = "off"
+        logging.info(f"run {run_id}: {requeued} working jobs back in the queue, expert {run['expert']}, "
+                     f"email lookup {lookup_state}")
+
+        writer = ProgressWriter(write_cell, try_write_cell)
+        if row_index is not None:
+            write_cell(row_index, columns["status"], BOARD_STATUS_RUNNING)
+            writer.start(row_index, columns["progress"], board.progress_running(run_id, done, total))
+
+        def on_progress(done_now: int, total_now: int) -> None:
+            writer.live(row_index, columns["progress"],
+                        board.progress_running(run_id, done_now, total_now))
+
+        summary, error = run_workers(
+            pool, mistral_client, openrouter_client, prompts, run["expert"], run_id, workers,
+            details["lookup_enabled"], details["prompt_change"] == "redo", max_cost,
+            on_progress=on_progress, lock_connection=lock_connection,
+        )
+        if error:
+            return (fail_file(file_row, columns, write_cell, error, run_id, 0, 0.0), None)
+
+        return (finish_file(pool, service, run_id, run["sheet_id"], file_row, columns, write_cell,
+                            output_dir, summary), None)
+    finally:
+        release_run_lock(lock_connection)
 
 
 def dry_run_board(pool: ConnectionPool, file_services: list[Resource], runnable: list[dict],
@@ -343,6 +551,21 @@ def run_board(pool: ConnectionPool, board_service: Resource, file_services: list
         if error:
             logging.error(f"board: row {row_index}: {error}")
 
+    def try_write_cell(row_index: int, column_index: int | None, value: str) -> bool:
+        """A live Progress write that never waits: skipped when the board is being written."""
+
+        if column_index is None:
+            return True
+        if not lock.acquire(blocking=False):
+            return False
+        try:
+            _, error = update_cell(board_service, sheet_id, tab, row_index, column_index, value)
+        finally:
+            lock.release()
+        if error:
+            logging.error(f"board: row {row_index}: {error}")
+        return True
+
     headers = board.header_with_board_columns(values[0])
     if headers != values[0]:
         _, error = update_row(board_service, sheet_id, tab, 1, headers)
@@ -376,9 +599,11 @@ def run_board(pool: ConnectionPool, board_service: Resource, file_services: list
             file_row = next_file()
             if file_row is None:
                 return
+            board_row = {"sheet_id": sheet_id, "tab": tab, "row_index": file_row["row_index"],
+                         "expert_label": file_row["label"]}
             result = run_file(pool, service, mistral_client, openrouter_client, file_row, columns,
                               write_cell, workers, lookup_enabled, prompt_change, max_cost, gate,
-                              output_dir)
+                              output_dir, board_row, try_write_cell)
             with results_lock:
                 results.append(result)
 

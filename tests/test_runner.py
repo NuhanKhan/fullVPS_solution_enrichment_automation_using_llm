@@ -8,8 +8,16 @@ from unittest.mock import patch
 from psycopg_pool import ConnectionPool
 
 from enrichment.db import apply_schema
-from enrichment.job_queue import add_jobs, create_run, run_output, run_progress
+from enrichment.job_queue import (
+    add_jobs,
+    claim_job,
+    create_run,
+    finish_job,
+    run_output,
+    run_progress,
+)
 from enrichment.pipeline import resume_run
+from enrichment.run_lock import acquire_run_lock, release_run_lock
 from enrichment.runner import CostGate, run_workers
 from enrichment.store import load_extract, load_ocr_text, save_extract
 
@@ -479,3 +487,132 @@ class TestRunWorkers(unittest.TestCase):
         self.assertTrue(second_summary["stopped_early"])
         self.assertEqual(second_summary["processed"], 0)
         self.assertEqual(self.run_status(second_run_id), "stopped")
+
+    def test_run_workers_refuses_a_run_another_process_holds(self):
+        rows = make_rows(2)
+        run_id = self.make_run(rows)
+        openrouter = FakeOpenRouter()
+        held, lock_error = acquire_run_lock(TEST_DATABASE_URL, run_id)
+        self.assertIsNone(lock_error)
+        self.addCleanup(release_run_lock, held)
+
+        summary, error = run_workers(
+            self.pool, None, openrouter, PROMPTS, EXPERT, run_id, 2,
+            lookup_enabled=False, redo_changed=False, max_cost=None,
+        )
+
+        self.assertIsNone(summary)
+        self.assertIn("another process", error)
+        self.assertEqual(openrouter.calls, 0)
+        self.assertEqual([job[1] for job in self.job_rows(run_id)], ["queued", "queued"])
+
+    def test_lock_is_released_when_a_worker_fails(self):
+        rows = make_rows(1, urls={2: "https://example.com/crash.pdf"})
+        openrouter = FakeOpenRouter(fail_marker="crash.pdf")
+
+        run_id, summary, error = self.run_rows(rows, workers=1, openrouter=openrouter)
+
+        self.assertIsNone(error)
+        self.assertEqual(summary["failed"], 1)
+        connection, lock_error = acquire_run_lock(TEST_DATABASE_URL, run_id)
+        self.assertIsNone(lock_error)
+        self.assertIsNotNone(connection)
+        release_run_lock(connection)
+
+    def test_resume_requeues_working_jobs_right_away(self):
+        rows = make_rows(2)
+        run_id = self.make_run(rows)
+        claimed, claim_error = claim_job(self.pool, run_id)
+        self.assertIsNone(claim_error)
+        self.assertEqual(claimed["row_index"], 2)
+        openrouter = FakeOpenRouter()
+
+        with patch("enrichment.pipeline.load_prompts", return_value=(PROMPTS, None)):
+            summary, error = resume_run(self.pool, None, openrouter, run_id, None, 1, None)
+
+        self.assertIsNone(error)
+        self.assertEqual([job[1] for job in self.job_rows(run_id)], ["done", "done"])
+        self.assertEqual(openrouter.calls, 2)
+        self.assertEqual(summary["processed"], 2)
+
+    def test_resume_does_not_touch_done_jobs(self):
+        rows = make_rows(3)
+        run_id = self.make_run(rows)
+        first, _ = claim_job(self.pool, run_id)
+        finish_job(self.pool, first["id"], [{"row_index": 2, "marker": "kept"}], 0.5, None)
+        second, _ = claim_job(self.pool, run_id)
+        finish_job(self.pool, second["id"], [{"row_index": 3, "marker": "kept"}], 0.25, None)
+        openrouter = FakeOpenRouter()
+
+        with patch("enrichment.pipeline.load_prompts", return_value=(PROMPTS, None)):
+            summary, error = resume_run(self.pool, None, openrouter, run_id, None, 1, None)
+
+        self.assertIsNone(error)
+        self.assertEqual(openrouter.calls, 1)
+        jobs = self.job_rows(run_id)
+        self.assertEqual(jobs[0][1], "done")
+        self.assertEqual(jobs[0][2], [{"row_index": 2, "marker": "kept"}])
+        self.assertAlmostEqual(jobs[0][3], 0.5)
+        self.assertEqual(jobs[1][2], [{"row_index": 3, "marker": "kept"}])
+        self.assertAlmostEqual(jobs[1][3], 0.25)
+        self.assertEqual(summary["processed"], 1)
+        self.assertAlmostEqual(summary["cost_usd"], COST_PER_CALL, places=4)
+
+    def test_resume_refused_while_the_run_is_worked_on_requeues_nothing(self):
+        rows = make_rows(2)
+        run_id = self.make_run(rows)
+        claimed, _ = claim_job(self.pool, run_id)
+        held, lock_error = acquire_run_lock(TEST_DATABASE_URL, run_id)
+        self.assertIsNone(lock_error)
+        self.addCleanup(release_run_lock, held)
+        openrouter = FakeOpenRouter()
+
+        with patch("enrichment.pipeline.load_prompts", return_value=(PROMPTS, None)):
+            summary, error = resume_run(self.pool, None, openrouter, run_id, None, 1, None)
+
+        self.assertIsNone(summary)
+        self.assertIn("another process", error)
+        self.assertEqual(openrouter.calls, 0)
+        jobs = self.job_rows(run_id)
+        self.assertEqual(jobs[0][0], claimed["row_index"])
+        self.assertEqual(jobs[0][1], "working")
+        self.assertEqual(jobs[1][1], "queued")
+
+    def test_progress_on_resume_counts_jobs_done_before(self):
+        rows = make_rows(5)
+        run_id = self.make_run(rows)
+        for _ in range(3):
+            job, _ = claim_job(self.pool, run_id)
+            finish_job(self.pool, job["id"], [{"row_index": job["row_index"]}], COST_PER_CALL, None)
+        seen = []
+
+        summary, error = run_workers(
+            self.pool, None, FakeOpenRouter(), PROMPTS, EXPERT, run_id, 1,
+            lookup_enabled=False, redo_changed=False, max_cost=None,
+            on_progress=lambda done, total: seen.append((done, total)),
+        )
+
+        self.assertIsNone(error)
+        self.assertEqual(sorted(seen), [(4, 5), (5, 5)])
+        self.assertEqual(summary["processed"], 2)
+
+    def test_worker_threads_carry_the_run_id(self):
+        rows = make_rows(2)
+        run_id = self.make_run(rows)
+        names = []
+
+        def fake_process_row(*args, **kwargs) -> tuple[list[dict], float]:
+            names.append(threading.current_thread().name)
+            return ([{"row_index": 0, "download_error": "", "extract_error": "",
+                      "extract_warning": ""}], 0.0)
+
+        with patch("enrichment.pipeline.process_row", side_effect=fake_process_row):
+            _summary, error = run_workers(
+                self.pool, None, FakeOpenRouter(), PROMPTS, EXPERT, run_id, 2,
+                lookup_enabled=False, redo_changed=False, max_cost=None,
+            )
+
+        self.assertIsNone(error)
+        self.assertEqual(len(names), 2)
+        for name in names:
+            self.assertTrue(name.startswith(f"run{run_id}"))

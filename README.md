@@ -63,6 +63,7 @@ Keep the link in quotes, it contains `&` and `#`.
 | `--output-tab` | `Output run <run id>` | Tab to write this run's results to, in the same sheet. Created if missing. Must differ from the input tab. |
 | `--start-row` | `2` | First sheet row to process. |
 | `--limit` | all | Maximum number of rows to process. |
+| `--resume RUN_ID` | | Continue a stopped or crashed run with the settings stored on it. No sheet read. See "Continuing a stopped run". |
 | `--export RUN_ID` | | Write the CSV and the tab of an earlier run again, then exit. No sheet read, no processing, no paid calls. |
 | `--no-email-lookup` | lookup on | Skip the paid Perplexity email lookup. |
 | `--dry-run` | off | Show what the run would do and roughly what it costs, then stop. Nothing is paid for or written. |
@@ -129,7 +130,7 @@ Rows that cannot run are logged once and skipped (`skip row 7: no prompt for '..
 
 If a file has rows scored with an older version of its prompt and neither `--redo-changed` nor `--keep-old` is given, the file is left `NOT STARTED` and `Progress` says how many rows are affected. Nothing is paid for or written to that file. Use `--dry-run` to see this before a real run.
 
-For each waiting file the runner sets `STATUS` to `IN PROGRESS` and `Progress` to `starting`, then reads `Final` and runs it as a normal run. Progress becomes `run <id>: <done>/<rows>` and is written at most once per 25 finished rows. When the run ends it is exported to the sheet's `Output` tab (use `Output run <id>` when an earlier run already filled `Output`) and the CSV in `output/`. Then `STATUS` becomes `DONE`, `Progress` says `run <id>: <rows> rows, $<cost>`, and `Output` links to the written tab.
+For each waiting file the runner sets `STATUS` to `IN PROGRESS` and `Progress` to `starting`, then reads `Final` and runs it as a normal run. Progress becomes `run <id>: <done>/<rows>` and is written when the run starts and then at most once every 15 seconds per file, so a slow file still shows movement without one write per finished row. When the run ends it is exported to the sheet's `Output` tab (use `Output run <id>` when an earlier run already filled `Output`) and the CSV in `output/`. Then `STATUS` becomes `DONE`, `Progress` says `run <id>: <rows> rows, $<cost>`, and `Output` links to the written tab.
 
 A file that cannot be opened, has no `Complaint Link` column, or fails in the database or the export gets `STATUS` `ERROR` and a `Progress` message with the step that failed. Its processed rows stay in the database, and the message says `--resume <id>` or `--export <id>`. The other files keep running. A file stopped by `--max-cost` stays `IN PROGRESS` with `Progress` `stopped at cost limit, run <id>: <done>/<rows>, resume with --resume <id>`.
 
@@ -143,6 +144,22 @@ board: 3 files, 412 rows, 90 cached, 20 prompt changed, about $4.10
 ```
 
 With the default prompt mode, the dry run also warns which files a real run would leave `NOT STARTED`, for example `a real run would leave 1 files NOT STARTED (row 12); use --redo-changed (paid) or --keep-old (free)`.
+
+## Continuing a stopped run
+
+A run that stops at `--max-cost`, or whose process dies, keeps every finished row in the database. Continue it with:
+
+```
+uv run python main.py --resume 12
+```
+
+Only one process works on a run at a time: a second `--resume` of the same run is refused. A job that was in progress when the process died goes back in the queue right away, so `--resume` directly after a crash picks it up without waiting. Progress counts every job of the run, not only the jobs this resume did.
+
+The run is exported when it has no jobs left. While jobs remain, the log says `run N: M jobs left, not exported yet, continue with --resume N`, so a half-finished `Output` tab is never published. A run stopped on purpose at the cost limit can be exported as it is with `--export 12`; rows that were never started are left out.
+
+For a file started from the job board, `--resume` also updates the week tab. It finds the row by `EXPERT` and `FILE` link, sets `STATUS` `IN PROGRESS`, keeps `Progress` live, and ends with `DONE`, the final `Progress` and the `Output` link, or `ERROR` with a hint; a file that ends in `ERROR` makes the command exit 1. When the row moved, the one matching row is used; when no row or several rows match, the run still finishes and only the board is left alone.
+
+A board file whose rows all finished but whose export failed, or whose process died during the export, is resumed the same way: no worker runs, no paid call is made, the export is tried again and the row becomes `DONE`.
 
 ## Running on a server
 
@@ -196,7 +213,7 @@ The rows stay in the database, so nothing is lost if the export fails. The log s
 uv run python main.py --export 12
 ```
 
-`--export` reads only the database and that one sheet. It does not read the input tab and makes no paid calls. A run that `--max-cost` stopped early is exported too; rows that were never started are left out of the export and `--resume` continues them.
+`--export` reads only the database and that one sheet. It does not read the input tab and makes no paid calls. A run that `--max-cost` stopped early is exported only on purpose, with `--export N` or after `--resume N` finishes it; rows that were never started are left out.
 
 One row per attorney. A case with no attorneys, or a row that failed, still gets exactly one row, so every input row is accounted for.
 

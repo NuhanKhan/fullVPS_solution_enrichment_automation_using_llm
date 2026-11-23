@@ -1,0 +1,296 @@
+import os
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from psycopg_pool import ConnectionPool
+
+from enrichment.db import apply_schema
+from enrichment.job_queue import add_jobs, claim_job, create_run, finish_job, finish_run
+from main import export_after_run, finish_resumed_run, resume_existing_run
+from tests.test_board_runner import (
+    BOARD_SHEET,
+    BOARD_TAB,
+    EXPERT,
+    HEADERS,
+    LABEL,
+    PROMPTS,
+    FakeOpenRouter,
+    FakeService,
+    complaint_rows,
+    native_text,
+)
+
+TEST_DATABASE_URL = os.getenv("TEST_DATABASE_URL")
+
+TEST_DB_POOL_SIZE = 6
+
+DROP_TABLES = "DROP TABLE IF EXISTS jobs, runs, ocr_texts, extracts CASCADE"
+
+STATUS_COLUMN = 2
+PROGRESS_COLUMN = 4
+OUTPUT_COLUMN = 5
+
+BOARD_HEADERS = HEADERS + ["Progress", "Output"]
+
+
+class TestExportAfterRun(unittest.TestCase):
+
+    def test_unfinished_run_is_not_exported(self):
+        summary = {"run_id": 7, "processed": 3, "jobs_left": 4}
+
+        with patch("main.export_run") as export, self.assertLogs(level="WARNING") as captured:
+            result = export_after_run(None, None, summary)
+
+        self.assertIsNone(result)
+        export.assert_not_called()
+        self.assertIn("run 7: 4 jobs left, not exported yet, continue with --resume 7",
+                      "\n".join(captured.output))
+
+    def test_finished_run_is_exported(self):
+        summary = {"run_id": 7, "processed": 3, "jobs_left": 0}
+        exported = {"rows": 4, "csv_path": "output/run_7.csv", "tab": "Output run 7"}
+
+        with patch("main.export_run", return_value=(exported, None)) as export:
+            result = export_after_run(None, None, summary)
+
+        export.assert_called_once()
+        self.assertEqual(result, exported)
+
+    def test_summary_without_jobs_left_is_not_exported(self):
+        summary = {"run_id": 7, "processed": 3, "status": "done"}
+
+        with patch("main.export_run") as export:
+            result = export_after_run(None, None, summary)
+
+        self.assertIsNone(result)
+        export.assert_not_called()
+
+    def test_dry_run_summary_is_not_exported(self):
+        summary = {"dry_run": True, "rows": 3}
+
+        with patch("main.export_run") as export:
+            result = export_after_run(None, None, summary)
+
+        self.assertIsNone(result)
+        export.assert_not_called()
+
+
+class TestResumeDispatch(unittest.TestCase):
+
+    def test_old_run_without_board_settings_resumes_as_before(self):
+        run = {"id": 3, "settings": {"lookup_enabled": False, "prompt_change": "stop"}}
+
+        with patch("main.get_run", return_value=(run, None)), \
+                patch("main.resume_run", return_value=({"run_id": 3}, None)) as plain, \
+                patch("main.resume_board_run") as board_resume:
+            summary, error = resume_existing_run(None, None, None, None, 3, None, 1, None, "output")
+
+        self.assertIsNone(error)
+        self.assertEqual(summary, {"run_id": 3})
+        plain.assert_called_once()
+        board_resume.assert_not_called()
+
+    def test_board_run_resumes_with_its_board_row(self):
+        board_row = {"sheet_id": "board", "tab": "Week", "row_index": 2, "expert_label": "label"}
+        run = {"id": 3, "settings": {"board": board_row}}
+
+        with patch("main.get_run", return_value=(run, None)), \
+                patch("main.resume_run") as plain, \
+                patch("main.resume_board_run", return_value=({"run_id": 3}, None)) as board_resume:
+            summary, error = resume_existing_run(None, None, None, None, 3, None, 1, None, "output")
+
+        self.assertIsNone(error)
+        self.assertEqual(summary, {"run_id": 3})
+        plain.assert_not_called()
+        board_resume.assert_called_once()
+
+
+@unittest.skipUnless(TEST_DATABASE_URL, "TEST_DATABASE_URL is not set")
+class TestBoardResumeJoin(unittest.TestCase):
+    """A board resume joined with what main does next: no second export, error becomes a failed run."""
+
+    def setUp(self):
+        self.pool = ConnectionPool(TEST_DATABASE_URL, min_size=1, max_size=TEST_DB_POOL_SIZE, open=False)
+        self.pool.open()
+        self.pool.wait()
+        with self.pool.connection() as conn:
+            conn.execute(DROP_TABLES)
+        applied, error = apply_schema(self.pool)
+        self.assertIsNone(error)
+        self.assertTrue(applied)
+        self.tmp_dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp_dir.cleanup)
+
+        patchers = [
+            patch("enrichment.board_runner.load_prompts", return_value=(PROMPTS, None)),
+            patch("enrichment.pipeline.load_prompts", return_value=(PROMPTS, None)),
+            patch("enrichment.pipeline.get_pdf_text", side_effect=native_text),
+        ]
+        for patcher in patchers:
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def tearDown(self):
+        self.pool.close()
+
+    def file_link(self, sheet_id: str) -> str:
+        return f"https://docs.google.com/spreadsheets/d/{sheet_id}/edit"
+
+    def board_service(self, status: str) -> FakeService:
+        rows = [list(BOARD_HEADERS), [LABEL, "Open file", status, "2026-11-20", "", ""]]
+        links = {(BOARD_SHEET, BOARD_TAB, 1, 1): self.file_link("file-0")}
+        return FakeService(
+            {BOARD_SHEET: {BOARD_TAB: rows}, "file-0": {"Final": complaint_rows(3, "file-0")}},
+            links,
+        )
+
+    def board_settings(self) -> dict:
+        return {"sheet_id": BOARD_SHEET, "tab": BOARD_TAB, "row_index": 2, "expert_label": LABEL}
+
+    def make_run(self, done: int, finished: bool) -> int:
+        settings = {
+            "lookup_enabled": False,
+            "prompt_change": "stop",
+            "workers": 1,
+            "max_cost": None,
+            "board": self.board_settings(),
+        }
+        run_id, error = create_run(self.pool, "file-0", "Final", "Output", EXPERT, settings)
+        self.assertIsNone(error)
+        rows = []
+        for offset in range(3):
+            rows.append({"row_index": 2 + offset,
+                         "Complaint Link": f"https://example.com/file-0/{offset}.pdf"})
+        added, error = add_jobs(self.pool, run_id, rows)
+        self.assertIsNone(error)
+        self.assertEqual(added, 3)
+        for _ in range(done):
+            job, claim_error = claim_job(self.pool, run_id)
+            self.assertIsNone(claim_error)
+            finished_job, finish_error = finish_job(
+                self.pool, job["id"], [{"row_index": job["row_index"], "expert": EXPERT}], 0.01, None,
+            )
+            self.assertIsNone(finish_error)
+            self.assertTrue(finished_job)
+        status = "finished" if finished else "stopped"
+        changed, error = finish_run(self.pool, run_id, status)
+        self.assertIsNone(error)
+        self.assertTrue(changed)
+        return run_id
+
+    def make_unboarded_run(self) -> int:
+        settings = {"lookup_enabled": False, "prompt_change": "stop", "workers": 1, "max_cost": None}
+        run_id, error = create_run(self.pool, "file-0", "Final", "Output", EXPERT, settings)
+        self.assertIsNone(error)
+        add_jobs(self.pool, run_id, [{"row_index": 2, "Complaint Link": "https://example.com/a.pdf"}])
+        finish_run(self.pool, run_id, "finished")
+        return run_id
+
+    def resume(self, service: FakeService, run_id: int, max_cost: float | None = None,
+               openrouter: FakeOpenRouter | None = None) -> tuple[dict | None, str | None]:
+        return resume_existing_run(
+            self.pool, service, None, openrouter or FakeOpenRouter(), run_id, None, 1, max_cost,
+            self.tmp_dir.name,
+        )
+
+    def board_cell(self, service: FakeService, row_number: int, column: int) -> str:
+        rows = service.sheets[BOARD_SHEET][BOARD_TAB]
+        if row_number - 1 >= len(rows):
+            return ""
+        row = rows[row_number - 1]
+        if column >= len(row):
+            return ""
+        return row[column]
+
+    def output_writes(self, service: FakeService) -> list:
+        return [write for write in service.writes if "Output" in write["range"]]
+
+    def test_stopped_board_resume_is_not_exported(self):
+        service = self.board_service("IN PROGRESS")
+        run_id = self.make_run(done=1, finished=False)
+
+        summary, error = self.resume(service, run_id, max_cost=0.01)
+        summary, error = finish_resumed_run(service, self.pool, summary, error)
+
+        self.assertIsNone(error)
+        self.assertEqual(summary["status"], "stopped")
+        self.assertEqual(self.output_writes(service), [])
+        self.assertNotIn("Output", service.sheets["file-0"])
+        self.assertEqual(self.board_cell(service, 2, STATUS_COLUMN), "IN PROGRESS")
+
+    def test_failed_board_resume_is_not_exported_and_is_an_error(self):
+        service = self.board_service("IN PROGRESS")
+        run_id = self.make_run(done=3, finished=True)
+
+        with patch("enrichment.board_runner.export_run", return_value=(None, "export: boom")), \
+                patch("main.export_run") as main_export:
+            summary, error = self.resume(service, run_id)
+            summary, error = finish_resumed_run(service, self.pool, summary, error)
+
+        self.assertEqual(summary["status"], "error")
+        self.assertEqual(error, "export: boom")
+        main_export.assert_not_called()
+        self.assertEqual(self.output_writes(service), [])
+        self.assertEqual(self.board_cell(service, 2, STATUS_COLUMN), "ERROR")
+
+    def test_finished_board_resume_is_exported_once(self):
+        service = self.board_service("IN PROGRESS")
+        run_id = self.make_run(done=3, finished=True)
+
+        with patch("main.export_run") as main_export:
+            summary, error = self.resume(service, run_id)
+            summary, error = finish_resumed_run(service, self.pool, summary, error)
+
+        self.assertIsNone(error)
+        self.assertEqual(summary["status"], "done")
+        main_export.assert_not_called()
+        self.assertEqual(len(self.output_writes(service)), 1)
+        self.assertEqual(self.board_cell(service, 2, STATUS_COLUMN), "DONE")
+
+    def test_resume_of_a_finished_board_run_exports_and_marks_done(self):
+        service = self.board_service("IN PROGRESS")
+        run_id = self.make_run(done=3, finished=True)
+
+        summary, error = self.resume(service, run_id)
+        summary, error = finish_resumed_run(service, self.pool, summary, error)
+
+        self.assertIsNone(error)
+        self.assertEqual(summary["status"], "done")
+        self.assertEqual(self.board_cell(service, 2, STATUS_COLUMN), "DONE")
+        self.assertEqual(self.board_cell(service, 2, PROGRESS_COLUMN),
+                         f"run {run_id}: 3 rows, $0.03")
+        self.assertIn("gid=", self.board_cell(service, 2, OUTPUT_COLUMN))
+
+    def test_resume_after_a_failed_export_turns_error_into_done(self):
+        service = self.board_service("ERROR")
+        run_id = self.make_run(done=3, finished=True)
+
+        summary, error = self.resume(service, run_id)
+        summary, error = finish_resumed_run(service, self.pool, summary, error)
+
+        self.assertIsNone(error)
+        self.assertEqual(summary["status"], "done")
+        self.assertEqual(self.board_cell(service, 2, STATUS_COLUMN), "DONE")
+        self.assertEqual(self.board_cell(service, 2, PROGRESS_COLUMN),
+                         f"run {run_id}: 3 rows, $0.03")
+
+    def test_resume_of_a_finished_board_run_makes_no_paid_call(self):
+        service = self.board_service("IN PROGRESS")
+        run_id = self.make_run(done=3, finished=True)
+        openrouter = FakeOpenRouter()
+
+        summary, error = self.resume(service, run_id, openrouter=openrouter)
+        summary, error = finish_resumed_run(service, self.pool, summary, error)
+
+        self.assertIsNone(error)
+        self.assertEqual(summary["status"], "done")
+        self.assertEqual(openrouter.calls, 0)
+
+    def test_resume_of_a_finished_run_without_board_is_still_an_error(self):
+        run_id = self.make_unboarded_run()
+
+        summary, error = self.resume(self.board_service("NOT STARTED"), run_id)
+
+        self.assertIsNone(summary)
+        self.assertIn("finished", error)

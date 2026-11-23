@@ -5,10 +5,12 @@ import sys
 from googleapiclient.discovery import Resource
 from psycopg_pool import ConnectionPool
 
-from enrichment.board_runner import run_board
+from enrichment import board
+from enrichment.board_runner import resume_board_run, run_board
 from enrichment.config import BOARD_FILES, OUTPUT_DIR, WORKERS
 from enrichment.db import get_db_pool
 from enrichment.export import export_run
+from enrichment.job_queue import get_run
 from enrichment.llm import get_openrouter_client
 from enrichment.pdf_text import get_mistral_client
 from enrichment.pipeline import resume_run, run_pipeline
@@ -35,7 +37,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--limit", type=int, default=None, help="max rows to process")
     parser.add_argument("--workers", type=positive_int, default=WORKERS, help="parallel row workers")
     parser.add_argument("--resume", type=int, default=None,
-                        help="continue a stopped run: requeue its stale jobs and process the rest")
+                        help="continue a stopped run: requeue its working jobs and process the rest")
     parser.add_argument("--export", type=int, default=None,
                         help="write the CSV and the tab of an earlier run again, then exit")
     parser.add_argument("--no-email-lookup", action="store_true", help="skip the paid Perplexity email lookup")
@@ -78,11 +80,20 @@ def prompt_change_mode(args: argparse.Namespace) -> str:
 
 
 def export_after_run(service: Resource, pool: ConnectionPool, summary: dict | None) -> dict | None:
-    """Export a run that processed rows. A failed export is logged; the rows stay in the database."""
+    """Export a run only when its summary says no jobs are left.
 
-    if not summary or not summary.get("processed"):
+    A summary without jobs_left is not a plain finished run (for example a board run, which exports
+    inside its own end), so it is never exported from here.
+    """
+
+    if not summary or "run_id" not in summary or "jobs_left" not in summary:
         return None
     run_id = summary["run_id"]
+    jobs_left = summary["jobs_left"]
+    if jobs_left > 0:
+        logging.warning(f"run {run_id}: {jobs_left} jobs left, not exported yet, "
+                        f"continue with --resume {run_id}")
+        return None
     result, error = export_run(service, pool, run_id, OUTPUT_DIR)
     if error:
         logging.error(f"{error}; the rows are in the database, retry with --export {run_id}")
@@ -91,8 +102,43 @@ def export_after_run(service: Resource, pool: ConnectionPool, summary: dict | No
     return result
 
 
+def resume_existing_run(pool: ConnectionPool, service: Resource, mistral_client, openrouter_client,
+                        run_id: int, expert: str | None, workers: int, max_cost: float | None,
+                        output_dir: str) -> tuple[dict | None, str | None]:
+    """Continue a board run with its board row up to date, any other run as before."""
+
+    run, error = get_run(pool, run_id)
+    if error:
+        return (None, error)
+    if run is not None and board.board_settings(run["settings"]):
+        return resume_board_run(pool, service, mistral_client, openrouter_client, run_id, expert,
+                                workers, max_cost, output_dir)
+    return resume_run(pool, mistral_client, openrouter_client, run_id, expert, workers, max_cost)
+
+
+def finish_resumed_run(service: Resource, pool: ConnectionPool, summary: dict | None,
+                       error: str | None) -> tuple[dict | None, str | None]:
+    """What main does after a resume: a board run was already finished by its own end.
+
+    The board path exports inside finish_file, so a board summary is never exported here, also
+    when it has no jobs_left key. A board row that ended in error fails the command.
+    """
+
+    if error or not summary:
+        return (summary, error)
+    if summary.get("board"):
+        if summary.get("status") == "error":
+            message = summary.get("error")
+            if not message:
+                message = f"resume: run {summary.get('run_id')} ended in error"
+            return (summary, message)
+        return (summary, None)
+    export_after_run(service, pool, summary)
+    return (summary, None)
+
+
 def main():
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s [%(threadName)s] %(message)s")
     # Library noise: pypdf font warnings, one line per HTTP request, Google discovery cache notice
     logging.getLogger("pypdf").setLevel(logging.ERROR)
     logging.getLogger("httpx2").setLevel(logging.WARNING)
@@ -124,18 +170,19 @@ def main():
                     if args.no_email_lookup or args.redo_changed or args.keep_old:
                         logging.warning("--resume uses the email lookup and prompt change settings stored on the run; "
                                         "ignoring --no-email-lookup, --redo-changed and --keep-old")
-                    summary, error = resume_run(
-                        pool, mistral_client, openrouter_client, args.resume, args.expert, args.workers,
-                        args.max_cost,
+                    summary, error = resume_existing_run(
+                        pool, service, mistral_client, openrouter_client, args.resume, args.expert,
+                        args.workers, args.max_cost, OUTPUT_DIR,
                     )
+                    summary, error = finish_resumed_run(service, pool, summary, error)
                 else:
                     summary, error = run_pipeline(
                         pool, service, mistral_client, openrouter_client, args.link, args.expert,
                         args.input_tab, args.output_tab, args.start_row, args.limit, not args.no_email_lookup,
                         prompt_change_mode(args), args.dry_run, args.max_cost, args.workers,
                     )
-                if not error:
-                    export_after_run(service, pool, summary)
+                    if not error:
+                        export_after_run(service, pool, summary)
     finally:
         pool.close()
 

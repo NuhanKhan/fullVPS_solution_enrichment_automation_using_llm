@@ -11,7 +11,13 @@ from unittest.mock import patch
 from googleapiclient.errors import HttpError
 from psycopg_pool import ConnectionPool
 
-from enrichment.board_runner import prompt_keys, read_expert_map, run_board
+from enrichment.board_runner import (
+    ProgressWriter,
+    prompt_keys,
+    read_expert_map,
+    resume_board_run,
+    run_board,
+)
 from enrichment.db import apply_schema
 from enrichment.store import save_extract
 
@@ -376,6 +382,54 @@ class TestRunBoard(unittest.TestCase):
             dry_run=dry_run, lookup_enabled=False, prompt_change=prompt_change,
         )
 
+    def resume_the_board(self, service: FakeService, run_id: int,
+            openrouter: FakeOpenRouter | None = None, workers: int = 1,
+            max_cost: float | None = None) -> tuple[dict | None, str | None]:
+        return resume_board_run(
+            self.pool, service, None, openrouter or FakeOpenRouter(), run_id, None,
+            workers, max_cost, self.tmp_dir.name,
+        )
+
+    def merge_services(self, *services: FakeService) -> FakeService:
+        sheets = {}
+        links = {}
+        for service in services:
+            for sheet_id, tabs in service.sheets.items():
+                target = sheets.setdefault(sheet_id, {})
+                for title, rows in tabs.items():
+                    target[title] = [list(row) for row in rows]
+            links.update(service.links)
+        return FakeService(sheets, links)
+
+    def stop_a_board_file(self, rows: int, max_cost: float) -> tuple[FakeService, FakeService, int]:
+        board_service = self.make_board([self.file_link("file-0")])
+        file_service = self.make_file_service("file-0", rows=rows)
+        summary, error = self.run_the_board(board_service, [file_service], workers=1, max_cost=max_cost)
+        self.assertIsNone(error)
+        self.assertEqual(summary["stopped"], 1)
+        run_ids = self.run_ids()
+        self.assertEqual(len(run_ids), 1)
+        return board_service, file_service, run_ids[0]
+
+    def run_ids(self) -> list[int]:
+        with self.pool.connection() as conn:
+            return [row[0] for row in conn.execute("SELECT id FROM runs ORDER BY id").fetchall()]
+
+    def run_settings(self, run_id: int) -> dict:
+        with self.pool.connection() as conn:
+            return conn.execute("SELECT settings FROM runs WHERE id = %s", (run_id,)).fetchone()[0]
+
+    def job_counts(self, run_id: int) -> dict:
+        with self.pool.connection() as conn:
+            rows = conn.execute(
+                "SELECT status, count(*) FROM jobs WHERE run_id = %s GROUP BY status", (run_id,),
+            ).fetchall()
+        return dict(rows)
+
+    def run_status_of(self, run_id: int) -> str:
+        with self.pool.connection() as conn:
+            return conn.execute("SELECT status FROM runs WHERE id = %s", (run_id,)).fetchone()[0]
+
     def seed_cached(self, url: str, prompt_version: str = "an-older-prompt") -> None:
         entry = {
             "url": url,
@@ -552,7 +606,7 @@ class TestRunBoard(unittest.TestCase):
         gid = file_service.gids[("file-0", new_tab)]
         self.assertIn(f"#gid={gid}", self.board_cell(board_service, 2, OUTPUT_COLUMN))
 
-    def test_progress_is_written_at_most_once_per_progress_step(self):
+    def test_progress_is_written_at_start_and_end_when_the_file_finishes_quickly(self):
         board_service = self.make_board([self.file_link("file-0")])
         file_services = [self.make_file_service("file-0", rows=60)]
 
@@ -564,8 +618,22 @@ class TestRunBoard(unittest.TestCase):
         run_id = re.fullmatch(r"run (\d+): 0/60", progress[1]).group(1)
         self.assertEqual(progress[0], "starting")
         self.assertEqual(progress[1], f"run {run_id}: 0/60")
-        self.assertEqual(progress[2:-1], [f"run {run_id}: 25/60", f"run {run_id}: 50/60"])
+        self.assertEqual(len(progress), 3)
         self.assertEqual(progress[-1], f"run {run_id}: 60 rows, $0.60")
+
+    def test_small_file_shows_progress_before_it_is_done(self):
+        board_service = self.make_board([self.file_link("file-0")])
+        file_service = self.make_file_service("file-0", rows=2)
+
+        _summary, error = self.run_the_board(board_service, [file_service], workers=1)
+
+        self.assertIsNone(error)
+        run_id = self.run_ids()[0]
+        progress = [values[0][0] for values in self.writes_to(board_service, BOARD_TAB, "E2")]
+        self.assertEqual(progress[0], "starting")
+        self.assertEqual(progress[1], f"run {run_id}: 0/2")
+        self.assertEqual(progress[-1], f"run {run_id}: 2 rows, $0.02")
+        self.assertNotEqual(progress[1], progress[-1])
 
     def test_file_with_rows_from_an_older_prompt_stays_not_started_by_default(self):
         board_service = self.make_board([self.file_link("file-0")])
@@ -705,3 +773,218 @@ class TestRunBoard(unittest.TestCase):
         self.assertEqual(summary["done"], 4)
         for service in file_services:
             self.assertEqual(len(service.threads), 1)
+
+    def test_run_file_stores_the_board_row_on_the_run(self):
+        board_service = self.make_board([self.file_link("file-0")])
+        file_service = self.make_file_service("file-0", rows=1)
+
+        _, error = self.run_the_board(board_service, [file_service])
+
+        self.assertIsNone(error)
+        run_id = self.run_ids()[0]
+        self.assertEqual(self.run_settings(run_id)["board"], {
+            "sheet_id": BOARD_SHEET,
+            "tab": BOARD_TAB,
+            "row_index": 2,
+            "expert_label": LABEL,
+        })
+
+    def test_resumed_board_run_ends_with_done_progress_and_output_link(self):
+        board_service, file_service, run_id = self.stop_a_board_file(rows=6, max_cost=0.01)
+        service = self.merge_services(board_service, file_service)
+
+        summary, error = self.resume_the_board(service, run_id)
+
+        self.assertIsNone(error)
+        self.assertEqual(summary["status"], "done")
+        self.assertEqual(self.board_cell(service, 2, STATUS_COLUMN), "DONE")
+        self.assertEqual(self.board_cell(service, 2, PROGRESS_COLUMN),
+                         f"run {run_id}: 6 rows, $0.06")
+        self.assertIn("/edit#gid=", self.board_cell(service, 2, OUTPUT_COLUMN))
+        self.assertEqual(self.run_status_of(run_id), "finished")
+        self.assertEqual(self.job_counts(run_id), {"done": 6})
+
+    def test_resumed_board_run_writes_live_progress(self):
+        board_service, file_service, run_id = self.stop_a_board_file(rows=6, max_cost=0.01)
+        service = self.merge_services(board_service, file_service)
+        tick = {"now": 0.0}
+
+        def fake_now() -> float:
+            tick["now"] += 20.0
+            return tick["now"]
+
+        with patch("enrichment.board_runner.now_seconds", side_effect=fake_now):
+            summary, error = self.resume_the_board(service, run_id)
+
+        self.assertIsNone(error)
+        self.assertEqual(summary["status"], "done")
+        progress = [values[0][0] for values in self.writes_to(service, BOARD_TAB, "E2")]
+        self.assertIn(f"run {run_id}: 1/6", progress)
+        self.assertIn(f"run {run_id}: 2/6", progress)
+        self.assertEqual(progress[-1], f"run {run_id}: 6 rows, $0.06")
+
+    def test_resume_finds_the_row_when_it_moved(self):
+        board_service, file_service, run_id = self.stop_a_board_file(rows=3, max_cost=0.01)
+        board_service.sheets[BOARD_SHEET][BOARD_TAB].insert(
+            1, ["Another file", "Open file", "DONE", "2026-11-20"],
+        )
+        moved_link = board_service.links.pop((BOARD_SHEET, BOARD_TAB, 1, 1))
+        board_service.links[(BOARD_SHEET, BOARD_TAB, 2, 1)] = moved_link
+        service = self.merge_services(board_service, file_service)
+
+        summary, error = self.resume_the_board(service, run_id)
+
+        self.assertIsNone(error)
+        self.assertEqual(summary["status"], "done")
+        self.assertEqual(self.board_cell(service, 2, STATUS_COLUMN), "DONE")
+        self.assertEqual(self.board_cell(service, 2, PROGRESS_COLUMN), "")
+        self.assertEqual(self.board_cell(service, 3, STATUS_COLUMN), "DONE")
+        self.assertEqual(self.board_cell(service, 3, PROGRESS_COLUMN),
+                         f"run {run_id}: 3 rows, $0.03")
+        self.assertEqual(self.run_status_of(run_id), "finished")
+
+    def test_resume_without_a_matching_row_still_finishes_the_run(self):
+        board_service, file_service, run_id = self.stop_a_board_file(rows=3, max_cost=0.01)
+        board_service.links[(BOARD_SHEET, BOARD_TAB, 1, 1)] = self.file_link("another-file")
+        service = self.merge_services(board_service, file_service)
+        before = [list(row) for row in service.sheets[BOARD_SHEET][BOARD_TAB]]
+
+        with self.assertLogs(level="WARNING") as captured:
+            summary, error = self.resume_the_board(service, run_id)
+
+        self.assertIsNone(error)
+        self.assertEqual(summary["status"], "done")
+        self.assertEqual(self.run_status_of(run_id), "finished")
+        self.assertEqual(self.job_counts(run_id), {"done": 3})
+        self.assertEqual(service.sheets[BOARD_SHEET][BOARD_TAB], before)
+        self.assertIn("without board updates", "\n".join(captured.output))
+
+    def test_resume_with_two_matching_rows_writes_nothing_on_the_board(self):
+        board_service, file_service, run_id = self.stop_a_board_file(rows=3, max_cost=0.01)
+        anchor = self.file_link("file-0")
+        board_service.sheets[BOARD_SHEET][BOARD_TAB] = [
+            list(HEADERS),
+            ["Another file", "Open file", "NOT STARTED", "2026-11-20"],
+            [LABEL, "Open file", "NOT STARTED", "2026-11-20"],
+            [LABEL, "Open file", "NOT STARTED", "2026-11-20"],
+        ]
+        board_service.links = {
+            (BOARD_SHEET, BOARD_TAB, 2, 1): anchor,
+            (BOARD_SHEET, BOARD_TAB, 3, 1): anchor,
+        }
+        service = self.merge_services(board_service, file_service)
+        before = [list(row) for row in service.sheets[BOARD_SHEET][BOARD_TAB]]
+
+        with self.assertLogs(level="WARNING") as captured:
+            summary, error = self.resume_the_board(service, run_id)
+
+        self.assertIsNone(error)
+        self.assertEqual(summary["status"], "done")
+        self.assertEqual(self.run_status_of(run_id), "finished")
+        self.assertEqual(service.sheets[BOARD_SHEET][BOARD_TAB], before)
+        self.assertIn("2 board rows hold", "\n".join(captured.output))
+
+    def test_resume_stopped_by_cost_limit_stays_in_progress_with_a_resume_hint(self):
+        board_service, file_service, run_id = self.stop_a_board_file(rows=6, max_cost=0.01)
+        service = self.merge_services(board_service, file_service)
+
+        summary, error = self.resume_the_board(service, run_id, max_cost=0.01)
+
+        self.assertIsNone(error)
+        self.assertEqual(summary["status"], "stopped")
+        self.assertEqual(self.board_cell(service, 2, STATUS_COLUMN), "IN PROGRESS")
+        progress = self.board_cell(service, 2, PROGRESS_COLUMN)
+        self.assertIn("stopped at cost limit", progress)
+        self.assertIn(f"--resume {run_id}", progress)
+        self.assertEqual(self.job_counts(run_id), {"done": 2, "queued": 4})
+
+    def test_resume_export_failure_marks_error_with_export_hint(self):
+        board_service, file_service, run_id = self.stop_a_board_file(rows=3, max_cost=0.02)
+        service = self.merge_services(board_service, file_service)
+
+        with patch("enrichment.board_runner.export_run", return_value=(None, "export: boom")):
+            summary, error = self.resume_the_board(service, run_id)
+
+        self.assertIsNone(error)
+        self.assertEqual(summary["status"], "error")
+        self.assertEqual(self.board_cell(service, 2, STATUS_COLUMN), "ERROR")
+        progress = self.board_cell(service, 2, PROGRESS_COLUMN)
+        self.assertIn("export: boom", progress)
+        self.assertIn(f"--resume {run_id}", progress)
+        self.assertIn(f"--export {run_id}", progress)
+
+
+class TestProgressWriter(unittest.TestCase):
+
+    def test_progress_is_written_at_most_every_15_seconds(self):
+        writes = []
+        times = iter([100.0, 110.0, 114.9, 115.0, 115.1, 130.0])
+        writer = ProgressWriter(
+            write_cell=lambda row, column, text: None,
+            try_write_cell=lambda row, column, text: writes.append((row, column, text)) or True,
+            clock=lambda: next(times),
+        )
+        writer.start(2, 4, "run 1: 0/10")
+
+        writer.live(2, 4, "run 1: 1/10")
+        writer.live(2, 4, "run 1: 2/10")
+        writer.live(2, 4, "run 1: 3/10")
+        writer.live(2, 4, "run 1: 4/10")
+        writer.live(2, 4, "run 1: 5/10")
+
+        self.assertEqual(writes, [
+            (2, 4, "run 1: 3/10"),
+            (2, 4, "run 1: 5/10"),
+        ])
+
+    def test_progress_write_is_skipped_when_the_board_is_busy(self):
+        busy = {"value": True}
+        writes = []
+        clock = {"now": 0.0}
+
+        def try_write_cell(row, column, text) -> bool:
+            if busy["value"]:
+                return False
+            writes.append((row, column, text))
+            return True
+
+        writer = ProgressWriter(
+            write_cell=lambda row, column, text: None,
+            try_write_cell=try_write_cell,
+            clock=lambda: clock["now"],
+        )
+        writer.start(2, 4, "run 1: 0/5")
+        clock["now"] = 20.0
+        written = writer.live(2, 4, "run 1: 1/5")
+        busy["value"] = False
+        clock["now"] = 21.0
+        written_later = writer.live(2, 4, "run 1: 2/5")
+
+        self.assertFalse(written)
+        self.assertTrue(written_later)
+        self.assertEqual(writes, [(2, 4, "run 1: 2/5")])
+
+    def test_final_status_waits_for_the_board_lock(self):
+        lock = threading.Lock()
+        written = threading.Event()
+
+        def write_cell(row: int, column: int, text: str) -> None:
+            with lock:
+                written.set()
+
+        writer = ProgressWriter(
+            write_cell=write_cell,
+            try_write_cell=lambda row, column, text: True,
+            clock=lambda: 0.0,
+        )
+        lock.acquire()
+        try:
+            thread = threading.Thread(target=writer.finish, args=(2, 2, "DONE"))
+            thread.start()
+            self.assertFalse(written.wait(0.1))
+        finally:
+            lock.release()
+
+        self.assertTrue(written.wait(1))
+        thread.join()
+
