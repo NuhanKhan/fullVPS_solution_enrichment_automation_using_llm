@@ -33,5 +33,41 @@ services:
       db:
         condition: service_healthy
 
+  # Screens only: the profile keeps it out of a plain `docker compose up`.
+  # localhost only, reached through an SSH tunnel. It reads through the grafana_reader role.
+  grafana:
+    image: grafana/grafana:13.2.6
+    profiles: ["grafana"]
+    # Refuses to start while either password is empty, then runs the image's own start script.
+    entrypoint: ["/bin/sh", "/etc/grafana/entrypoint-check.sh"]
+    environment:
+      GF_SERVER_HTTP_ADDR: 0.0.0.0
+      GF_SERVER_HTTP_PORT: 3000
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-}
+      GF_AUTH_ANONYMOUS_ENABLED: "false"
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES: "false"
+      GF_PLUGINS_PREINSTALL_DISABLED: "true"
+      # The admin login, and the provisioned data source: host:port, database, reader password.
+      GRAFANA_DB_URL: db:5432
+      GRAFANA_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-}
+      GRAFANA_DB_PASSWORD: ${GRAFANA_DB_PASSWORD:-}
+      POSTGRES_DB: ${POSTGRES_DB}
+    ports:
+      # localhost only: reach it through an SSH tunnel
+      - "127.0.0.1:3000:3000"
+    volumes:
+      - grafana_data:/var/lib/grafana
+      - ./grafana/entrypoint.sh:/etc/grafana/entrypoint-check.sh:ro
+      - ./grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./grafana/dashboards:/var/lib/grafana/dashboards:ro
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: unless-stopped
+
 volumes:
   pgdata:
+  grafana_data:

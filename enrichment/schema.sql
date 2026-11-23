@@ -67,3 +67,156 @@ CREATE INDEX IF NOT EXISTS job_steps_job_id_idx ON job_steps (job_id);
 CREATE INDEX IF NOT EXISTS job_steps_run_id_idx ON job_steps (run_id);
 
 ALTER TABLE jobs ADD COLUMN IF NOT EXISTS attempts int NOT NULL DEFAULT 0;
+
+-- Read-only views for Grafana. No attorney name, email, phone or address is reachable here,
+-- and no view hands out output_rows or input_row as a whole.
+-- The views are dropped before creation because a new column (live, state, in_progress) cannot
+-- be added with CREATE OR REPLACE VIEW. They hold no data, so this is safe to run again.
+DROP VIEW IF EXISTS v_steps, v_runs, v_jobs, v_run_live CASCADE;
+
+-- One row per run and whether its process is alive right now. A live run holds the advisory
+-- run lock on a connection of its own (run_lock.py, class id 482013, object id is the run id).
+-- PostgreSQL keeps that lock in pg_locks and drops it when the process dies.
+CREATE OR REPLACE VIEW v_run_live AS
+SELECT
+    r.id AS run_id,
+    EXISTS (
+        SELECT 1
+        FROM pg_locks l
+        WHERE l.locktype = 'advisory'
+          AND l.database = (SELECT oid FROM pg_database WHERE datname = current_database())
+          AND l.classid::bigint = 482013
+          AND l.objid::bigint = r.id
+          AND l.objsubid = 2
+          AND l.granted
+    ) AS live
+FROM runs r;
+
+-- One row per job, with only the first output row. An error from before task 017 sits in that
+-- output row instead of jobs.error, so both are read. The error and the step detail go through
+-- the same email scrubbing rule as job_steps.detail. A finished row with an error has status
+-- 'failed', so the screens can filter and colour failed rows the same way as v_runs counts them.
+-- in_progress is a working row of a live run: a working row whose process died is not moving.
+CREATE OR REPLACE VIEW v_jobs AS
+WITH job_rows AS (
+    SELECT
+        j.*,
+        regexp_replace(
+            coalesce(
+                nullif(j.error, ''),
+                nullif(j.output_rows->0->>'download_error', ''),
+                nullif(j.output_rows->0->>'extract_error', '')
+            ),
+            '[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}', '<email>', 'g'
+        ) AS clean_error
+    FROM jobs j
+)
+SELECT
+    j.run_id,
+    j.id AS job_id,
+    j.row_index,
+    r.expert,
+    CASE WHEN j.status = 'done' AND j.clean_error IS NOT NULL THEN 'failed' ELSE j.status END AS status,
+    j.attempts,
+    j.cost,
+    round(extract(epoch FROM (coalesce(j.finished_at, now()) - j.started_at)), 1) AS seconds,
+    j.clean_error AS error,
+    coalesce(nullif(j.input_row->>'Complaint Link', ''), j.output_rows->0->>'pdf_url') AS complaint_link,
+    coalesce(
+        nullif(j.output_rows->0->>'case_name_short', ''),
+        (
+            SELECT field.value
+            FROM jsonb_each_text(j.output_rows->0) AS field
+            WHERE field.key ~ '^case_name_short_' AND field.value <> ''
+            ORDER BY field.key
+            LIMIT 1
+        )
+    ) AS case_name_short,
+    j.output_rows->0->>'expert_fit' AS expert_fit,
+    j.output_rows->0->>'confidence_score' AS confidence_score,
+    j.output_rows->0->>'nature_of_suit' AS nature_of_suit,
+    CASE
+        WHEN j.output_rows->0->>'ocr_used' IN ('TRUE', 'true') THEN true
+        WHEN j.output_rows->0->>'ocr_used' IN ('FALSE', 'false') THEN false
+    END AS ocr_used,
+    j.output_rows->0->>'extract_warning' AS extract_warning,
+    CASE WHEN j.status = 'working' AND l.live THEN true ELSE false END AS in_progress
+FROM job_rows j
+JOIN runs r ON r.id = j.run_id
+JOIN v_run_live l ON l.run_id = j.run_id;
+
+-- One row per run. The job counts come from v_jobs, so v_runs and v_jobs cannot disagree on
+-- failures. state tells a live run from one whose process died while its status still says
+-- running. Rows working in an interrupted run are not in progress (see v_jobs.in_progress).
+CREATE OR REPLACE VIEW v_runs AS
+WITH job_counts AS (
+    SELECT
+        run_id,
+        count(*) AS jobs_total,
+        count(*) FILTER (WHERE status = 'done') AS jobs_done,
+        count(*) FILTER (WHERE status = 'working') AS jobs_working,
+        count(*) FILTER (WHERE status = 'queued') AS jobs_queued,
+        count(*) FILTER (WHERE status = 'failed') AS jobs_failed,
+        coalesce(sum(cost), 0) AS jobs_cost
+    FROM v_jobs
+    GROUP BY run_id
+),
+step_costs AS (
+    SELECT run_id, coalesce(sum(cost), 0) AS steps_cost
+    FROM job_steps
+    GROUP BY run_id
+)
+SELECT
+    r.id AS run_id,
+    r.expert,
+    r.status,
+    l.live,
+    CASE
+        WHEN r.status = 'running' AND l.live THEN 'running'
+        WHEN r.status = 'running' THEN 'interrupted'
+        ELSE r.status
+    END AS state,
+    r.input_tab,
+    r.output_tab,
+    r.settings->'board'->>'expert_label' AS board_label,
+    (r.settings->'board'->>'row_index')::int AS board_row,
+    r.created_at,
+    r.finished_at,
+    coalesce(j.jobs_total, 0) AS jobs_total,
+    coalesce(j.jobs_done, 0) AS jobs_done,
+    coalesce(j.jobs_working, 0) AS jobs_working,
+    coalesce(j.jobs_queued, 0) AS jobs_queued,
+    coalesce(j.jobs_failed, 0) AS jobs_failed,
+    coalesce(j.jobs_cost, 0) AS jobs_cost,
+    coalesce(s.steps_cost, 0) AS steps_cost,
+    CASE
+        WHEN coalesce(j.jobs_total, 0) = 0 THEN 0
+        ELSE round(100.0 * (coalesce(j.jobs_done, 0) + coalesce(j.jobs_failed, 0)) / j.jobs_total, 1)
+    END AS percent_done,
+    CASE
+        WHEN coalesce(j.jobs_total, 0) = 0 THEN 0
+        ELSE round((coalesce(j.jobs_done, 0) + coalesce(j.jobs_failed, 0))
+                   / nullif(extract(epoch FROM (coalesce(r.finished_at, now()) - r.created_at)) / 60.0, 0), 1)
+    END AS rows_per_minute
+FROM runs r
+LEFT JOIN job_counts j ON j.run_id = r.id
+LEFT JOIN step_costs s ON s.run_id = r.id
+JOIN v_run_live l ON l.run_id = r.id;
+
+CREATE OR REPLACE VIEW v_steps AS
+SELECT
+    s.id,
+    s.run_id,
+    s.job_id,
+    s.attempt,
+    s.step,
+    s.status,
+    s.started_at,
+    s.duration_ms,
+    s.cost,
+    regexp_replace(s.detail, '[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}', '<email>', 'g') AS detail,
+    r.expert,
+    j.row_index
+FROM job_steps s
+JOIN runs r ON r.id = s.run_id
+JOIN jobs j ON j.id = s.job_id;

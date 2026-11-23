@@ -1,0 +1,21 @@
+apiVersion: 1
+
+datasources:
+  - name: Enrichment
+    uid: enrichment
+    type: postgres
+    access: proxy
+    url: $__env{GRAFANA_DB_URL}
+    database: $__env{POSTGRES_DB}
+    user: grafana_reader
+    isDefault: true
+    editable: false
+    secureJsonData:
+      password: $__env{GRAFANA_DB_PASSWORD}
+    jsonData:
+      sslmode: disable
+      postgresVersion: 1700
+      timescaledb: false
+      maxOpenConns: 5
+      maxIdleConns: 2
+      connMaxLifetime: 14400

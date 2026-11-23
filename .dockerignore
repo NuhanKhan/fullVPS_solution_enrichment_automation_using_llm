@@ -29,6 +29,9 @@ Thumbs.db
 CLAUDE.md
 JUNIOR-QUESTIONS.md
 
+# Grafana files are mounted read-only, not built into the app image
+grafana/
+
 # Docker files themselves
 Dockerfile
 .dockerignore
