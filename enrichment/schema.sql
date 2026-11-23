@@ -48,3 +48,22 @@ CREATE TABLE IF NOT EXISTS jobs (
 );
 
 CREATE INDEX IF NOT EXISTS jobs_run_id_status_idx ON jobs (run_id, status);
+
+-- One row per finished step of a job. Written when the step ends, so a killed run keeps what it paid for.
+CREATE TABLE IF NOT EXISTS job_steps (
+    id bigserial PRIMARY KEY,
+    run_id bigint NOT NULL REFERENCES runs (id),
+    job_id bigint NOT NULL REFERENCES jobs (id),
+    attempt int NOT NULL,
+    step text NOT NULL CHECK (step IN ('cache', 'download', 'native_text', 'ocr', 'extract', 'email_lookup')),
+    status text NOT NULL CHECK (status IN ('ok', 'skipped', 'failed')),
+    started_at timestamptz NOT NULL,
+    duration_ms int NOT NULL,
+    cost numeric NOT NULL DEFAULT 0,
+    detail text NOT NULL DEFAULT ''
+);
+
+CREATE INDEX IF NOT EXISTS job_steps_job_id_idx ON job_steps (job_id);
+CREATE INDEX IF NOT EXISTS job_steps_run_id_idx ON job_steps (run_id);
+
+ALTER TABLE jobs ADD COLUMN IF NOT EXISTS attempts int NOT NULL DEFAULT 0;

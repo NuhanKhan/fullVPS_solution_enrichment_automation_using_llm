@@ -2,6 +2,7 @@ import base64
 import html
 import io
 import logging
+import time
 
 import requests
 from mistralai.client import Mistral
@@ -15,6 +16,7 @@ from enrichment.config import (
     MISTRAL_OCR_COST_PER_PAGE,
     MISTRAL_OCR_MODEL,
 )
+from enrichment.steps import NO_STEPS, elapsed_ms, now_utc
 
 
 def download_pdf(url: str) -> tuple[bytes | None, str | None]:
@@ -116,29 +118,49 @@ def get_mistral_client() -> Mistral:
     logging.debug(f"Mistral OCR client ready: {type(ocr_client).__name__}")
     return client
 
-def get_pdf_text(client: Mistral, url: str) -> dict:
-    """Get text from a PDF URL. Always returns {"text", "source", "error", "cost"}."""
+def get_pdf_text(client: Mistral, url: str, steps=NO_STEPS) -> dict:
+    """Get text from a PDF URL. Always returns {"text", "source", "error", "cost"}.
 
+    The download step covers the download and the wrapper strip. Every step is recorded when it
+    ends, so a killed run still shows the paid work it finished.
+    """
+
+    started = time.monotonic()
+    started_at = now_utc()
     pdf_bytes, error = download_pdf(url)
     if error:
+        steps.record("download", "failed", started_at, elapsed_ms(started), 0.0, f"download: {error}")
         return {"text": "", "source": "", "error": f"download: {error}", "cost": 0.0}
 
     clean_bytes, error = strip_wrapper(pdf_bytes)
     if error:
+        steps.record("download", "failed", started_at, elapsed_ms(started), 0.0, f"strip: {error}")
         return {"text": "", "source": "", "error": f"strip: {error}", "cost": 0.0}
+    size_kb = f"{len(pdf_bytes) / 1024:,.0f} KB"
+    steps.record("download", "ok", started_at, elapsed_ms(started), 0.0, size_kb)
 
+    started = time.monotonic()
+    started_at = now_utc()
     text, page_count, error = extract_native_text(clean_bytes)
     if error:
+        steps.record("native_text", "failed", started_at, elapsed_ms(started), 0.0, f"native: {error}")
         return {"text": "", "source": "", "error": f"native: {error}", "cost": 0.0}
+    steps.record("native_text", "ok", started_at, elapsed_ms(started), 0.0,
+                 f"{page_count} pages, {len(text):,} chars")
 
     source = "native"
     cost = 0.0
     if needs_ocr(text, page_count):
+        started = time.monotonic()
+        started_at = now_utc()
         ocr_text, pages, error = ocr_pdf(client, clean_bytes)
         if error:
+            steps.record("ocr", "failed", started_at, elapsed_ms(started), 0.0, f"ocr: {error}")
             return {"text": "", "source": "", "error": f"ocr: {error}", "cost": 0.0}
+        cost = pages * MISTRAL_OCR_COST_PER_PAGE
+        steps.record("ocr", "ok", started_at, elapsed_ms(started), cost,
+                     f"{pages} pages, {len(ocr_text):,} chars")
         text = ocr_text
         source = "ocr"
-        cost = pages * MISTRAL_OCR_COST_PER_PAGE
 
     return {"text": cap_text(text, MAX_TEXT_CHARS), "source": source, "error": None, "cost": cost}

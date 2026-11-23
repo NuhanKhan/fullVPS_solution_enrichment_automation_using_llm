@@ -1,5 +1,7 @@
 import json
 import os
+import subprocess
+import sys
 import threading
 import unittest
 from types import SimpleNamespace
@@ -25,7 +27,7 @@ TEST_DATABASE_URL = os.getenv("TEST_DATABASE_URL")
 
 TEST_DB_POOL_SIZE = 16
 
-DROP_TABLES = "DROP TABLE IF EXISTS jobs, runs, ocr_texts, extracts CASCADE"
+DROP_TABLES = "DROP TABLE IF EXISTS job_steps, jobs, runs, ocr_texts, extracts CASCADE"
 
 LINK = "Complaint Link"
 EXPERT = "expert-a"
@@ -151,7 +153,7 @@ class FakeOpenRouter:
         return self.chat.completions.calls
 
 
-def native_text(client, url: str) -> dict:
+def native_text(client, url: str, steps=None) -> dict:
     return {"text": f"complaint text {url}", "source": "native", "error": None, "cost": NATIVE_TEXT_COST}
 
 
@@ -221,6 +223,13 @@ class TestRunWorkers(unittest.TestCase):
             return conn.execute(
                 "SELECT row_index, status, output_rows, cost, error FROM jobs WHERE run_id = %s ORDER BY row_index",
                 (run_id,),
+            ).fetchall()
+
+    def step_rows(self, job_id: int) -> list[tuple]:
+        with self.pool.connection() as conn:
+            return conn.execute(
+                "SELECT step, status, cost, detail FROM job_steps WHERE job_id = %s ORDER BY id",
+                (job_id,),
             ).fetchall()
 
     def run_status(self, run_id: int) -> str:
@@ -313,7 +322,7 @@ class TestRunWorkers(unittest.TestCase):
     def test_ocr_text_is_saved_before_the_extract_call(self):
         rows = make_rows(1)
 
-        def ocr_text(client, url: str) -> dict:
+        def ocr_text(client, url: str, steps=None) -> dict:
             return {"text": "scanned page text", "source": "ocr", "error": None, "cost": 0.02}
 
         with patch("enrichment.pipeline.get_pdf_text", side_effect=ocr_text):
@@ -447,6 +456,62 @@ class TestRunWorkers(unittest.TestCase):
         self.assertEqual(self.output_row_indexes(run_id), [2, 4, 5])
         self.assertEqual(self.run_status(run_id), "finished")
         self.assertEqual(summary["failed"], 1)
+
+    def test_job_error_holds_the_download_error(self):
+        def download_failed(client, url: str, steps=None) -> dict:
+            return {"text": "", "source": "", "error": "download: 404 Not Found", "cost": 0.0}
+
+        with patch("enrichment.pipeline.get_pdf_text", side_effect=download_failed):
+            run_id, summary, error = self.run_rows(make_rows(1), workers=1, openrouter=FakeOpenRouter())
+
+        self.assertIsNone(error)
+        self.assertEqual(summary["failed"], 1)
+        self.assertEqual(self.job_rows(run_id)[0][4], "download: 404 Not Found")
+
+    def test_job_error_holds_the_extract_error(self):
+        openrouter = FakeOpenRouter(reply={"attorneys": "not a list"})
+
+        run_id, summary, error = self.run_rows(make_rows(1), workers=1, openrouter=openrouter)
+
+        self.assertIsNone(error)
+        self.assertEqual(summary["failed"], 1)
+        self.assertTrue(self.job_rows(run_id)[0][4].startswith("validate:"))
+
+    def test_warning_is_not_a_job_error(self):
+        openrouter = FakeOpenRouter(reply=FALLBACK_REPLY)
+
+        run_id, summary, error = self.run_rows(make_rows(1), workers=1, openrouter=openrouter)
+
+        self.assertIsNone(error)
+        self.assertEqual(summary["warnings"], 1)
+        self.assertEqual(summary["failed"], 0)
+        self.assertIsNone(self.job_rows(run_id)[0][4])
+
+    def test_killed_row_keeps_the_steps_it_finished(self):
+        run_id = self.make_run(make_rows(1))
+        job, claim_error = claim_job(self.pool, run_id)
+        self.assertIsNone(claim_error)
+        env = {
+            **os.environ,
+            "STEP_CRASH_DATABASE_URL": TEST_DATABASE_URL,
+            "STEP_CRASH_RUN_ID": str(job["run_id"]),
+            "STEP_CRASH_JOB_ID": str(job["id"]),
+            "STEP_CRASH_ATTEMPT": str(job["attempt"]),
+        }
+
+        completed = subprocess.run(
+            [sys.executable, "-m", "tests.step_crash_child"],
+            env=env, timeout=60, capture_output=True, text=True, check=False,
+        )
+
+        self.assertEqual(completed.returncode, 7, completed.stderr)
+        jobs = self.job_rows(run_id)
+        self.assertEqual(jobs[0][1], "working")
+        self.assertEqual(float(jobs[0][3]), 0.0)
+        steps = self.step_rows(job["id"])
+        self.assertEqual([row[0] for row in steps], ["cache", "download", "native_text", "extract"])
+        self.assertEqual(steps[-1][3], "not_fit, 0 attorneys")
+        self.assertAlmostEqual(float(steps[-1][2]), 0.01)
 
     def test_on_progress_sees_every_finished_job_and_the_run_total(self):
         rows = make_rows(30)

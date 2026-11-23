@@ -1,5 +1,6 @@
 import logging
 import os
+import time
 
 from googleapiclient.discovery import Resource
 from mistralai.client import Mistral
@@ -46,6 +47,7 @@ from enrichment.sheets import (
     quote_tab,
     rows_to_dicts,
 )
+from enrichment.steps import NO_STEPS, elapsed_ms, now_utc
 from enrichment.store import (
     load_extract,
     load_ocr_text,
@@ -78,6 +80,16 @@ def select_rows(rows: list[dict], link_column: str, start_row: int, limit: int |
 def row_failed(output_rows: list[dict]) -> bool:
     first = output_rows[0]
     return bool(first["download_error"] or first["extract_error"])
+
+
+def row_error(output_rows: list[dict]) -> str | None:
+    """The first real failure of the row, for jobs.error. A warning is not an error."""
+
+    for output_row in output_rows:
+        error = output_row.get("download_error") or output_row.get("extract_error")
+        if error:
+            return error
+    return None
 
 
 def load_prompts(expert: str) -> tuple[dict | None, str | None]:
@@ -129,12 +141,12 @@ def correct_extract(extract: dict, row_index: int, rules: dict) -> dict:
 
 
 def lookup_and_cache(pool: ConnectionPool, openrouter_client: OpenAI, prompts: dict, row_index: int,
-                     entry: dict, lookup_enabled: bool) -> tuple[dict, float]:
+                     entry: dict, lookup_enabled: bool, steps=NO_STEPS) -> tuple[dict, float]:
     """Run the email lookup on entry["extract"], then save the entry. Returns (extract, lookup cost)."""
 
     extract, cost, lookup_errors = fill_missing_emails(
         openrouter_client, prompts["lookup_system"], prompts["lookup_user"], entry["extract"], lookup_enabled,
-        prompts["lookup_rule"],
+        prompts["lookup_rule"], steps=steps,
     )
     for lookup_error in lookup_errors:
         logging.error(f"row {row_index}: {lookup_error}")
@@ -149,17 +161,21 @@ def lookup_and_cache(pool: ConnectionPool, openrouter_client: OpenAI, prompts: d
     return (extract, cost)
 
 
-def get_text(pool: ConnectionPool, mistral_client: Mistral, row_index: int, url: str) -> dict:
+def get_text(pool: ConnectionPool, mistral_client: Mistral, row_index: int, url: str,
+             steps=NO_STEPS) -> dict:
     """get_pdf_text, but OCR text is kept by URL, so a scanned document is never OCR'd twice."""
 
+    started = time.monotonic()
+    started_at = now_utc()
     stored, error = load_ocr_text(pool, url)
     if error:
         logging.warning(f"row {row_index}: unreadable OCR text, reading the PDF again: {error}")
     if stored:
+        steps.record("ocr", "skipped", started_at, elapsed_ms(started), 0.0, "saved text reused")
         logging.info(f"row {row_index}: OCR text reused, no OCR paid")
         return {"text": stored["text"], "source": "ocr", "error": None, "cost": 0.0}
 
-    pdf_result = get_pdf_text(mistral_client, url)
+    pdf_result = get_pdf_text(mistral_client, url, steps=steps)
     if pdf_result["source"] == "ocr" and not pdf_result["error"]:
         _, error = save_ocr_text(pool, url, pdf_result["text"], pdf_result["cost"])
         if error:
@@ -168,7 +184,7 @@ def get_text(pool: ConnectionPool, mistral_client: Mistral, row_index: int, url:
 
 
 def use_cached(pool: ConnectionPool, openrouter_client: OpenAI, prompts: dict, expert: str, row: dict,
-               cached: dict, lookup_enabled: bool) -> tuple[list[dict], float]:
+               cached: dict, lookup_enabled: bool, steps=NO_STEPS) -> tuple[list[dict], float]:
     """Build the row from its stored entry. Only an owed email lookup is paid for."""
 
     row_index = row["row_index"]
@@ -177,7 +193,8 @@ def use_cached(pool: ConnectionPool, openrouter_client: OpenAI, prompts: dict, e
 
     if lookup_still_owed(cached, lookup_enabled, prompts["lookup_rule"]):
         logging.info(f"row {row_index}: cache hit, running the email lookup it skipped before")
-        extract, cost = lookup_and_cache(pool, openrouter_client, prompts, row_index, entry, lookup_enabled)
+        extract, cost = lookup_and_cache(pool, openrouter_client, prompts, row_index, entry, lookup_enabled,
+                                         steps=steps)
         logging.info(f"row {row_index}: cost ${cost:.4f}")
         return (build_output_rows(expert, row, COMPLAINT_LINK_COLUMN, pdf_result, extract, None), cost)
 
@@ -189,38 +206,56 @@ def use_cached(pool: ConnectionPool, openrouter_client: OpenAI, prompts: dict, e
 
 
 def process_row(pool: ConnectionPool, mistral_client: Mistral, openrouter_client: OpenAI, prompts: dict,
-                expert: str, row: dict, lookup_enabled: bool, redo_changed: bool) -> tuple[list[dict], float]:
+                expert: str, row: dict, lookup_enabled: bool, redo_changed: bool,
+                steps=NO_STEPS) -> tuple[list[dict], float]:
     """Run one input row end to end. Returns (output rows, dollars spent on this row).
 
     Never raises, a failure becomes an output row with the error. A cache hit costs 0.0, unless the
     row was cached with lookup off and lookup is now on, then only the lookup is paid for. A row made
     with another version of the prompt is extracted again only when redo_changed is set.
+
+    steps records each finished step; NoSteps, the default, records nothing.
     """
 
     row_index = row["row_index"]
     url = row[COMPLAINT_LINK_COLUMN].strip()
 
+    started = time.monotonic()
+    started_at = now_utc()
     cached, error = load_extract(pool, expert, url)
+    duration = elapsed_ms(started)
     if error:
         logging.warning(f"row {row_index}: could not read the cache, processing again: {error}")
     if cached:
-        if row_status(cached, prompts["expert_version"], lookup_enabled,
-                      prompts["lookup_rule"]) != "prompt changed" or not redo_changed:
-            return use_cached(pool, openrouter_client, prompts, expert, row, cached, lookup_enabled)
+        changed = row_status(cached, prompts["expert_version"], lookup_enabled,
+                             prompts["lookup_rule"]) == "prompt changed"
+        if not changed or not redo_changed:
+            steps.record("cache", "ok", started_at, duration, 0.0, "saved answer used")
+            return use_cached(pool, openrouter_client, prompts, expert, row, cached, lookup_enabled,
+                              steps=steps)
+        steps.record("cache", "skipped", started_at, duration, 0.0, "prompt changed")
         logging.info(f"row {row_index}: prompt changed since {cached.get('prompt_version')}, extracting again")
+    else:
+        steps.record("cache", "skipped", started_at, duration, 0.0, "no saved answer")
 
-    pdf_result = get_text(pool, mistral_client, row_index, url)
+    pdf_result = get_text(pool, mistral_client, row_index, url, steps=steps)
     cost = pdf_result["cost"]
     if pdf_result["error"]:
         logging.error(f"row {row_index}: {pdf_result['error']}")
         return (build_output_rows(expert, row, COMPLAINT_LINK_COLUMN, pdf_result, None, None), cost)
     logging.info(f"row {row_index}: {pdf_result['source']} text, {len(pdf_result['text'])} chars")
 
+    started = time.monotonic()
+    started_at = now_utc()
     extract, extract_cost, error = extract_case(openrouter_client, prompts["expert"], pdf_result["text"], row_index)
+    duration = elapsed_ms(started)
     cost += extract_cost
     if error:
+        steps.record("extract", "failed", started_at, duration, extract_cost, error)
         logging.error(f"row {row_index}: extract: {error} (${cost:.4f} spent)")
         return (build_output_rows(expert, row, COMPLAINT_LINK_COLUMN, pdf_result, None, error), cost)
+    steps.record("extract", "ok", started_at, duration, extract_cost,
+                 f"{extract.get('expert_fit')}, {len(extract['attorneys'])} attorneys")
     extract = correct_extract(extract, row_index, prompts["oneliner_rules"])
     logging.info(f"row {row_index}: {extract.get('expert_fit')}, {len(extract['attorneys'])} attorneys")
     if extract["extract_warning"]:
@@ -228,7 +263,8 @@ def process_row(pool: ConnectionPool, mistral_client: Mistral, openrouter_client
 
     entry = {"url": url, "expert": expert, "prompt_version": prompts["expert_version"],
              "source": pdf_result["source"], "cost": cost, "extract": extract}
-    extract, lookup_cost = lookup_and_cache(pool, openrouter_client, prompts, row_index, entry, lookup_enabled)
+    extract, lookup_cost = lookup_and_cache(pool, openrouter_client, prompts, row_index, entry, lookup_enabled,
+                                            steps=steps)
     cost += lookup_cost
 
     logging.info(f"row {row_index}: cost ${cost:.4f}")

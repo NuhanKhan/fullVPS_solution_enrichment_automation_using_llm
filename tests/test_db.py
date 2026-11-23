@@ -1,5 +1,6 @@
 import os
 import unittest
+from decimal import Decimal
 
 from psycopg.errors import UniqueViolation
 from psycopg_pool import ConnectionPool
@@ -12,9 +13,57 @@ TEST_DB_POOL_SIZE = 2
 BAD_DB_URL = "postgresql://nobody:nothing@127.0.0.1:1/nothing"  # port 1 is never open
 BAD_DB_TIMEOUT = 1  # seconds to wait before the pool gives up
 
-DROP_TABLES = "DROP TABLE IF EXISTS jobs, runs, ocr_texts, extracts CASCADE"
+DROP_TABLES = "DROP TABLE IF EXISTS job_steps, jobs, runs, ocr_texts, extracts CASCADE"
 
-SCHEMA_TABLES = {"extracts", "ocr_texts", "runs", "jobs"}
+SCHEMA_TABLES = {"extracts", "ocr_texts", "runs", "jobs", "job_steps"}
+
+# The schema before job_steps and jobs.attempts existed. A real database still has these tables.
+OLD_SCHEMA = """
+CREATE TABLE IF NOT EXISTS extracts (
+    expert text NOT NULL,
+    url text NOT NULL,
+    prompt_version text,
+    source text,
+    cost numeric,
+    email_lookup boolean,
+    extract jsonb,
+    created_at timestamptz NOT NULL DEFAULT now(),
+    used_at timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (expert, url)
+);
+CREATE TABLE IF NOT EXISTS ocr_texts (
+    url text PRIMARY KEY,
+    text text,
+    cost numeric,
+    created_at timestamptz NOT NULL DEFAULT now(),
+    used_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE TABLE IF NOT EXISTS runs (
+    id bigserial PRIMARY KEY,
+    sheet_id text,
+    input_tab text,
+    output_tab text,
+    expert text,
+    settings jsonb,
+    status text CHECK (status IN ('running', 'finished', 'stopped')),
+    created_at timestamptz NOT NULL DEFAULT now(),
+    finished_at timestamptz
+);
+CREATE TABLE IF NOT EXISTS jobs (
+    id bigserial PRIMARY KEY,
+    run_id bigint REFERENCES runs (id),
+    row_index int,
+    input_row jsonb,
+    status text NOT NULL DEFAULT 'queued' CHECK (status IN ('queued', 'working', 'done')),
+    output_rows jsonb,
+    cost numeric NOT NULL DEFAULT 0,
+    error text,
+    started_at timestamptz,
+    finished_at timestamptz,
+    UNIQUE (run_id, row_index)
+);
+CREATE INDEX IF NOT EXISTS jobs_run_id_status_idx ON jobs (run_id, status);
+"""
 
 
 def table_names(pool: ConnectionPool) -> set[str]:
@@ -50,14 +99,14 @@ class TestApplySchema(unittest.TestCase):
     def tearDown(self):
         self.pool.close()
 
-    def test_apply_schema_creates_the_four_tables(self):
+    def test_apply_schema_creates_the_five_tables(self):
         applied, error = apply_schema(self.pool)
 
         self.assertIsNone(error)
         self.assertTrue(applied)
         self.assertEqual(table_names(self.pool), SCHEMA_TABLES)
 
-    def test_apply_schema_twice_is_harmless(self):
+    def test_schema_can_be_applied_twice(self):
         first, error = apply_schema(self.pool)
         self.assertIsNone(error)
         self.assertTrue(first)
@@ -67,6 +116,48 @@ class TestApplySchema(unittest.TestCase):
         self.assertIsNone(error)
         self.assertTrue(second)
         self.assertEqual(table_names(self.pool), SCHEMA_TABLES)
+        self.assertEqual(column_names(self.pool, "job_steps"), [
+            "id", "run_id", "job_id", "attempt", "step", "status",
+            "started_at", "duration_ms", "cost", "detail",
+        ])
+
+    def test_schema_applies_to_an_old_database_and_keeps_rows(self):
+        with self.pool.connection() as conn:
+            conn.execute(OLD_SCHEMA)
+            run_id = conn.execute(
+                "INSERT INTO runs (sheet_id, input_tab, output_tab, expert, status) "
+                "VALUES ('sheet', 'Input', 'Output', 'expert', 'running') RETURNING id"
+            ).fetchone()[0]
+            conn.execute(
+                "INSERT INTO jobs (run_id, row_index, input_row, status, cost) "
+                "VALUES (%s, 2, %s, 'done', 0.5)",
+                (run_id, "{}"),
+            )
+
+        applied, error = apply_schema(self.pool)
+
+        self.assertIsNone(error)
+        self.assertTrue(applied)
+        self.assertEqual(table_names(self.pool), SCHEMA_TABLES)
+        with self.pool.connection() as conn:
+            runs = conn.execute("SELECT id, expert, status FROM runs").fetchall()
+            jobs = conn.execute(
+                "SELECT run_id, row_index, status, cost, attempts FROM jobs"
+            ).fetchall()
+        self.assertEqual(runs, [(run_id, "expert", "running")])
+        self.assertEqual(len(jobs), 1)
+        self.assertEqual(jobs[0][:4], (run_id, 2, "done", Decimal("0.5")))
+        self.assertEqual(jobs[0][4], 0)
+
+    def test_job_steps_has_exactly_the_planned_columns(self):
+        apply_schema(self.pool)
+
+        columns = column_names(self.pool, "job_steps")
+
+        self.assertEqual(columns, [
+            "id", "run_id", "job_id", "attempt", "step", "status",
+            "started_at", "duration_ms", "cost", "detail",
+        ])
 
     def test_extracts_has_exactly_the_planned_columns(self):
         apply_schema(self.pool)
@@ -78,13 +169,13 @@ class TestApplySchema(unittest.TestCase):
             "extract", "created_at", "used_at",
         ])
 
-    def test_apply_schema_then_list_tables_names_the_four_tables(self):
+    def test_apply_schema_then_list_tables_names_the_five_tables(self):
         apply_schema(self.pool)
 
         tables, error = list_tables(self.pool)
 
         self.assertIsNone(error)
-        self.assertEqual(tables, ["extracts", "jobs", "ocr_texts", "runs"])
+        self.assertEqual(tables, ["extracts", "job_steps", "jobs", "ocr_texts", "runs"])
 
 
 @unittest.skipUnless(TEST_DATABASE_URL, "TEST_DATABASE_URL is not set")

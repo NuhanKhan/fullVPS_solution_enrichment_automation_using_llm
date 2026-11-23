@@ -1,13 +1,431 @@
+import json
+import os
 import unittest
+from types import SimpleNamespace
+from unittest.mock import patch
 
+from psycopg_pool import ConnectionPool
+
+from enrichment.config import MISTRAL_OCR_COST_PER_PAGE
+from enrichment.db import apply_schema
 from enrichment.pipeline import (
+    process_row,
+    row_error,
     row_failed,
     row_warned,
     select_rows,
     should_process,
 )
+from enrichment.steps import NoSteps, StepRecorder
+from enrichment.store import save_extract, save_ocr_text
+
+TEST_DATABASE_URL = os.getenv("TEST_DATABASE_URL")
+
+TEST_DB_POOL_SIZE = 4
+
+DROP_TABLES = "DROP TABLE IF EXISTS job_steps, jobs, runs, ocr_texts, extracts CASCADE"
 
 LINK = "Complaint Link"
+EXPERT = "expert-a"
+URL = "https://example.com/complaint.pdf"
+COST_PER_CALL = 0.01
+
+NATIVE_BYTES = b"%PDF-1.7 " + b"x" * 2048
+NATIVE_TEXT = "word " * 200  # 1,000 chars over 2 pages, enough for no OCR
+NATIVE_PAGES = 2
+
+ONELINER_RULES = {
+    "openers": ["I came across", "I stumbled upon"],
+    "tail": "and wanted to connect about expert review.",
+    "generic_issue": "the issues alleged",
+    "generic_suits": ["other", "non_relevant_case"],
+}
+
+PROMPTS = {
+    "expert": "{{pdf_text}} opener {{opener_number}}",
+    "expert_version": "v1",
+    "lookup_system": "look up the email",
+    "lookup_user": "{{first_name}} {{last_name}} {{firm}} {{address}} {{phone}}",
+    "lookup_rule": {"field": "expert_fit", "values": ["strong_fit", "possible_fit"]},
+    "oneliner_rules": ONELINER_RULES,
+}
+
+EXTRACT_REPLY = {
+    "attorneys": [
+        {"first_name": "Ann", "last_name": "Lee", "email": "ann@example.com",
+         "phone": "", "address": ""},
+    ],
+    "case_name_short": "A v B",
+    "summary": "A short summary.",
+    "expert_fit": "not_fit",
+    "outreach_one_liner": "An opening line.",
+}
+
+STRONG_NO_EMAIL_REPLY = {
+    "attorneys": [
+        {"first_name": "Bo", "last_name": "Li", "email": None, "phone": "", "address": ""},
+    ],
+    "plaintiff_firm": "Ruiz LLP",
+    "case_name_short": "A v B",
+    "summary": "A short summary.",
+    "expert_fit": "strong_fit",
+    "outreach_one_liner": "An opening line.",
+}
+
+LOOKUP_FOUND = {"emails": ["bo@ruizlaw.com"]}
+
+
+class FakeUsage:
+
+    def __init__(self, cost: float):
+        self.cost = cost
+
+
+class FakeMessage:
+
+    def __init__(self, content: str):
+        self.content = content
+
+
+class FakeChoice:
+
+    def __init__(self, content: str):
+        self.message = FakeMessage(content)
+
+
+class FakeResponse:
+
+    def __init__(self, content: str, cost: float):
+        self.choices = [FakeChoice(content)]
+        self.usage = FakeUsage(cost)
+
+
+class FakeCompletions:
+    """An extract call asks for JSON mode, the email lookup does not, so one fake serves both."""
+
+    def __init__(self, extract_reply: dict, lookup_reply: dict | None = None, cost: float = COST_PER_CALL):
+        self.extract_reply = extract_reply
+        self.lookup_reply = lookup_reply if lookup_reply is not None else {"emails": []}
+        self.cost = cost
+        self.calls = 0
+
+    def create(self, **kwargs) -> FakeResponse:
+        self.calls += 1
+        if "response_format" in kwargs:
+            return FakeResponse(json.dumps(self.extract_reply), self.cost)
+        return FakeResponse(json.dumps(self.lookup_reply), self.cost)
+
+
+class FakeOpenRouter:
+
+    def __init__(self, extract_reply: dict = EXTRACT_REPLY, lookup_reply: dict | None = None,
+                 cost: float = COST_PER_CALL):
+        completion = FakeCompletions(extract_reply, lookup_reply, cost)
+        self.chat = SimpleNamespace(completions=completion)
+
+    @property
+    def calls(self) -> int:
+        return self.chat.completions.calls
+
+
+class RecordedSteps:
+    """Stands in for StepRecorder, keeps every call in order."""
+
+    def __init__(self):
+        self.steps = []
+
+    def record(self, step: str, status: str, started_at, duration_ms: int, cost: float, detail: str) -> None:
+        self.steps.append({
+            "step": step,
+            "status": status,
+            "started_at": started_at,
+            "duration_ms": duration_ms,
+            "cost": cost,
+            "detail": detail,
+        })
+
+    def names(self) -> list[str]:
+        return [step["step"] for step in self.steps]
+
+    def statuses(self) -> list[str]:
+        return [step["status"] for step in self.steps]
+
+    def details(self) -> list[str]:
+        return [step["detail"] for step in self.steps]
+
+
+@unittest.skipUnless(TEST_DATABASE_URL, "TEST_DATABASE_URL is not set")
+class TestProcessRowSteps(unittest.TestCase):
+
+    def setUp(self):
+        self.pool = ConnectionPool(TEST_DATABASE_URL, min_size=1, max_size=TEST_DB_POOL_SIZE, open=False)
+        self.pool.open()
+        self.pool.wait()
+        with self.pool.connection() as conn:
+            conn.execute(DROP_TABLES)
+        applied, error = apply_schema(self.pool)
+        self.assertIsNone(error)
+        self.assertTrue(applied)
+        self.steps = RecordedSteps()
+
+        patchers = [
+            patch("enrichment.pdf_text.download_pdf", side_effect=self.download_pdf),
+            patch("enrichment.pdf_text.extract_native_text", side_effect=self.extract_native_text),
+        ]
+        for patcher in patchers:
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def tearDown(self):
+        self.pool.close()
+
+    def download_pdf(self, url: str) -> tuple[bytes | None, str | None]:
+        return (NATIVE_BYTES, None)
+
+    def extract_native_text(self, pdf_bytes: bytes) -> tuple[str | None, int, str | None]:
+        return (NATIVE_TEXT, NATIVE_PAGES, None)
+
+    def row(self) -> dict:
+        return {"row_index": 2, LINK: URL}
+
+    def process(self, lookup_enabled: bool = False, openrouter: FakeOpenRouter | None = None,
+                steps=None) -> tuple[list[dict], float]:
+        if openrouter is None:
+            openrouter = FakeOpenRouter()
+        if steps is None:
+            steps = NoSteps()
+        return process_row(self.pool, None, openrouter, PROMPTS, EXPERT, self.row(),
+                           lookup_enabled, False, steps=steps)
+
+    def clear_store(self) -> None:
+        with self.pool.connection() as conn:
+            conn.execute("DELETE FROM extracts")
+            conn.execute("DELETE FROM ocr_texts")
+
+    def test_native_row_records_cache_download_native_extract_in_order(self):
+        output_rows, cost = self.process(steps=self.steps)
+
+        self.assertEqual(self.steps.names(), ["cache", "download", "native_text", "extract"])
+        self.assertEqual(self.steps.statuses(), ["skipped", "ok", "ok", "ok"])
+        self.assertEqual(self.steps.details(), [
+            "no saved answer", "2 KB", "2 pages, 1,000 chars", "not_fit, 1 attorneys",
+        ])
+        self.assertEqual(output_rows[0]["row_index"], 2)
+        self.assertAlmostEqual(cost, COST_PER_CALL)
+
+    def test_scanned_row_records_ocr_with_its_cost(self):
+        def short_native_text(pdf_bytes: bytes) -> tuple[str | None, int, str | None]:
+            return ("short", 1, None)
+
+        def scan(client, pdf_bytes: bytes) -> tuple[str | None, int, str | None]:
+            return ("scan text", 3, None)
+
+        with patch("enrichment.pdf_text.extract_native_text", side_effect=short_native_text), \
+                patch("enrichment.pdf_text.ocr_pdf", side_effect=scan):
+            _, cost = self.process(steps=self.steps)
+
+        self.assertEqual(self.steps.names(), ["cache", "download", "native_text", "ocr", "extract"])
+        ocr = self.steps.steps[3]
+        self.assertEqual(ocr["status"], "ok")
+        self.assertEqual(ocr["detail"], "3 pages, 9 chars")
+        self.assertAlmostEqual(ocr["cost"], 3 * MISTRAL_OCR_COST_PER_PAGE)
+        self.assertAlmostEqual(cost, 3 * MISTRAL_OCR_COST_PER_PAGE + COST_PER_CALL)
+
+    def test_reused_ocr_text_is_skipped_and_free(self):
+        saved, error = save_ocr_text(self.pool, URL, "stored scan text", 0.02)
+        self.assertIsNone(error)
+        self.assertTrue(saved)
+
+        def must_not_download(client, url: str, steps=None) -> dict:
+            raise AssertionError("a saved OCR text must not be downloaded again")
+
+        with patch("enrichment.pipeline.get_pdf_text", side_effect=must_not_download):
+            _, cost = self.process(steps=self.steps)
+
+        self.assertEqual(self.steps.names(), ["cache", "ocr", "extract"])
+        ocr = self.steps.steps[1]
+        self.assertEqual(ocr["status"], "skipped")
+        self.assertEqual(ocr["detail"], "saved text reused")
+        self.assertEqual(float(ocr["cost"]), 0.0)
+        self.assertAlmostEqual(cost, COST_PER_CALL)
+
+    def test_saved_answer_records_only_the_cache_step(self):
+        entry = {
+            "url": URL,
+            "expert": EXPERT,
+            "prompt_version": "v1",
+            "source": "native",
+            "cost": COST_PER_CALL,
+            "email_lookup": False,
+            "extract": {"attorneys": [], "expert_fit": "not_fit"},
+        }
+        saved, error = save_extract(self.pool, entry)
+        self.assertIsNone(error)
+        self.assertTrue(saved)
+
+        _, cost = self.process(steps=self.steps)
+
+        self.assertEqual(self.steps.names(), ["cache"])
+        self.assertEqual(self.steps.statuses(), ["ok"])
+        self.assertEqual(self.steps.details(), ["saved answer used"])
+        self.assertEqual(cost, 0.0)
+
+    def test_owed_lookup_on_a_saved_answer_is_recorded(self):
+        entry = {
+            "url": URL,
+            "expert": EXPERT,
+            "prompt_version": "v1",
+            "source": "native",
+            "cost": COST_PER_CALL,
+            "email_lookup": True,
+            "extract": {
+                "attorneys": [{"first_name": "Bo", "last_name": "Li", "email": None}],
+                "plaintiff_firm": "Ruiz LLP",
+                "expert_fit": "strong_fit",
+            },
+        }
+        saved, error = save_extract(self.pool, entry)
+        self.assertIsNone(error)
+        self.assertTrue(saved)
+        openrouter = FakeOpenRouter(lookup_reply=LOOKUP_FOUND)
+
+        _, cost = self.process(lookup_enabled=True, openrouter=openrouter, steps=self.steps)
+
+        self.assertEqual(openrouter.calls, 1)
+        self.assertEqual(self.steps.names(), ["cache", "email_lookup"])
+        lookup = self.steps.steps[1]
+        self.assertEqual(lookup["status"], "ok")
+        self.assertEqual(lookup["detail"], "found, domain matches firm")
+        self.assertAlmostEqual(lookup["cost"], COST_PER_CALL)
+        self.assertAlmostEqual(cost, COST_PER_CALL)
+
+    def test_formsite_link_records_a_failed_download(self):
+        def not_found(url: str) -> tuple[bytes | None, str | None]:
+            return (None, "404 Client Error: Not Found")
+
+        with patch("enrichment.pdf_text.download_pdf", side_effect=not_found):
+            openrouter = FakeOpenRouter()
+            _, cost = self.process(openrouter=openrouter, steps=self.steps)
+
+        self.assertEqual(openrouter.calls, 0)
+        self.assertEqual(self.steps.names(), ["cache", "download"])
+        failed = self.steps.steps[1]
+        self.assertEqual(failed["status"], "failed")
+        self.assertEqual(failed["detail"], "download: 404 Client Error: Not Found")
+        self.assertEqual(cost, 0.0)
+
+    def test_failed_extract_records_its_cost(self):
+        openrouter = FakeOpenRouter(extract_reply={"attorneys": "not a list"})
+
+        _, cost = self.process(openrouter=openrouter, steps=self.steps)
+
+        failed = self.steps.steps[-1]
+        self.assertEqual(failed["step"], "extract")
+        self.assertEqual(failed["status"], "failed")
+        self.assertTrue(failed["detail"].startswith("validate:"))
+        self.assertAlmostEqual(failed["cost"], COST_PER_CALL)
+        self.assertAlmostEqual(cost, COST_PER_CALL)
+
+    def test_each_lookup_is_its_own_step(self):
+        entry = {
+            "url": URL,
+            "expert": EXPERT,
+            "prompt_version": "v1",
+            "source": "native",
+            "cost": 0.0,
+            "email_lookup": True,
+            "extract": {
+                "attorneys": [
+                    {"first_name": "Bo", "last_name": "Li", "email": None},
+                    {"first_name": "Cy", "last_name": "Wu", "email": None},
+                ],
+                "plaintiff_firm": "Ruiz LLP",
+                "expert_fit": "strong_fit",
+            },
+        }
+        saved, error = save_extract(self.pool, entry)
+        self.assertIsNone(error)
+        self.assertTrue(saved)
+        openrouter = FakeOpenRouter(lookup_reply=LOOKUP_FOUND)
+
+        _, cost = self.process(lookup_enabled=True, openrouter=openrouter, steps=self.steps)
+
+        self.assertEqual(openrouter.calls, 2)
+        self.assertEqual(self.steps.names(), ["cache", "email_lookup", "email_lookup"])
+        for lookup in self.steps.steps[1:]:
+            self.assertAlmostEqual(lookup["cost"], COST_PER_CALL)
+        self.assertAlmostEqual(cost, 2 * COST_PER_CALL)
+
+    def test_step_costs_add_up_to_the_job_cost(self):
+        openrouter = FakeOpenRouter(extract_reply=STRONG_NO_EMAIL_REPLY, lookup_reply=LOOKUP_FOUND)
+
+        _, cost = self.process(lookup_enabled=True, openrouter=openrouter, steps=self.steps)
+
+        self.assertEqual(openrouter.calls, 2)
+        recorded = sum(step["cost"] for step in self.steps.steps)
+        self.assertAlmostEqual(recorded, cost)
+        self.assertAlmostEqual(cost, 2 * COST_PER_CALL)
+
+    def test_no_step_detail_holds_a_name_or_email(self):
+        reply = {
+            "attorneys": [
+                {"first_name": "Zelda", "last_name": "Quill",
+                 "email": "zelda.quill@madeupfirm.example", "phone": "", "address": ""},
+                {"first_name": "Bo", "last_name": "Li", "email": None, "phone": "", "address": ""},
+            ],
+            "plaintiff_firm": "Madeupfirm LLP",
+            "case_name_short": "A v B",
+            "summary": "A short summary.",
+            "expert_fit": "strong_fit",
+            "outreach_one_liner": "An opening line.",
+        }
+        openrouter = FakeOpenRouter(extract_reply=reply, lookup_reply={"emails": ["bo@madeupfirm.example"]})
+
+        self.process(lookup_enabled=True, openrouter=openrouter, steps=self.steps)
+
+        details = "\n".join(self.steps.details())
+        for secret in ("Zelda", "Quill", "zelda", "madeupfirm", "Madeupfirm", "@example"):
+            self.assertNotIn(secret, details)
+
+    def test_output_rows_are_identical_with_and_without_recording(self):
+        recorded_rows, recorded_cost = self.process(steps=self.steps)
+        self.clear_store()
+
+        plain_rows, plain_cost = self.process()
+
+        self.assertEqual(recorded_rows, plain_rows)
+        self.assertAlmostEqual(recorded_cost, plain_cost)
+
+    def test_recording_failure_does_not_change_the_row(self):
+        # A recorder whose writes hit a run that does not exist: every insert fails and is swallowed.
+        failing = StepRecorder(self.pool, 999999, 999999, 1)
+        with self.assertLogs(level="WARNING"):
+            failing_rows, failing_cost = self.process(steps=failing)
+        self.clear_store()
+
+        plain_rows, plain_cost = self.process()
+
+        self.assertEqual(failing_rows, plain_rows)
+        self.assertAlmostEqual(failing_cost, plain_cost)
+
+
+class TestRowError(unittest.TestCase):
+
+    def test_row_error_returns_the_download_error(self):
+        rows = [{"download_error": "download: 404", "extract_error": ""}]
+
+        self.assertEqual(row_error(rows), "download: 404")
+
+    def test_row_error_returns_the_extract_error(self):
+        rows = [{"download_error": "", "extract_error": "llm: timeout"}]
+
+        self.assertEqual(row_error(rows), "llm: timeout")
+
+    def test_row_error_is_none_when_only_a_warning_is_set(self):
+        rows = [{"download_error": "", "extract_error": "", "extract_warning": "blank one-liner"}]
+
+        self.assertIsNone(row_error(rows))
+
 
 
 def row(index, link):

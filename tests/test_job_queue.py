@@ -25,7 +25,7 @@ TEST_DB_POOL_SIZE = 12
 BAD_DB_URL = "postgresql://nobody:nothing@127.0.0.1:1/nothing"  # port 1 is never open
 BAD_DB_TIMEOUT = 0.5  # seconds to wait before the pool gives up
 
-DROP_TABLES = "DROP TABLE IF EXISTS jobs, runs, ocr_texts, extracts CASCADE"
+DROP_TABLES = "DROP TABLE IF EXISTS job_steps, jobs, runs, ocr_texts, extracts CASCADE"
 
 WORKER_COUNT = 8
 JOB_COUNT = 50
@@ -117,6 +117,27 @@ class TestQueue(unittest.TestCase):
         self.assertIsNone(second_error)
         self.assertEqual(first["row_index"], 2)
         self.assertEqual(second["row_index"], 3)
+
+    def test_claim_counts_attempts(self):
+        self.add_rows(1)
+
+        job, error = claim_job(self.pool, self.run_id)
+
+        self.assertIsNone(error)
+        self.assertEqual(job["run_id"], self.run_id)
+        self.assertEqual(job["attempt"], 1)
+
+    def test_requeued_job_gets_the_next_attempt(self):
+        self.add_rows(1)
+        first, _ = claim_job(self.pool, self.run_id)
+        requeue_working(self.pool, self.run_id)
+
+        second, error = claim_job(self.pool, self.run_id)
+
+        self.assertIsNone(error)
+        self.assertEqual(second["id"], first["id"])
+        self.assertEqual(first["attempt"], 1)
+        self.assertEqual(second["attempt"], 2)
 
     def test_claim_returns_none_when_queue_is_empty(self):
         job, error = claim_job(self.pool, self.run_id)

@@ -11,6 +11,7 @@ from psycopg_pool import ConnectionPool
 from enrichment import pipeline
 from enrichment.job_queue import claim_job, finish_job, finish_run, run_progress
 from enrichment.run_lock import acquire_run_lock, release_run_lock
+from enrichment.steps import StepRecorder
 
 PROGRESS_EVERY_JOBS = 25
 
@@ -136,10 +137,11 @@ def run_workers(pool: ConnectionPool, mistral_client: Mistral, openrouter_client
                     return
 
                 row_index = job["row_index"]
+                recorder = StepRecorder(pool, job["run_id"], job["id"], job["attempt"])
                 try:
                     output_rows, cost = pipeline.process_row(
                         pool, mistral_client, openrouter_client, prompts, expert,
-                        job["input_row"], lookup_enabled, redo_changed,
+                        job["input_row"], lookup_enabled, redo_changed, steps=recorder,
                     )
                 # One buggy row must not stop the other workers.
                 except Exception:
@@ -153,7 +155,8 @@ def run_workers(pool: ConnectionPool, mistral_client: Mistral, openrouter_client
                     report_progress(processed, spent)
                     continue
 
-                _, finish_error = finish_job(pool, job["id"], output_rows, cost, None)
+                _, finish_error = finish_job(pool, job["id"], output_rows, cost,
+                                             pipeline.row_error(output_rows))
                 if finish_error:
                     logging.error(f"row {row_index}: {finish_error}")
                 processed, spent = count_output(output_rows, cost)
