@@ -447,6 +447,31 @@ class TestProcessRowSteps(unittest.TestCase):
             self.assertAlmostEqual(lookup["cost"], COST_PER_CALL)
         self.assertAlmostEqual(cost, 2 * COST_PER_CALL)
 
+    def test_ai_steps_carry_who_answered(self):
+        # Through process_row: the recorder alone cannot tell whether the pipeline hands it the meta
+        reply = {"attorneys": [{"first_name": "Bo", "last_name": "Li", "email": None}],
+                 "plaintiff_firm": "Ruiz LLP", "expert_fit": "strong_fit",
+                 "outreach_one_liner": "An opening line that is long enough."}
+        openrouter = FakeOpenRouter(extract_reply=reply, lookup_reply=LOOKUP_FOUND)
+
+        self.process(lookup_enabled=True, openrouter=openrouter, steps=self.steps)
+
+        answered = {}
+        for step in self.steps.steps:
+            answered.setdefault(step["step"], set()).add((step["meta"] or {}).get("provider", ""))
+        self.assertEqual(answered["extract"], {"CoreWeave"})
+        self.assertEqual(answered["email_lookup"], {"Perplexity"})
+        self.assertEqual(answered["download"], {""})
+
+    def test_failed_ai_steps_carry_who_answered(self):
+        openrouter = FakeOpenRouter(extract_content="", finish_reason="length")
+
+        self.process(lookup_enabled=True, openrouter=openrouter, steps=self.steps)
+
+        extract = [step for step in self.steps.steps if step["step"] == "extract"]
+        self.assertEqual(extract[0]["status"], "failed")
+        self.assertEqual(extract[0]["meta"]["provider"], "CoreWeave")
+
     def test_step_costs_add_up_to_the_job_cost(self):
         openrouter = FakeOpenRouter(extract_reply=STRONG_NO_EMAIL_REPLY, lookup_reply=LOOKUP_FOUND)
 
