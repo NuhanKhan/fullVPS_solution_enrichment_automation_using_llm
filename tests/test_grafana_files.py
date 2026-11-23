@@ -158,6 +158,144 @@ class TestDashboardJson(unittest.TestCase):
                     self.assertIn(identifier, VIEWS, f"{name}: query reads {identifier}")
 
 
+def variable_named(dashboard: dict, name: str) -> dict:
+    for variable in dashboard["templating"]["list"]:
+        if variable["name"] == name:
+            return variable
+    return {}
+
+
+class TestDataSource(unittest.TestCase):
+
+    def test_database_is_named_where_the_browser_looks_for_it(self):
+        # The browser refuses to send any query when jsonData.database is missing, while the health
+        # check and the query API still work: every panel says "No data" and no request is made.
+        text = DATASOURCE_FILE.read_text(encoding="utf-8")
+        json_data = text.split("jsonData:")[-1]
+        self.assertIn("database: $__env{POSTGRES_DB}", json_data)
+
+
+class TestDashboardDefaults(unittest.TestCase):
+    """What a person sees on opening a screen, before choosing anything."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.dashboards = load_dashboards()
+
+    def test_choices_keep_the_order_of_their_query(self):
+        # Grafana sorts as text when asked to sort: run 9 came before run 23, so a screen opened
+        # on an old run without steps. Sort 0 keeps the order of the SQL.
+        for name in ("run.json", "complaint.json"):
+            for variable in self.dashboards[name]["templating"]["list"]:
+                if variable["type"] == "query":
+                    self.assertEqual(variable["sort"], 0, f"{name}: {variable['name']}")
+
+    def test_run_choice_starts_with_the_newest_run_and_names_it(self):
+        for name in ("run.json", "complaint.json"):
+            query = variable_named(self.dashboards[name], "run")["query"]
+            self.assertIn("ORDER BY run_id DESC", query)
+            self.assertIn('"__text"', query)
+            self.assertIn('"__value"', query)
+
+    def test_choices_do_not_use_grafanas_own_all(self):
+        # Grafana's "All" puts every value into the SQL ('a','b' = 'all'), which is a syntax error.
+        # The queries have their own 'all'.
+        for name, dashboard in self.dashboards.items():
+            for variable in dashboard.get("templating", {}).get("list", []):
+                self.assertFalse(variable.get("includeAll"), f"{name}: {variable['name']}")
+                self.assertFalse(variable.get("multi"), f"{name}: {variable['name']}")
+
+    def test_every_target_is_a_plain_sql_query(self):
+        for name, dashboard in self.dashboards.items():
+            for panel in all_panels(dashboard):
+                for target in panel.get("targets", []):
+                    self.assertIs(target.get("rawQuery"), True, f"{name}: {panel['title']}")
+                    self.assertEqual(target.get("editorMode"), "code", f"{name}: {panel['title']}")
+
+    def test_time_series_panels_ask_for_time_series(self):
+        for name, dashboard in self.dashboards.items():
+            for panel in all_panels(dashboard):
+                if panel["type"] == "timeseries":
+                    for target in panel["targets"]:
+                        self.assertEqual(target["format"], "time_series", f"{name}: {panel['title']}")
+
+    def test_lists_that_are_often_empty_say_so_in_words(self):
+        for panel in all_panels(self.dashboards["now.json"]):
+            if panel["type"] == "table" and panel["title"] != "Latest runs":
+                self.assertTrue(panel["fieldConfig"]["defaults"].get("noValue"), panel["title"])
+
+    def test_cost_per_day_is_drawn_as_bars(self):
+        # A line needs two days: with one day of data the chart was empty without saying so
+        for panel in all_panels(self.dashboards["trends.json"]):
+            if panel["type"] == "timeseries":
+                self.assertEqual(panel["fieldConfig"]["defaults"]["custom"]["drawStyle"], "bars")
+
+    def test_the_first_screen_lists_the_latest_runs_with_a_link(self):
+        panels = [panel for panel in all_panels(self.dashboards["now.json"]) if panel["title"] == "Latest runs"]
+        self.assertEqual(len(panels), 1)
+        self.assertIn("ORDER BY run_id DESC", panels[0]["targets"][0]["rawSql"])
+        self.assertIn("/d/run?var-run=", json.dumps(panels[0]))
+
+
+@unittest.skipUnless(TEST_DATABASE_URL, "TEST_DATABASE_URL is not set")
+class TestDashboardDefaultsOnData(unittest.TestCase):
+
+    def setUp(self):
+        self.pool = ConnectionPool(TEST_DATABASE_URL, min_size=1, max_size=TEST_DB_POOL_SIZE, open=False)
+        self.pool.open()
+        self.pool.wait()
+        self.addCleanup(self.pool.close)
+        with self.pool.connection() as conn:
+            conn.execute(DROP_TABLES)
+        _, error = apply_schema(self.pool)
+        self.assertIsNone(error)
+        self.dashboards = load_dashboards()
+
+    def add_run(self, fit: str | None) -> int:
+        with self.pool.connection() as conn:
+            run_id = conn.execute("INSERT INTO runs (expert, status) VALUES ('expert-a', 'finished') RETURNING id").fetchone()[0]
+            conn.execute("INSERT INTO jobs (run_id, row_index, status, output_rows, input_row) "
+                         "VALUES (%s, 2, 'done', %s, '{}')",
+                         (run_id, json.dumps([{"expert_fit": fit, "case_name_short": "A v B"}])))
+        return run_id
+
+    def rows(self, sql: str) -> list:
+        with self.pool.connection() as conn:
+            return conn.execute(sql).fetchall()
+
+    def test_newest_run_comes_first_also_after_run_nine(self):
+        for _ in range(11):
+            last = self.add_run("strong_fit")
+        query = variable_named(self.dashboards["run.json"], "run")["query"]
+        self.assertEqual(self.rows(query)[0][0], last)
+        self.assertEqual(last, 11)
+
+    def test_fit_choice_starts_with_all_also_without_fit_labels(self):
+        query = variable_named(self.dashboards["run.json"], "fit")["query"]
+        with_fit = self.add_run("strong_fit")
+        without_fit = self.add_run(None)
+        self.assertEqual([row[0] for row in self.rows(query.replace("${run}", str(with_fit)))], ["all", "strong_fit"])
+        self.assertEqual([row[0] for row in self.rows(query.replace("${run}", str(without_fit)))], ["all"])
+
+    def test_default_choices_show_every_complaint_of_the_run(self):
+        run_id = self.add_run(None)
+        table = next(p for p in all_panels(self.dashboards["run.json"]) if p["type"] == "table")
+        sql = table["targets"][0]["rawSql"].replace("${run}", str(run_id))
+        sql = sql.replace("${status:sqlstring}", "'all'").replace("${fit:sqlstring}", "'all'")
+        self.assertEqual(len(self.rows(sql)), 1)
+
+    def test_stat_panels_with_text_show_all_fields(self):
+        # An empty "fields" means numbers only, so a text value is drawn as "No data"
+        with self.pool.connection() as conn:
+            for name, dashboard in self.dashboards.items():
+                for panel in all_panels(dashboard):
+                    if panel["type"] != "stat":
+                        continue
+                    cursor = conn.execute(substituted_sql(panel["targets"][0]["rawSql"]))
+                    if any(column.type_display in ("text", "varchar") for column in cursor.description):
+                        self.assertEqual(panel["options"]["reduceOptions"]["fields"], "/.*/", f"{name}: {panel['title']}")
+
+
 class TestDashboardQueries(unittest.TestCase):
 
     @unittest.skipUnless(TEST_DATABASE_URL, "TEST_DATABASE_URL is not set")

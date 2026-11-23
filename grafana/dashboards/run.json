@@ -2,22 +2,30 @@
   "uid": "run",
   "title": "One run",
   "description": "Totals, cost and every complaint of one run. Click a row number to open its steps.",
-  "tags": ["enrichment"],
+  "tags": [
+    "enrichment"
+  ],
   "timezone": "browser",
   "schemaVersion": 39,
   "version": 1,
   "refresh": "10s",
-  "time": {"from": "now-24h", "to": "now"},
+  "time": {
+    "from": "now-24h",
+    "to": "now"
+  },
   "templating": {
     "list": [
       {
         "name": "run",
         "label": "Run",
         "type": "query",
-        "datasource": {"type": "postgres", "uid": "enrichment"},
-        "query": "SELECT run_id FROM v_runs ORDER BY run_id DESC",
+        "datasource": {
+          "type": "postgres",
+          "uid": "enrichment"
+        },
+        "query": "SELECT run_id AS \"__value\", run_id || ' - ' || coalesce(board_label, expert, '') || ' (' || jobs_total || ' rows, ' || state || ')' AS \"__text\" FROM v_runs ORDER BY run_id DESC",
         "refresh": 1,
-        "sort": 2,
+        "sort": 0,
         "includeAll": false,
         "multi": false
       },
@@ -26,7 +34,10 @@
         "label": "Status",
         "type": "custom",
         "query": "all,queued,working,done,failed",
-        "current": {"text": "all", "value": "all"},
+        "current": {
+          "text": "all",
+          "value": "all"
+        },
         "includeAll": false,
         "multi": false
       },
@@ -34,13 +45,19 @@
         "name": "fit",
         "label": "Fit",
         "type": "query",
-        "datasource": {"type": "postgres", "uid": "enrichment"},
-        "query": "SELECT DISTINCT expert_fit FROM v_jobs WHERE run_id = ${run} AND expert_fit <> '' ORDER BY expert_fit",
+        "datasource": {
+          "type": "postgres",
+          "uid": "enrichment"
+        },
+        "query": "SELECT fit FROM (SELECT 'all' AS fit, 0 AS pos UNION ALL SELECT DISTINCT expert_fit, 1 FROM v_jobs WHERE run_id = ${run} AND expert_fit <> '') AS choices ORDER BY pos, fit",
         "refresh": 1,
-        "sort": 1,
-        "includeAll": true,
-        "allValue": "all",
-        "multi": false
+        "sort": 0,
+        "includeAll": false,
+        "multi": false,
+        "current": {
+          "text": "all",
+          "value": "all"
+        }
       }
     ]
   },
@@ -49,19 +66,93 @@
       "id": 1,
       "type": "stat",
       "title": "Complaints",
-      "datasource": {"type": "postgres", "uid": "enrichment"},
-      "gridPos": {"h": 4, "w": 12, "x": 0, "y": 0},
+      "datasource": {
+        "type": "postgres",
+        "uid": "enrichment"
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 12,
+        "x": 0,
+        "y": 0
+      },
       "targets": [
         {
           "refId": "A",
           "format": "table",
-          "datasource": {"type": "postgres", "uid": "enrichment"},
-          "rawSql": "SELECT jobs_total, jobs_done, jobs_working, jobs_queued, jobs_failed, percent_done FROM v_runs WHERE run_id = ${run}"
+          "datasource": {
+            "type": "postgres",
+            "uid": "enrichment"
+          },
+          "rawSql": "SELECT jobs_total, jobs_done, jobs_working, jobs_queued, jobs_failed, percent_done FROM v_runs WHERE run_id = ${run}",
+          "rawQuery": true,
+          "editorMode": "code"
         }
       ],
-      "fieldConfig": {"defaults": {"unit": "short", "decimals": 0}, "overrides": []},
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "decimals": 0
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "percent_done"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "percent"
+              },
+              {
+                "id": "thresholds",
+                "value": {
+                  "mode": "absolute",
+                  "steps": [
+                    {
+                      "color": "green",
+                      "value": null
+                    }
+                  ]
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "jobs_failed"
+            },
+            "properties": [
+              {
+                "id": "thresholds",
+                "value": {
+                  "mode": "absolute",
+                  "steps": [
+                    {
+                      "color": "green",
+                      "value": null
+                    },
+                    {
+                      "color": "red",
+                      "value": 1
+                    }
+                  ]
+                }
+              }
+            ]
+          }
+        ]
+      },
       "options": {
-        "reduceOptions": {"calcs": ["lastNotNull"], "fields": "/.*/", "values": false},
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "/.*/",
+          "values": false
+        },
         "colorMode": "value",
         "graphMode": "none",
         "justifyMode": "auto",
@@ -73,20 +164,45 @@
       "id": 2,
       "type": "stat",
       "title": "Cost (USD)",
-      "datasource": {"type": "postgres", "uid": "enrichment"},
+      "datasource": {
+        "type": "postgres",
+        "uid": "enrichment"
+      },
       "description": "jobs_cost is what the finished rows recorded; steps_cost adds the steps of rows that were killed before they could finish.",
-      "gridPos": {"h": 4, "w": 12, "x": 12, "y": 0},
+      "gridPos": {
+        "h": 4,
+        "w": 12,
+        "x": 12,
+        "y": 0
+      },
       "targets": [
         {
           "refId": "A",
           "format": "table",
-          "datasource": {"type": "postgres", "uid": "enrichment"},
-          "rawSql": "SELECT jobs_cost, steps_cost FROM v_runs WHERE run_id = ${run}"
+          "datasource": {
+            "type": "postgres",
+            "uid": "enrichment"
+          },
+          "rawSql": "SELECT jobs_cost, steps_cost FROM v_runs WHERE run_id = ${run}",
+          "rawQuery": true,
+          "editorMode": "code"
         }
       ],
-      "fieldConfig": {"defaults": {"unit": "currencyUSD", "decimals": 4}, "overrides": []},
+      "fieldConfig": {
+        "defaults": {
+          "unit": "currencyUSD",
+          "decimals": 4
+        },
+        "overrides": []
+      },
       "options": {
-        "reduceOptions": {"calcs": ["lastNotNull"], "fields": "/.*/", "values": false},
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "/.*/",
+          "values": false
+        },
         "colorMode": "value",
         "graphMode": "none",
         "justifyMode": "auto",
@@ -98,20 +214,42 @@
       "id": 3,
       "type": "stat",
       "title": "Steps recorded",
-      "datasource": {"type": "postgres", "uid": "enrichment"},
+      "datasource": {
+        "type": "postgres",
+        "uid": "enrichment"
+      },
       "description": "Runs made before task 017 have no steps recorded.",
-      "gridPos": {"h": 4, "w": 24, "x": 0, "y": 4},
+      "gridPos": {
+        "h": 4,
+        "w": 24,
+        "x": 0,
+        "y": 4
+      },
       "targets": [
         {
           "refId": "A",
           "format": "table",
-          "datasource": {"type": "postgres", "uid": "enrichment"},
-          "rawSql": "SELECT CASE WHEN count(*) = 0 THEN 'no steps recorded' ELSE count(*)::text || ' steps recorded' END AS steps FROM v_steps WHERE run_id = ${run}"
+          "datasource": {
+            "type": "postgres",
+            "uid": "enrichment"
+          },
+          "rawSql": "SELECT CASE WHEN count(*) = 0 THEN 'no steps recorded' ELSE count(*)::text || ' steps recorded' END AS steps FROM v_steps WHERE run_id = ${run}",
+          "rawQuery": true,
+          "editorMode": "code"
         }
       ],
-      "fieldConfig": {"defaults": {}, "overrides": []},
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      },
       "options": {
-        "reduceOptions": {"calcs": ["lastNotNull"], "fields": "", "values": false},
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "/.*/",
+          "values": false
+        },
         "colorMode": "none",
         "graphMode": "none",
         "justifyMode": "auto",
@@ -123,22 +261,46 @@
       "id": 4,
       "type": "table",
       "title": "Complaints",
-      "datasource": {"type": "postgres", "uid": "enrichment"},
+      "datasource": {
+        "type": "postgres",
+        "uid": "enrichment"
+      },
       "description": "Click a row number to open that complaint's steps.",
-      "gridPos": {"h": 16, "w": 24, "x": 0, "y": 8},
+      "gridPos": {
+        "h": 16,
+        "w": 24,
+        "x": 0,
+        "y": 8
+      },
       "targets": [
         {
           "refId": "A",
           "format": "table",
-          "datasource": {"type": "postgres", "uid": "enrichment"},
-          "rawSql": "SELECT run_id, row_index, case_name_short AS \"case\", expert_fit, status, attempts, seconds, cost, error, complaint_link FROM v_jobs WHERE run_id = ${run} AND (${status:sqlstring} = 'all' OR status = ${status:sqlstring}) AND (${fit:sqlstring} = 'all' OR expert_fit = ${fit:sqlstring}) ORDER BY row_index"
+          "datasource": {
+            "type": "postgres",
+            "uid": "enrichment"
+          },
+          "rawSql": "SELECT run_id, row_index, case_name_short AS \"case\", expert_fit, status, attempts, seconds, cost, error, complaint_link FROM v_jobs WHERE run_id = ${run} AND (${status:sqlstring} = 'all' OR status = ${status:sqlstring}) AND (${fit:sqlstring} = 'all' OR expert_fit = ${fit:sqlstring}) ORDER BY row_index",
+          "rawQuery": true,
+          "editorMode": "code"
         }
       ],
       "fieldConfig": {
-        "defaults": {"custom": {"align": "auto", "cellOptions": {"type": "auto"}, "inspect": false}},
+        "defaults": {
+          "custom": {
+            "align": "auto",
+            "cellOptions": {
+              "type": "auto"
+            },
+            "inspect": false
+          }
+        },
         "overrides": [
           {
-            "matcher": {"id": "byName", "options": "row_index"},
+            "matcher": {
+              "id": "byName",
+              "options": "row_index"
+            },
             "properties": [
               {
                 "id": "links",
@@ -149,38 +311,138 @@
                   }
                 ]
               },
-              {"id": "custom.width", "value": 90}
+              {
+                "id": "custom.width",
+                "value": 90
+              }
             ]
           },
           {
-            "matcher": {"id": "byName", "options": "status"},
+            "matcher": {
+              "id": "byName",
+              "options": "status"
+            },
             "properties": [
-              {"id": "custom.cellOptions", "value": {"type": "color-background"}},
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-background"
+                }
+              },
               {
                 "id": "mappings",
                 "value": [
                   {
                     "type": "value",
                     "options": {
-                      "done": {"color": "green", "index": 1},
-                      "failed": {"color": "red", "index": 2},
-                      "working": {"color": "blue", "index": 3},
-                      "queued": {"color": "grey", "index": 4}
+                      "done": {
+                        "color": "green",
+                        "index": 1
+                      },
+                      "failed": {
+                        "color": "red",
+                        "index": 2
+                      },
+                      "working": {
+                        "color": "blue",
+                        "index": 3
+                      },
+                      "queued": {
+                        "color": "grey",
+                        "index": 4
+                      }
                     }
                   }
                 ]
               },
-              {"id": "custom.width", "value": 110}
+              {
+                "id": "custom.width",
+                "value": 110
+              }
             ]
           },
-          {"matcher": {"id": "byName", "options": "seconds"}, "properties": [{"id": "unit", "value": "s"}, {"id": "decimals", "value": 1}]},
-          {"matcher": {"id": "byName", "options": "cost"}, "properties": [{"id": "unit", "value": "currencyUSD"}, {"id": "decimals", "value": 4}]},
-          {"matcher": {"id": "byName", "options": "error"}, "properties": [{"id": "custom.width", "value": 420}]},
-          {"matcher": {"id": "byName", "options": "expert_fit"}, "properties": [{"id": "custom.width", "value": 140}]},
-          {"matcher": {"id": "byName", "options": "run_id"}, "properties": [{"id": "custom.hidden", "value": true}]}
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "seconds"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "s"
+              },
+              {
+                "id": "decimals",
+                "value": 1
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "cost"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "currencyUSD"
+              },
+              {
+                "id": "decimals",
+                "value": 4
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "error"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 420
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "expert_fit"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 140
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "run_id"
+            },
+            "properties": [
+              {
+                "id": "custom.hidden",
+                "value": true
+              }
+            ]
+          }
         ]
       },
-      "options": {"showHeader": true, "cellHeight": "sm", "footer": {"show": false, "reducer": ["sum"], "countRows": false, "fields": ""}}
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm",
+        "footer": {
+          "show": false,
+          "reducer": [
+            "sum"
+          ],
+          "countRows": false,
+          "fields": ""
+        }
+      }
     }
   ]
 }

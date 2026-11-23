@@ -2,31 +2,63 @@
   "uid": "now",
   "title": "Runs now",
   "description": "What is running, what it has spent, and what failed in the last hour.",
-  "tags": ["enrichment"],
+  "tags": [
+    "enrichment"
+  ],
   "timezone": "browser",
   "schemaVersion": 39,
   "version": 1,
   "refresh": "5s",
-  "time": {"from": "now-6h", "to": "now"},
-  "templating": {"list": []},
+  "time": {
+    "from": "now-6h",
+    "to": "now"
+  },
+  "templating": {
+    "list": []
+  },
   "panels": [
     {
       "id": 1,
       "type": "stat",
       "title": "Spent today (USD)",
-      "datasource": {"type": "postgres", "uid": "enrichment"},
-      "gridPos": {"h": 4, "w": 6, "x": 0, "y": 0},
+      "datasource": {
+        "type": "postgres",
+        "uid": "enrichment"
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 6,
+        "x": 0,
+        "y": 0
+      },
       "targets": [
         {
           "refId": "A",
           "format": "table",
-          "datasource": {"type": "postgres", "uid": "enrichment"},
-          "rawSql": "SELECT coalesce(sum(cost), 0) AS cost FROM v_steps WHERE started_at >= date_trunc('day', now())"
+          "datasource": {
+            "type": "postgres",
+            "uid": "enrichment"
+          },
+          "rawSql": "SELECT coalesce(sum(cost), 0) AS cost FROM v_steps WHERE started_at >= date_trunc('day', now())",
+          "rawQuery": true,
+          "editorMode": "code"
         }
       ],
-      "fieldConfig": {"defaults": {"unit": "currencyUSD", "decimals": 4}, "overrides": []},
+      "fieldConfig": {
+        "defaults": {
+          "unit": "currencyUSD",
+          "decimals": 4
+        },
+        "overrides": []
+      },
       "options": {
-        "reduceOptions": {"calcs": ["lastNotNull"], "fields": "", "values": false},
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
         "colorMode": "value",
         "graphMode": "none",
         "justifyMode": "auto",
@@ -38,19 +70,44 @@
       "id": 2,
       "type": "stat",
       "title": "Spent in the last hour (USD)",
-      "datasource": {"type": "postgres", "uid": "enrichment"},
-      "gridPos": {"h": 4, "w": 6, "x": 6, "y": 0},
+      "datasource": {
+        "type": "postgres",
+        "uid": "enrichment"
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 6,
+        "x": 6,
+        "y": 0
+      },
       "targets": [
         {
           "refId": "A",
           "format": "table",
-          "datasource": {"type": "postgres", "uid": "enrichment"},
-          "rawSql": "SELECT coalesce(sum(cost), 0) AS cost FROM v_steps WHERE started_at >= now() - interval '1 hour'"
+          "datasource": {
+            "type": "postgres",
+            "uid": "enrichment"
+          },
+          "rawSql": "SELECT coalesce(sum(cost), 0) AS cost FROM v_steps WHERE started_at >= now() - interval '1 hour'",
+          "rawQuery": true,
+          "editorMode": "code"
         }
       ],
-      "fieldConfig": {"defaults": {"unit": "currencyUSD", "decimals": 4}, "overrides": []},
+      "fieldConfig": {
+        "defaults": {
+          "unit": "currencyUSD",
+          "decimals": 4
+        },
+        "overrides": []
+      },
       "options": {
-        "reduceOptions": {"calcs": ["lastNotNull"], "fields": "", "values": false},
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
         "colorMode": "value",
         "graphMode": "none",
         "justifyMode": "auto",
@@ -62,22 +119,60 @@
       "id": 3,
       "type": "stat",
       "title": "Failed steps in the last hour",
-      "datasource": {"type": "postgres", "uid": "enrichment"},
-      "gridPos": {"h": 4, "w": 6, "x": 12, "y": 0},
+      "datasource": {
+        "type": "postgres",
+        "uid": "enrichment"
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 6,
+        "x": 12,
+        "y": 0
+      },
       "targets": [
         {
           "refId": "A",
           "format": "table",
-          "datasource": {"type": "postgres", "uid": "enrichment"},
-          "rawSql": "SELECT count(*) AS failures FROM v_steps WHERE status = 'failed' AND started_at >= now() - interval '1 hour'"
+          "datasource": {
+            "type": "postgres",
+            "uid": "enrichment"
+          },
+          "rawSql": "SELECT count(*) AS failures FROM v_steps WHERE status = 'failed' AND started_at >= now() - interval '1 hour'",
+          "rawQuery": true,
+          "editorMode": "code"
         }
       ],
       "fieldConfig": {
-        "defaults": {"unit": "short", "decimals": 0, "color": {"mode": "thresholds"}, "thresholds": {"mode": "absolute", "steps": [{"color": "green", "value": null}, {"color": "red", "value": 1}]}},
+        "defaults": {
+          "unit": "short",
+          "decimals": 0,
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "red",
+                "value": 1
+              }
+            ]
+          }
+        },
         "overrides": []
       },
       "options": {
-        "reduceOptions": {"calcs": ["lastNotNull"], "fields": "", "values": false},
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
         "colorMode": "value",
         "graphMode": "none",
         "justifyMode": "auto",
@@ -89,19 +184,44 @@
       "id": 4,
       "type": "stat",
       "title": "Rows in progress",
-      "datasource": {"type": "postgres", "uid": "enrichment"},
-      "gridPos": {"h": 4, "w": 6, "x": 18, "y": 0},
+      "datasource": {
+        "type": "postgres",
+        "uid": "enrichment"
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 6,
+        "x": 18,
+        "y": 0
+      },
       "targets": [
         {
           "refId": "A",
           "format": "table",
-          "datasource": {"type": "postgres", "uid": "enrichment"},
-          "rawSql": "SELECT count(*) AS working FROM v_jobs WHERE in_progress"
+          "datasource": {
+            "type": "postgres",
+            "uid": "enrichment"
+          },
+          "rawSql": "SELECT count(*) AS working FROM v_jobs WHERE in_progress",
+          "rawQuery": true,
+          "editorMode": "code"
         }
       ],
-      "fieldConfig": {"defaults": {"unit": "short", "decimals": 0}, "overrides": []},
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "decimals": 0
+        },
+        "overrides": []
+      },
       "options": {
-        "reduceOptions": {"calcs": ["lastNotNull"], "fields": "", "values": false},
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
         "colorMode": "value",
         "graphMode": "none",
         "justifyMode": "auto",
@@ -113,77 +233,540 @@
       "id": 5,
       "type": "table",
       "title": "Running runs",
-      "datasource": {"type": "postgres", "uid": "enrichment"},
+      "datasource": {
+        "type": "postgres",
+        "uid": "enrichment"
+      },
       "description": "One row per run that is going now. The bar is the share of its complaints that are finished.",
-      "gridPos": {"h": 8, "w": 24, "x": 0, "y": 4},
+      "gridPos": {
+        "h": 8,
+        "w": 24,
+        "x": 0,
+        "y": 4
+      },
       "targets": [
         {
           "refId": "A",
           "format": "table",
-          "datasource": {"type": "postgres", "uid": "enrichment"},
-          "rawSql": "SELECT run_id, expert, board_label, board_row, jobs_done, jobs_failed, jobs_total, percent_done, rows_per_minute, jobs_cost, steps_cost, created_at FROM v_runs WHERE state = 'running' ORDER BY live DESC, created_at"
+          "datasource": {
+            "type": "postgres",
+            "uid": "enrichment"
+          },
+          "rawSql": "SELECT run_id, expert, board_label, board_row, jobs_done, jobs_failed, jobs_total, percent_done, rows_per_minute, jobs_cost, steps_cost, created_at FROM v_runs WHERE state = 'running' ORDER BY live DESC, created_at",
+          "rawQuery": true,
+          "editorMode": "code"
         }
       ],
       "fieldConfig": {
-        "defaults": {"custom": {"align": "auto", "cellOptions": {"type": "auto"}, "inspect": false}},
+        "defaults": {
+          "custom": {
+            "align": "auto",
+            "cellOptions": {
+              "type": "auto"
+            },
+            "inspect": false
+          },
+          "noValue": "Nothing is running"
+        },
         "overrides": [
-          {"matcher": {"id": "byName", "options": "percent_done"}, "properties": [{"id": "unit", "value": "percent"}, {"id": "min", "value": 0}, {"id": "max", "value": 100}, {"id": "custom.cellOptions", "value": {"type": "gauge", "mode": "gradient"}}, {"id": "custom.width", "value": 160}]},
-          {"matcher": {"id": "byName", "options": "rows_per_minute"}, "properties": [{"id": "decimals", "value": 1}, {"id": "unit", "value": "short"}]},
-          {"matcher": {"id": "byName", "options": "jobs_cost"}, "properties": [{"id": "unit", "value": "currencyUSD"}, {"id": "decimals", "value": 4}]},
-          {"matcher": {"id": "byName", "options": "steps_cost"}, "properties": [{"id": "unit", "value": "currencyUSD"}, {"id": "decimals", "value": 4}]},
-          {"matcher": {"id": "byName", "options": "created_at"}, "properties": [{"id": "custom.width", "value": 180}]}
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "percent_done"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "percent"
+              },
+              {
+                "id": "min",
+                "value": 0
+              },
+              {
+                "id": "max",
+                "value": 100
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "gauge",
+                  "mode": "gradient"
+                }
+              },
+              {
+                "id": "custom.width",
+                "value": 160
+              },
+              {
+                "id": "thresholds",
+                "value": {
+                  "mode": "absolute",
+                  "steps": [
+                    {
+                      "color": "green",
+                      "value": null
+                    }
+                  ]
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "rows_per_minute"
+            },
+            "properties": [
+              {
+                "id": "decimals",
+                "value": 1
+              },
+              {
+                "id": "unit",
+                "value": "short"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "jobs_cost"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "currencyUSD"
+              },
+              {
+                "id": "decimals",
+                "value": 4
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "steps_cost"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "currencyUSD"
+              },
+              {
+                "id": "decimals",
+                "value": 4
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "created_at"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 180
+              }
+            ]
+          }
         ]
       },
-      "options": {"showHeader": true, "cellHeight": "sm", "footer": {"show": false, "reducer": ["sum"], "countRows": false, "fields": ""}}
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm",
+        "footer": {
+          "show": false,
+          "reducer": [
+            "sum"
+          ],
+          "countRows": false,
+          "fields": ""
+        }
+      }
     },
     {
       "id": 6,
       "type": "table",
       "title": "Rows in progress and how long they have been at it",
-      "datasource": {"type": "postgres", "uid": "enrichment"},
-      "gridPos": {"h": 8, "w": 24, "x": 0, "y": 18},
+      "datasource": {
+        "type": "postgres",
+        "uid": "enrichment"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 24,
+        "x": 0,
+        "y": 23
+      },
       "targets": [
         {
           "refId": "A",
           "format": "table",
-          "datasource": {"type": "postgres", "uid": "enrichment"},
-          "rawSql": "SELECT run_id, job_id, row_index, expert, attempts, seconds, complaint_link FROM v_jobs WHERE in_progress ORDER BY seconds DESC"
+          "datasource": {
+            "type": "postgres",
+            "uid": "enrichment"
+          },
+          "rawSql": "SELECT run_id, job_id, row_index, expert, attempts, seconds, complaint_link FROM v_jobs WHERE in_progress ORDER BY seconds DESC",
+          "rawQuery": true,
+          "editorMode": "code"
         }
       ],
       "fieldConfig": {
-        "defaults": {"custom": {"align": "auto", "cellOptions": {"type": "auto"}, "inspect": false}},
+        "defaults": {
+          "custom": {
+            "align": "auto",
+            "cellOptions": {
+              "type": "auto"
+            },
+            "inspect": false
+          },
+          "noValue": "Nothing is running"
+        },
         "overrides": [
-          {"matcher": {"id": "byName", "options": "seconds"}, "properties": [{"id": "unit", "value": "s"}, {"id": "decimals", "value": 0}, {"id": "custom.cellOptions", "value": {"type": "gauge", "mode": "gradient"}}, {"id": "custom.width", "value": 160}]},
-          {"matcher": {"id": "byName", "options": "complaint_link"}, "properties": [{"id": "custom.width", "value": 420}]}
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "seconds"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "s"
+              },
+              {
+                "id": "decimals",
+                "value": 0
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "gauge",
+                  "mode": "gradient"
+                }
+              },
+              {
+                "id": "custom.width",
+                "value": 160
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "complaint_link"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 420
+              }
+            ]
+          }
         ]
       },
-      "options": {"showHeader": true, "cellHeight": "sm", "footer": {"show": false, "reducer": ["sum"], "countRows": false, "fields": ""}}
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm",
+        "footer": {
+          "show": false,
+          "reducer": [
+            "sum"
+          ],
+          "countRows": false,
+          "fields": ""
+        }
+      }
     },
     {
       "id": 7,
       "type": "table",
       "title": "Interrupted runs (continue with --resume)",
-      "datasource": {"type": "postgres", "uid": "enrichment"},
+      "datasource": {
+        "type": "postgres",
+        "uid": "enrichment"
+      },
       "description": "The status says running but no process holds the run lock, so the process died. Continue with --resume <run id>.",
-      "gridPos": {"h": 6, "w": 24, "x": 0, "y": 12},
+      "gridPos": {
+        "h": 6,
+        "w": 24,
+        "x": 0,
+        "y": 31
+      },
       "targets": [
         {
           "refId": "A",
           "format": "table",
-          "datasource": {"type": "postgres", "uid": "enrichment"},
-          "rawSql": "SELECT run_id, expert, board_label, board_row, jobs_done, jobs_failed, jobs_total, percent_done, jobs_cost, steps_cost, created_at FROM v_runs WHERE state = 'interrupted' ORDER BY created_at"
+          "datasource": {
+            "type": "postgres",
+            "uid": "enrichment"
+          },
+          "rawSql": "SELECT run_id, expert, board_label, board_row, jobs_done, jobs_failed, jobs_total, percent_done, jobs_cost, steps_cost, created_at FROM v_runs WHERE state = 'interrupted' ORDER BY created_at",
+          "rawQuery": true,
+          "editorMode": "code"
         }
       ],
       "fieldConfig": {
-        "defaults": {"custom": {"align": "auto", "cellOptions": {"type": "auto"}, "inspect": false}},
+        "defaults": {
+          "custom": {
+            "align": "auto",
+            "cellOptions": {
+              "type": "auto"
+            },
+            "inspect": false
+          },
+          "noValue": "No interrupted runs"
+        },
         "overrides": [
-          {"matcher": {"id": "byName", "options": "percent_done"}, "properties": [{"id": "unit", "value": "percent"}, {"id": "min", "value": 0}, {"id": "max", "value": 100}, {"id": "custom.cellOptions", "value": {"type": "gauge", "mode": "gradient"}}, {"id": "custom.width", "value": 160}]},
-          {"matcher": {"id": "byName", "options": "jobs_cost"}, "properties": [{"id": "unit", "value": "currencyUSD"}, {"id": "decimals", "value": 4}]},
-          {"matcher": {"id": "byName", "options": "steps_cost"}, "properties": [{"id": "unit", "value": "currencyUSD"}, {"id": "decimals", "value": 4}]},
-          {"matcher": {"id": "byName", "options": "created_at"}, "properties": [{"id": "custom.width", "value": 180}]}
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "percent_done"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "percent"
+              },
+              {
+                "id": "min",
+                "value": 0
+              },
+              {
+                "id": "max",
+                "value": 100
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "gauge",
+                  "mode": "gradient"
+                }
+              },
+              {
+                "id": "custom.width",
+                "value": 160
+              },
+              {
+                "id": "thresholds",
+                "value": {
+                  "mode": "absolute",
+                  "steps": [
+                    {
+                      "color": "green",
+                      "value": null
+                    }
+                  ]
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "jobs_cost"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "currencyUSD"
+              },
+              {
+                "id": "decimals",
+                "value": 4
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "steps_cost"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "currencyUSD"
+              },
+              {
+                "id": "decimals",
+                "value": 4
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "created_at"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 180
+              }
+            ]
+          }
         ]
       },
-      "options": {"showHeader": true, "cellHeight": "sm", "footer": {"show": false, "reducer": ["sum"], "countRows": false, "fields": ""}}
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm",
+        "footer": {
+          "show": false,
+          "reducer": [
+            "sum"
+          ],
+          "countRows": false,
+          "fields": ""
+        }
+      }
+    },
+    {
+      "id": 8,
+      "type": "table",
+      "title": "Latest runs",
+      "datasource": {
+        "type": "postgres",
+        "uid": "enrichment"
+      },
+      "description": "The newest 25 runs. Click a run number to open it.",
+      "gridPos": {
+        "h": 11,
+        "w": 24,
+        "x": 0,
+        "y": 12
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "format": "table",
+          "datasource": {
+            "type": "postgres",
+            "uid": "enrichment"
+          },
+          "rawSql": "SELECT run_id, board_label, expert, state, jobs_done, jobs_failed, jobs_total, percent_done, jobs_cost, created_at, finished_at FROM v_runs ORDER BY run_id DESC LIMIT 25",
+          "rawQuery": true,
+          "editorMode": "code"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "align": "auto",
+            "cellOptions": {
+              "type": "auto"
+            },
+            "inspect": false
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "run_id"
+            },
+            "properties": [
+              {
+                "id": "links",
+                "value": [
+                  {
+                    "title": "Open this run",
+                    "url": "/d/run?var-run=${__data.fields.run_id}"
+                  }
+                ]
+              },
+              {
+                "id": "custom.width",
+                "value": 80
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "percent_done"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "percent"
+              },
+              {
+                "id": "min",
+                "value": 0
+              },
+              {
+                "id": "max",
+                "value": 100
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "gauge",
+                  "mode": "gradient"
+                }
+              },
+              {
+                "id": "custom.width",
+                "value": 160
+              },
+              {
+                "id": "thresholds",
+                "value": {
+                  "mode": "absolute",
+                  "steps": [
+                    {
+                      "color": "green",
+                      "value": null
+                    }
+                  ]
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "jobs_cost"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "currencyUSD"
+              },
+              {
+                "id": "decimals",
+                "value": 4
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "created_at"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 180
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm",
+        "footer": {
+          "show": false,
+          "reducer": [
+            "sum"
+          ],
+          "countRows": false,
+          "fields": ""
+        }
+      }
     }
   ]
 }

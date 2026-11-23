@@ -13,6 +13,7 @@ datasources:
     secureJsonData:
       password: $__env{GRAFANA_DB_PASSWORD}
     jsonData:
+      database: $__env{POSTGRES_DB}
       sslmode: disable
       postgresVersion: 1700
       timescaledb: false

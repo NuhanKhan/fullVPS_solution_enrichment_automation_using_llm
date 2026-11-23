@@ -2,22 +2,30 @@
   "uid": "complaint",
   "title": "One complaint",
   "description": "Every step of one complaint, in order. This is the replacement for clicking through a workflow.",
-  "tags": ["enrichment"],
+  "tags": [
+    "enrichment"
+  ],
   "timezone": "browser",
   "schemaVersion": 39,
   "version": 1,
   "refresh": "10s",
-  "time": {"from": "now-7d", "to": "now"},
+  "time": {
+    "from": "now-7d",
+    "to": "now"
+  },
   "templating": {
     "list": [
       {
         "name": "run",
         "label": "Run",
         "type": "query",
-        "datasource": {"type": "postgres", "uid": "enrichment"},
-        "query": "SELECT run_id FROM v_runs ORDER BY run_id DESC",
+        "datasource": {
+          "type": "postgres",
+          "uid": "enrichment"
+        },
+        "query": "SELECT run_id AS \"__value\", run_id || ' - ' || coalesce(board_label, expert, '') || ' (' || jobs_total || ' rows, ' || state || ')' AS \"__text\" FROM v_runs ORDER BY run_id DESC",
         "refresh": 1,
-        "sort": 2,
+        "sort": 0,
         "includeAll": false,
         "multi": false
       },
@@ -25,10 +33,13 @@
         "name": "row",
         "label": "Row",
         "type": "query",
-        "datasource": {"type": "postgres", "uid": "enrichment"},
-        "query": "SELECT DISTINCT row_index FROM v_jobs WHERE run_id = ${run} ORDER BY row_index",
+        "datasource": {
+          "type": "postgres",
+          "uid": "enrichment"
+        },
+        "query": "SELECT row_index AS \"__value\", row_index || ' - ' || coalesce(case_name_short, 'no case name') || ' (' || status || ')' AS \"__text\" FROM v_jobs WHERE run_id = ${run} ORDER BY row_index",
         "refresh": 1,
-        "sort": 1,
+        "sort": 0,
         "includeAll": false,
         "multi": false
       }
@@ -39,38 +50,77 @@
       "id": 1,
       "type": "stat",
       "title": "Case",
-      "datasource": {"type": "postgres", "uid": "enrichment"},
-      "gridPos": {"h": 4, "w": 12, "x": 0, "y": 0},
+      "datasource": {
+        "type": "postgres",
+        "uid": "enrichment"
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 12,
+        "x": 0,
+        "y": 0
+      },
       "targets": [
         {
           "refId": "A",
           "format": "table",
-          "datasource": {"type": "postgres", "uid": "enrichment"},
-          "rawSql": "SELECT case_name_short AS \"case\", expert_fit, confidence_score, nature_of_suit FROM v_jobs WHERE run_id = ${run} AND row_index = ${row}"
+          "datasource": {
+            "type": "postgres",
+            "uid": "enrichment"
+          },
+          "rawSql": "SELECT case_name_short AS \"case\", expert_fit, confidence_score, nature_of_suit FROM v_jobs WHERE run_id = ${run} AND row_index = ${row}",
+          "rawQuery": true,
+          "editorMode": "code"
         }
       ],
-      "fieldConfig": {"defaults": {}, "overrides": []},
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      },
       "options": {
-        "reduceOptions": {"calcs": ["lastNotNull"], "fields": "/.*/", "values": false},
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "/.*/",
+          "values": false
+        },
         "colorMode": "none",
         "graphMode": "none",
         "justifyMode": "auto",
         "textMode": "auto",
-        "wideLayout": true
+        "wideLayout": true,
+        "text": {
+          "titleSize": 12,
+          "valueSize": 18
+        }
       }
     },
     {
       "id": 2,
       "type": "stat",
       "title": "Status",
-      "datasource": {"type": "postgres", "uid": "enrichment"},
-      "gridPos": {"h": 4, "w": 3, "x": 12, "y": 0},
+      "datasource": {
+        "type": "postgres",
+        "uid": "enrichment"
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 3,
+        "x": 12,
+        "y": 0
+      },
       "targets": [
         {
           "refId": "A",
           "format": "table",
-          "datasource": {"type": "postgres", "uid": "enrichment"},
-          "rawSql": "SELECT status FROM v_jobs WHERE run_id = ${run} AND row_index = ${row}"
+          "datasource": {
+            "type": "postgres",
+            "uid": "enrichment"
+          },
+          "rawSql": "SELECT status FROM v_jobs WHERE run_id = ${run} AND row_index = ${row}",
+          "rawQuery": true,
+          "editorMode": "code"
         }
       ],
       "fieldConfig": {
@@ -79,10 +129,22 @@
             {
               "type": "value",
               "options": {
-                "done": {"color": "green", "index": 1},
-                "failed": {"color": "red", "index": 2},
-                "working": {"color": "blue", "index": 3},
-                "queued": {"color": "grey", "index": 4}
+                "done": {
+                  "color": "green",
+                  "index": 1
+                },
+                "failed": {
+                  "color": "red",
+                  "index": 2
+                },
+                "working": {
+                  "color": "blue",
+                  "index": 3
+                },
+                "queued": {
+                  "color": "grey",
+                  "index": 4
+                }
               }
             }
           ]
@@ -90,7 +152,13 @@
         "overrides": []
       },
       "options": {
-        "reduceOptions": {"calcs": ["lastNotNull"], "fields": "", "values": false},
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "/.*/",
+          "values": false
+        },
         "colorMode": "value",
         "graphMode": "none",
         "justifyMode": "auto",
@@ -102,19 +170,44 @@
       "id": 3,
       "type": "stat",
       "title": "Attempts",
-      "datasource": {"type": "postgres", "uid": "enrichment"},
-      "gridPos": {"h": 4, "w": 3, "x": 15, "y": 0},
+      "datasource": {
+        "type": "postgres",
+        "uid": "enrichment"
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 3,
+        "x": 15,
+        "y": 0
+      },
       "targets": [
         {
           "refId": "A",
           "format": "table",
-          "datasource": {"type": "postgres", "uid": "enrichment"},
-          "rawSql": "SELECT attempts FROM v_jobs WHERE run_id = ${run} AND row_index = ${row}"
+          "datasource": {
+            "type": "postgres",
+            "uid": "enrichment"
+          },
+          "rawSql": "SELECT attempts FROM v_jobs WHERE run_id = ${run} AND row_index = ${row}",
+          "rawQuery": true,
+          "editorMode": "code"
         }
       ],
-      "fieldConfig": {"defaults": {"unit": "short", "decimals": 0}, "overrides": []},
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "decimals": 0
+        },
+        "overrides": []
+      },
       "options": {
-        "reduceOptions": {"calcs": ["lastNotNull"], "fields": "", "values": false},
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
         "colorMode": "value",
         "graphMode": "none",
         "justifyMode": "auto",
@@ -126,19 +219,44 @@
       "id": 4,
       "type": "stat",
       "title": "Seconds on the row",
-      "datasource": {"type": "postgres", "uid": "enrichment"},
-      "gridPos": {"h": 4, "w": 3, "x": 18, "y": 0},
+      "datasource": {
+        "type": "postgres",
+        "uid": "enrichment"
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 3,
+        "x": 18,
+        "y": 0
+      },
       "targets": [
         {
           "refId": "A",
           "format": "table",
-          "datasource": {"type": "postgres", "uid": "enrichment"},
-          "rawSql": "SELECT seconds FROM v_jobs WHERE run_id = ${run} AND row_index = ${row}"
+          "datasource": {
+            "type": "postgres",
+            "uid": "enrichment"
+          },
+          "rawSql": "SELECT seconds FROM v_jobs WHERE run_id = ${run} AND row_index = ${row}",
+          "rawQuery": true,
+          "editorMode": "code"
         }
       ],
-      "fieldConfig": {"defaults": {"unit": "s", "decimals": 1}, "overrides": []},
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "decimals": 1
+        },
+        "overrides": []
+      },
       "options": {
-        "reduceOptions": {"calcs": ["lastNotNull"], "fields": "", "values": false},
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
         "colorMode": "value",
         "graphMode": "none",
         "justifyMode": "auto",
@@ -150,19 +268,44 @@
       "id": 5,
       "type": "stat",
       "title": "Cost of its steps (USD)",
-      "datasource": {"type": "postgres", "uid": "enrichment"},
-      "gridPos": {"h": 4, "w": 3, "x": 21, "y": 0},
+      "datasource": {
+        "type": "postgres",
+        "uid": "enrichment"
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 3,
+        "x": 21,
+        "y": 0
+      },
       "targets": [
         {
           "refId": "A",
           "format": "table",
-          "datasource": {"type": "postgres", "uid": "enrichment"},
-          "rawSql": "SELECT coalesce(sum(cost), 0) AS cost FROM v_steps WHERE run_id = ${run} AND row_index = ${row}"
+          "datasource": {
+            "type": "postgres",
+            "uid": "enrichment"
+          },
+          "rawSql": "SELECT coalesce(sum(cost), 0) AS cost FROM v_steps WHERE run_id = ${run} AND row_index = ${row}",
+          "rawQuery": true,
+          "editorMode": "code"
         }
       ],
-      "fieldConfig": {"defaults": {"unit": "currencyUSD", "decimals": 4}, "overrides": []},
+      "fieldConfig": {
+        "defaults": {
+          "unit": "currencyUSD",
+          "decimals": 4
+        },
+        "overrides": []
+      },
       "options": {
-        "reduceOptions": {"calcs": ["lastNotNull"], "fields": "", "values": false},
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
         "colorMode": "value",
         "graphMode": "none",
         "justifyMode": "auto",
@@ -174,20 +317,42 @@
       "id": 6,
       "type": "stat",
       "title": "Steps recorded",
-      "datasource": {"type": "postgres", "uid": "enrichment"},
+      "datasource": {
+        "type": "postgres",
+        "uid": "enrichment"
+      },
       "description": "A run made before task 017 has no steps recorded.",
-      "gridPos": {"h": 4, "w": 24, "x": 0, "y": 4},
+      "gridPos": {
+        "h": 4,
+        "w": 24,
+        "x": 0,
+        "y": 4
+      },
       "targets": [
         {
           "refId": "A",
           "format": "table",
-          "datasource": {"type": "postgres", "uid": "enrichment"},
-          "rawSql": "SELECT CASE WHEN count(*) = 0 THEN 'no steps recorded' ELSE count(*)::text || ' steps recorded' END AS steps FROM v_steps WHERE run_id = ${run} AND row_index = ${row}"
+          "datasource": {
+            "type": "postgres",
+            "uid": "enrichment"
+          },
+          "rawSql": "SELECT CASE WHEN count(*) = 0 THEN 'no steps recorded' ELSE count(*)::text || ' steps recorded' END AS steps FROM v_steps WHERE run_id = ${run} AND row_index = ${row}",
+          "rawQuery": true,
+          "editorMode": "code"
         }
       ],
-      "fieldConfig": {"defaults": {}, "overrides": []},
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      },
       "options": {
-        "reduceOptions": {"calcs": ["lastNotNull"], "fields": "", "values": false},
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "/.*/",
+          "values": false
+        },
         "colorMode": "none",
         "graphMode": "none",
         "justifyMode": "auto",
@@ -199,57 +364,193 @@
       "id": 7,
       "type": "table",
       "title": "Steps",
-      "datasource": {"type": "postgres", "uid": "enrichment"},
-      "gridPos": {"h": 16, "w": 24, "x": 0, "y": 8},
+      "datasource": {
+        "type": "postgres",
+        "uid": "enrichment"
+      },
+      "gridPos": {
+        "h": 16,
+        "w": 24,
+        "x": 0,
+        "y": 8
+      },
       "targets": [
         {
           "refId": "A",
           "format": "table",
-          "datasource": {"type": "postgres", "uid": "enrichment"},
-          "rawSql": "SELECT started_at, step, status, duration_ms, cost, attempt, detail FROM v_steps WHERE run_id = ${run} AND row_index = ${row} ORDER BY started_at, id"
+          "datasource": {
+            "type": "postgres",
+            "uid": "enrichment"
+          },
+          "rawSql": "SELECT started_at, step, status, duration_ms, cost, attempt, detail FROM v_steps WHERE run_id = ${run} AND row_index = ${row} ORDER BY started_at, id",
+          "rawQuery": true,
+          "editorMode": "code"
         }
       ],
       "fieldConfig": {
-        "defaults": {"custom": {"align": "auto", "cellOptions": {"type": "auto"}, "inspect": false}},
+        "defaults": {
+          "custom": {
+            "align": "auto",
+            "cellOptions": {
+              "type": "auto"
+            },
+            "inspect": false
+          }
+        },
         "overrides": [
           {
-            "matcher": {"id": "byName", "options": "duration_ms"},
+            "matcher": {
+              "id": "byName",
+              "options": "duration_ms"
+            },
             "properties": [
-              {"id": "unit", "value": "ms"},
-              {"id": "decimals", "value": 0},
-              {"id": "min", "value": 0},
-              {"id": "max", "value": 60000},
-              {"id": "custom.cellOptions", "value": {"type": "gauge", "mode": "gradient"}},
-              {"id": "custom.width", "value": 180}
+              {
+                "id": "unit",
+                "value": "ms"
+              },
+              {
+                "id": "decimals",
+                "value": 0
+              },
+              {
+                "id": "min",
+                "value": 0
+              },
+              {
+                "id": "max",
+                "value": 60000
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "gauge",
+                  "mode": "gradient"
+                }
+              },
+              {
+                "id": "custom.width",
+                "value": 180
+              },
+              {
+                "id": "thresholds",
+                "value": {
+                  "mode": "absolute",
+                  "steps": [
+                    {
+                      "color": "blue",
+                      "value": null
+                    }
+                  ]
+                }
+              }
             ]
           },
           {
-            "matcher": {"id": "byName", "options": "status"},
+            "matcher": {
+              "id": "byName",
+              "options": "status"
+            },
             "properties": [
-              {"id": "custom.cellOptions", "value": {"type": "color-background"}},
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-background"
+                }
+              },
               {
                 "id": "mappings",
                 "value": [
                   {
                     "type": "value",
                     "options": {
-                      "ok": {"color": "green", "index": 1},
-                      "skipped": {"color": "grey", "index": 2},
-                      "failed": {"color": "red", "index": 3}
+                      "ok": {
+                        "color": "green",
+                        "index": 1
+                      },
+                      "skipped": {
+                        "color": "grey",
+                        "index": 2
+                      },
+                      "failed": {
+                        "color": "red",
+                        "index": 3
+                      }
                     }
                   }
                 ]
               },
-              {"id": "custom.width", "value": 110}
+              {
+                "id": "custom.width",
+                "value": 110
+              }
             ]
           },
-          {"matcher": {"id": "byName", "options": "cost"}, "properties": [{"id": "unit", "value": "currencyUSD"}, {"id": "decimals", "value": 4}]},
-          {"matcher": {"id": "byName", "options": "step"}, "properties": [{"id": "custom.width", "value": 140}]},
-          {"matcher": {"id": "byName", "options": "detail"}, "properties": [{"id": "custom.width", "value": 520}]},
-          {"matcher": {"id": "byName", "options": "started_at"}, "properties": [{"id": "custom.width", "value": 180}]}
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "cost"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "currencyUSD"
+              },
+              {
+                "id": "decimals",
+                "value": 4
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "step"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 140
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "detail"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 520
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "started_at"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 180
+              }
+            ]
+          }
         ]
       },
-      "options": {"showHeader": true, "cellHeight": "sm", "footer": {"show": false, "reducer": ["sum"], "countRows": false, "fields": ""}}
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm",
+        "footer": {
+          "show": false,
+          "reducer": [
+            "sum"
+          ],
+          "countRows": false,
+          "fields": ""
+        }
+      }
     }
   ]
 }
