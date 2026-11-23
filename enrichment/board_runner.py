@@ -15,6 +15,7 @@ import time
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 
+import psycopg
 from googleapiclient.discovery import Resource
 from mistralai.client import Mistral
 from openai import OpenAI
@@ -332,7 +333,8 @@ def run_file(pool: ConnectionPool, service: Resource, mistral_client: Mistral,
 
 def resume_board_run(pool: ConnectionPool, service: Resource, mistral_client: Mistral,
                      openrouter_client: OpenAI, run_id: int, expert: str | None, workers: int,
-                     max_cost: float | None, output_dir: str) -> tuple[dict | None, str | None]:
+                     max_cost: float | None, output_dir: str,
+                     lock_connection: psycopg.Connection | None = None) -> tuple[dict | None, str | None]:
     """Continue a board file's run and keep its STATUS, Progress and Output up to date.
 
     The board tab is read once and the run's row is found by its EXPERT label and FILE link (the
@@ -341,6 +343,9 @@ def resume_board_run(pool: ConnectionPool, service: Resource, mistral_client: Mi
     export failed or the process died during it) goes straight to the shared end: no worker, no
     requeue, no paid call. When no row matches, or several do, the run still finishes and only the
     board is left alone: the board must never fail a run.
+
+    lock_connection is passed in when a retry already holds the lock; then this function neither
+    takes nor releases it, and the caller keeps it until the workers and export are done.
     """
 
     details, error = resume_details(pool, run_id, expert, allow_finished=True)
@@ -358,9 +363,11 @@ def resume_board_run(pool: ConnectionPool, service: Resource, mistral_client: Mi
         if error:
             return (None, error)
 
-    lock_connection, error = acquire_run_lock(pool.conninfo, run_id)
-    if error:
-        return (None, error)
+    owns_lock = lock_connection is None
+    if owns_lock:
+        lock_connection, error = acquire_run_lock(pool.conninfo, run_id)
+        if error:
+            return (None, error)
     try:
         lock = threading.Lock()
 
@@ -460,7 +467,8 @@ def resume_board_run(pool: ConnectionPool, service: Resource, mistral_client: Mi
         return (finish_file(pool, service, run_id, run["sheet_id"], file_row, columns, write_cell,
                             output_dir, summary), None)
     finally:
-        release_run_lock(lock_connection)
+        if owns_lock:
+            release_run_lock(lock_connection)
 
 
 def dry_run_board(pool: ConnectionPool, file_services: list[Resource], runnable: list[dict],

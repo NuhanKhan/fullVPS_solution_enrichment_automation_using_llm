@@ -299,7 +299,6 @@ class TestBoardResumeJoin(unittest.TestCase):
 
 
 class TestRowsOption(unittest.TestCase):
-
     BOARD_LINK = "https://docs.google.com/spreadsheets/d/board-sheet/edit"
 
     def test_rows_without_board_is_refused(self):
@@ -336,3 +335,37 @@ class TestRowsOption(unittest.TestCase):
             run_main()
 
         self.assertEqual(board.call_args.kwargs["rows_wanted"], [14, 16])
+
+
+class TestRetryFailedOption(unittest.TestCase):
+
+    BOARD_LINK = "https://docs.google.com/spreadsheets/d/board-sheet/edit"
+    SHEET_LINK = "https://docs.google.com/spreadsheets/d/one/edit"
+
+    def test_retry_failed_cannot_be_combined_with_board_link_resume_or_export(self):
+        extra_args = [
+            ["--board", self.BOARD_LINK],
+            ["--link", self.SHEET_LINK],
+            ["--resume", "3"],
+            ["--export", "3"],
+        ]
+        for extra in extra_args:
+            with self.subTest(extra=extra):
+                argv = ["main.py", "--retry-failed", "5"] + extra
+                with patch("sys.argv", argv), self.assertRaises(SystemExit):
+                    parse_args()
+
+    def test_retry_failed_ending_in_error_exits_1(self):
+        argv = ["main.py", "--retry-failed", "5"]
+        pool = SimpleNamespace(close=lambda: None)
+
+        with patch("sys.argv", argv), \
+                patch("main.get_db_pool", return_value=pool), \
+                patch("main.get_service", return_value=object()), \
+                patch("main.get_mistral_client", return_value=None), \
+                patch("main.get_openrouter_client", return_value=None), \
+                patch("main.retry_failed_run", return_value=(None, "retry: boom")), \
+                self.assertRaises(SystemExit) as raised:
+            run_main()
+
+        self.assertEqual(raised.exception.code, 1)

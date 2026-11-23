@@ -29,6 +29,9 @@ MIN_CHARS_PER_PAGE = 100
 MAX_TEXT_CHARS = 250000
 MISTRAL_OCR_MODEL = "mistral-ocr-2512"
 MISTRAL_OCR_COST_PER_PAGE = 0.002  # $2 per 1,000 pages, standard API price (not batch)
+# The one exception to one attempt per paid call (user decision 2026-11-24): Mistral may refuse
+# an OCR call with HTTP 503 when it is overloaded. Wait these seconds, then try once per entry.
+OCR_BUSY_WAITS = (15, 45)
 SHEETS_BATCH_SIZE = 500
 SHEETS_MAX_CELLS_PER_WRITE = 50000  # keeps one write request to a few MB; long summaries make cells large
 SHEETS_RETRY_WAITS = (5, 10, 20, 40)  # seconds to wait after a 429; 75 s in total, longer than Google's one-minute window
@@ -60,6 +63,7 @@ FIRM_NAME_STOPWORDS = (
 # Sheet defaults. The sheet itself comes from --link, the input tab from the link's gid or --input-tab.
 # Each run gets its own tab unless --output-tab names one.
 OUTPUT_TAB_PATTERN = "Output run {run_id}"
+RETRY_OUTPUT_TAB_PATTERN = "Output run {run_id} retry {attempt}"
 COMPLAINT_LINK_COLUMN = "Complaint Link"
 WRITE_EVERY_ROWS = 10
 

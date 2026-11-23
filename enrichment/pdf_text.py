@@ -6,6 +6,7 @@ import time
 
 import requests
 from mistralai.client import Mistral
+from mistralai.client.errors import SDKError
 from pypdf import PdfReader
 
 from enrichment.config import (
@@ -15,6 +16,7 @@ from enrichment.config import (
     MISTRAL_API_KEY,
     MISTRAL_OCR_COST_PER_PAGE,
     MISTRAL_OCR_MODEL,
+    OCR_BUSY_WAITS,
 )
 from enrichment.steps import NO_STEPS, elapsed_ms, now_utc
 
@@ -83,32 +85,53 @@ def cap_text(text: str, max_chars: int) -> str:
         return text[:head] + text[-tail:]
     return text
 
+def is_ocr_busy(error: Exception) -> bool:
+    """True only when Mistral refused the OCR call with HTTP 503 because it is overloaded.
+
+    A message that merely contains "503" is not enough; the SDK error carries the real status.
+    """
+
+    return isinstance(error, SDKError) and error.status_code == 503
+
+
 def ocr_pdf(client: Mistral, pdf_bytes: bytes) -> tuple[str | None, int, str | None]:
-    """Perform OCR on a PDF file using Mistral. Returns (text, pages billed, None) or (None, 0, error message)."""
-    
+    """Perform OCR on a PDF file using Mistral. Returns (text, pages billed, None) or (None, 0, error message).
+
+    This is the one paid call that may be repeated: an overloaded reader (HTTP 503) gets one try per
+    OCR_BUSY_WAITS entry after a pause, then one final try. No other error is ever repeated.
+    """
+
     encoded = base64.b64encode(pdf_bytes).decode("ascii")
     document_url = f"data:application/pdf;base64,{encoded}"
 
-    try:
-        response = client.ocr.process(
-            model=MISTRAL_OCR_MODEL,
-            document={"type": "document_url", "document_url": document_url},
-        )
+    attempts = len(OCR_BUSY_WAITS) + 1
+    for attempt in range(attempts):
+        try:
+            response = client.ocr.process(
+                model=MISTRAL_OCR_MODEL,
+                document={"type": "document_url", "document_url": document_url},
+            )
 
-        text = ""
-        for page in response.pages:
-            text += (page.markdown or "") + "\n"
+            text = ""
+            for page in response.pages:
+                text += (page.markdown or "") + "\n"
 
-        # Mistral bills per processed page and reports the count, it does not report a price
-        pages = len(response.pages)
-        if response.usage_info and response.usage_info.pages_processed:
-            pages = response.usage_info.pages_processed
+            # Mistral bills per processed page and reports the count, it does not report a price
+            pages = len(response.pages)
+            if response.usage_info and response.usage_info.pages_processed:
+                pages = response.usage_info.pages_processed
 
-        return (html.unescape(text), pages, None)
+            return (html.unescape(text), pages, None)
 
-    except Exception as e:
-        logging.error(f"Error during OCR request: {e}")
-        return (None, 0, str(e))
+        except Exception as e:
+            wait = OCR_BUSY_WAITS[attempt] if attempt < len(OCR_BUSY_WAITS) else None
+            if wait is None or not is_ocr_busy(e):
+                logging.error(f"Error during OCR request: {e}")
+                return (None, 0, str(e))
+            logging.warning(f"OCR reader is busy, waiting {wait} s and asking again")
+            time.sleep(wait)
+
+    return (None, 0, "ocr: OCR reader stayed busy after every wait")
 
 def get_mistral_client() -> Mistral:
     client = Mistral(api_key=MISTRAL_API_KEY)

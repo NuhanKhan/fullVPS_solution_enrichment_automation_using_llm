@@ -2,6 +2,7 @@ import argparse
 import logging
 import sys
 
+import psycopg
 from googleapiclient.discovery import Resource
 from psycopg_pool import ConnectionPool
 
@@ -13,7 +14,8 @@ from enrichment.export import export_run
 from enrichment.job_queue import get_run
 from enrichment.llm import get_openrouter_client
 from enrichment.pdf_text import get_mistral_client
-from enrichment.pipeline import resume_run, run_pipeline
+from enrichment.pipeline import prepare_retry, resume_run, retry_plan, run_pipeline
+from enrichment.run_lock import release_run_lock
 from enrichment.sheets import get_service
 
 
@@ -40,6 +42,8 @@ def parse_args() -> argparse.Namespace:
                         help="continue a stopped run: requeue its working jobs and process the rest")
     parser.add_argument("--export", type=int, default=None,
                         help="write the CSV and the tab of an earlier run again, then exit")
+    parser.add_argument("--retry-failed", type=int, default=None,
+                        help="retry only the failed rows of a finished run, then export again")
     parser.add_argument("--no-email-lookup", action="store_true", help="skip the paid Perplexity email lookup")
     parser.add_argument("--dry-run", action="store_true",
                         help="show what the run would do and roughly cost, then stop. Nothing is paid or written")
@@ -64,8 +68,12 @@ def parse_args() -> argparse.Namespace:
             parser.error(error)
         args.rows = rows_wanted
     if args.board is not None:
-        if args.export is not None or args.resume is not None or args.link:
-            parser.error("--board reads the files from the week tab, do not pass --link, --resume or --export")
+        if args.export is not None or args.resume is not None or args.link or args.retry_failed is not None:
+            parser.error("--board reads the files from the week tab, do not pass --link, --resume, "
+                         "--export or --retry-failed")
+    elif args.retry_failed is not None:
+        if args.link or args.resume is not None or args.export is not None:
+            parser.error("--retry-failed works on its own, do not pass --link, --resume or --export")
     elif args.export is not None:
         if args.link or args.resume is not None:
             parser.error("--export re-exports an existing run, do not pass --link or --resume")
@@ -88,7 +96,8 @@ def prompt_change_mode(args: argparse.Namespace) -> str:
     return "stop"
 
 
-def export_after_run(service: Resource, pool: ConnectionPool, summary: dict | None) -> dict | None:
+def export_after_run(service: Resource, pool: ConnectionPool, summary: dict | None,
+                     output_dir: str = OUTPUT_DIR) -> dict | None:
     """Export a run only when its summary says no jobs are left.
 
     A summary without jobs_left is not a plain finished run (for example a board run, which exports
@@ -103,7 +112,7 @@ def export_after_run(service: Resource, pool: ConnectionPool, summary: dict | No
         logging.warning(f"run {run_id}: {jobs_left} jobs left, not exported yet, "
                         f"continue with --resume {run_id}")
         return None
-    result, error = export_run(service, pool, run_id, OUTPUT_DIR)
+    result, error = export_run(service, pool, run_id, output_dir)
     if error:
         logging.error(f"{error}; the rows are in the database, retry with --export {run_id}")
         return None
@@ -113,20 +122,26 @@ def export_after_run(service: Resource, pool: ConnectionPool, summary: dict | No
 
 def resume_existing_run(pool: ConnectionPool, service: Resource, mistral_client, openrouter_client,
                         run_id: int, expert: str | None, workers: int, max_cost: float | None,
-                        output_dir: str) -> tuple[dict | None, str | None]:
-    """Continue a board run with its board row up to date, any other run as before."""
+                        output_dir: str,
+                        lock_connection: psycopg.Connection | None = None) -> tuple[dict | None, str | None]:
+    """Continue a board run with its board row up to date, any other run as before.
+
+    lock_connection is passed in only by a retry, which already holds the run lock and keeps it
+    until the workers and the export are done.
+    """
 
     run, error = get_run(pool, run_id)
     if error:
         return (None, error)
     if run is not None and board.board_settings(run["settings"]):
         return resume_board_run(pool, service, mistral_client, openrouter_client, run_id, expert,
-                                workers, max_cost, output_dir)
-    return resume_run(pool, mistral_client, openrouter_client, run_id, expert, workers, max_cost)
+                                workers, max_cost, output_dir, lock_connection=lock_connection)
+    return resume_run(pool, mistral_client, openrouter_client, run_id, expert, workers, max_cost,
+                      lock_connection=lock_connection)
 
 
 def finish_resumed_run(service: Resource, pool: ConnectionPool, summary: dict | None,
-                       error: str | None) -> tuple[dict | None, str | None]:
+                       error: str | None, output_dir: str = OUTPUT_DIR) -> tuple[dict | None, str | None]:
     """What main does after a resume: a board run was already finished by its own end.
 
     The board path exports inside finish_file, so a board summary is never exported here, also
@@ -142,8 +157,64 @@ def finish_resumed_run(service: Resource, pool: ConnectionPool, summary: dict | 
                 message = f"resume: run {summary.get('run_id')} ended in error"
             return (summary, message)
         return (summary, None)
-    export_after_run(service, pool, summary)
+    export_after_run(service, pool, summary, output_dir)
     return (summary, None)
+
+
+def retry_summary(run_id: int, plan: dict, dry_run: bool) -> dict:
+    """The way a retry reports the failed rows it found, without touching anything."""
+
+    return {
+        "run_id": run_id,
+        "dry_run": dry_run,
+        "retryable": len(plan["jobs"]),
+        "kinds": plan["kinds"],
+        "estimated_cost_usd": plan["estimated_cost_usd"],
+    }
+
+
+def retry_failed_run(service: Resource, pool: ConnectionPool, mistral_client, openrouter_client,
+                     run_id: int, workers: int, max_cost: float | None, dry_run: bool,
+                     output_dir: str) -> tuple[dict | None, str | None]:
+    """Retry only the failed rows of a finished run, then continue like --resume.
+
+    A dry run lists how many rows would be retried per kind of error and the estimate, and changes
+    nothing. With no failed rows the command only says so. Otherwise the failed jobs go back in the
+    queue and the same resume path runs them, exports, and updates a board row when the run has one.
+    """
+
+    plan, error = retry_plan(pool, run_id)
+    if error:
+        return (None, error)
+    if not plan["jobs"]:
+        logging.info(f"retry: run {run_id} has no failed rows to retry")
+        return (retry_summary(run_id, plan, dry_run), None)
+    if dry_run:
+        for kind, count in plan["kinds"].items():
+            logging.info(f"retry: {count} rows failed at {kind}")
+        logging.info(f"retry: run {run_id}: {len(plan['jobs'])} rows would be retried, "
+                     f"about ${plan['estimated_cost_usd']:.2f}")
+        return (retry_summary(run_id, plan, dry_run), None)
+
+    prepared, error = prepare_retry(pool, service, run_id)
+    if error:
+        return (None, error)
+    if not prepared["jobs"]:
+        logging.info(f"retry: run {run_id} has no failed rows to retry")
+        return (retry_summary(run_id, prepared, dry_run), None)
+
+    lock_connection = prepared["lock_connection"]
+    try:
+        logging.info(f"retry: run {run_id}: {prepared['queued']} failed rows back in the queue")
+        summary, error = resume_existing_run(
+            pool, service, mistral_client, openrouter_client, run_id, None, workers, max_cost,
+            output_dir, lock_connection=lock_connection,
+        )
+        if error:
+            return (summary, error)
+        return finish_resumed_run(service, pool, summary, error, output_dir)
+    finally:
+        release_run_lock(lock_connection)
 
 
 def main():
@@ -175,7 +246,15 @@ def main():
             else:
                 mistral_client = get_mistral_client()
                 openrouter_client = get_openrouter_client()
-                if args.resume is not None:
+                if args.retry_failed is not None:
+                    if args.no_email_lookup or args.redo_changed or args.keep_old:
+                        logging.warning("--retry-failed uses the email lookup and prompt change settings stored "
+                                        "on the run; ignoring --no-email-lookup, --redo-changed and --keep-old")
+                    summary, error = retry_failed_run(
+                        service, pool, mistral_client, openrouter_client, args.retry_failed,
+                        args.workers, args.max_cost, args.dry_run, OUTPUT_DIR,
+                    )
+                elif args.resume is not None:
                     if args.no_email_lookup or args.redo_changed or args.keep_old:
                         logging.warning("--resume uses the email lookup and prompt change settings stored on the run; "
                                         "ignoring --no-email-lookup, --redo-changed and --keep-old")

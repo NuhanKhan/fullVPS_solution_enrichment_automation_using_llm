@@ -1,15 +1,26 @@
 import csv
+import hashlib
 import io
+import json
 import logging
 import os
 
 from googleapiclient.discovery import Resource
 from psycopg_pool import ConnectionPool
 
-from enrichment.config import COMPLAINT_LINK_COLUMN, OUTPUT_TAB_PATTERN
+from enrichment.config import (
+    COMPLAINT_LINK_COLUMN,
+    OUTPUT_TAB_PATTERN,
+    RETRY_OUTPUT_TAB_PATTERN,
+)
 from enrichment.format_output import build_output_rows, default_columns, format_value
-from enrichment.job_queue import get_run, run_jobs
-from enrichment.sheets import write_table
+from enrichment.job_queue import (
+    clear_retry_guard,
+    get_run,
+    run_jobs,
+    set_run_output_tab,
+)
+from enrichment.sheets import get_sheet_values, get_tabs, quote_tab, write_table
 
 
 def build_table(output_rows: list[dict]) -> tuple[list[str], list[list]]:
@@ -52,6 +63,60 @@ def table_to_csv(header: list[str], rows: list[list]) -> str:
     writer.writerow(header)
     writer.writerows(rows)
     return buffer.getvalue()
+
+
+def table_text(header: list[str], rows: list[list]) -> list[list[str]]:
+    """The table as strings, with trailing blank cells and trailing blank rows ignored."""
+
+    text = []
+    for row in [header] + rows:
+        cells = [str(value) for value in row]
+        while cells and cells[-1] == "":
+            cells.pop()
+        text.append(cells)
+    while text and not text[-1]:
+        text.pop()
+    return text
+
+
+def sheet_table_text(values: list[list]) -> list[list[str]]:
+    """The text of a tab read from Sheets."""
+
+    if not values:
+        return []
+    return table_text(values[0], values[1:])
+
+
+def table_fingerprint(header: list[str], rows: list[list]) -> str:
+    return hashlib.sha256(json.dumps(table_text(header, rows)).encode("utf-8")).hexdigest()
+
+
+def text_fingerprint(text: list[list[str]]) -> str:
+    return hashlib.sha256(json.dumps(text).encode("utf-8")).hexdigest()
+
+
+def retry_tab_name(titles: list[str], run_id: int) -> str:
+    """The first free retry tab name for a run."""
+
+    attempt = 1
+    while RETRY_OUTPUT_TAB_PATTERN.format(run_id=run_id, attempt=attempt) in titles:
+        attempt += 1
+    return RETRY_OUTPUT_TAB_PATTERN.format(run_id=run_id, attempt=attempt)
+
+
+def table_of_run(pool: ConnectionPool, run_id: int) -> tuple[list[str] | None, list[list] | None, str | None]:
+    """The table a run would export now, built from the rows stored in the database."""
+
+    run, error = get_run(pool, run_id)
+    if error:
+        return (None, None, error)
+    if run is None:
+        return (None, None, f"export: run {run_id} not found")
+    jobs, error = run_jobs(pool, run_id)
+    if error:
+        return (None, None, error)
+    header, rows = build_table(output_rows_from_jobs(run["expert"], jobs))
+    return (header, rows, None)
 
 
 def save_csv(path: str, text: str) -> tuple[str | None, str | None]:
@@ -122,8 +187,59 @@ def export_run(service: Resource, pool: ConnectionPool, run_id: int,
     if tab is None:
         tab = OUTPUT_TAB_PATTERN.format(run_id=run_id)
 
+    guard = (run["settings"] or {}).get("retry_guard")
+    if guard and guard.get("tab") == tab:
+        tab, error = _guard_retry_tab(service, pool, run_id, run["sheet_id"], tab, rows, guard)
+        if error:
+            return (None, error)
+
     cells, error = write_table(service, run["sheet_id"], tab, header, rows)
     if error:
         return (None, error)
 
+    if guard:
+        _, clear_error = clear_retry_guard(pool, run_id)
+        if clear_error:
+            logging.warning(f"run {run_id}: retry guard not cleared: {clear_error}")
+
     return ({"rows": len(rows), "csv_path": saved_path, "tab": tab, "cells": cells}, None)
+
+
+def _guard_retry_tab(service: Resource, pool: ConnectionPool, run_id: int, sheet_id: str, tab: str,
+                     rows: list[list], guard: dict) -> tuple[str | None, str | None]:
+    """Keep the tab a retry protected when it still holds the table it had before the retry.
+
+    A tab that was edited, sorted, or is gone is never touched: the retry goes to the next free
+    retry tab instead, and the run's Output link follows it.
+    """
+
+    tabs, error = get_tabs(service, sheet_id)
+    if error:
+        return (None, f"export: {error}")
+    titles = []
+    for entry in tabs:
+        titles.append(entry["title"])
+
+    reason = None
+    if tab not in titles:
+        reason = f"tab {tab!r} is gone"
+    else:
+        values, read_error = get_sheet_values(service, sheet_id, quote_tab(tab))
+        if read_error:
+            reason = f"tab {tab!r} cannot be read: {read_error}"
+        else:
+            current = sheet_table_text(values)
+            if text_fingerprint(current) != guard.get("fingerprint"):
+                reason = f"tab {tab!r} was edited or sorted since the upload"
+            elif len(rows) < guard.get("rows", 0):
+                reason = f"the new table has fewer rows than tab {tab!r}"
+
+    if reason is None:
+        return (tab, None)
+
+    new_tab = retry_tab_name(titles, run_id)
+    _, set_error = set_run_output_tab(pool, run_id, new_tab)
+    if set_error:
+        return (None, set_error)
+    logging.warning(f"retry: run {run_id}: {reason}, exporting to a new tab {new_tab!r}")
+    return (new_tab, None)
