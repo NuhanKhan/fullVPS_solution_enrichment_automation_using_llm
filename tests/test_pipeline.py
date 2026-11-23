@@ -8,6 +8,8 @@ from psycopg_pool import ConnectionPool
 
 from enrichment.config import MISTRAL_OCR_COST_PER_PAGE
 from enrichment.db import apply_schema
+from enrichment.native_text import extract_native_text
+from enrichment.native_text_runner import read_native_text as child_read_native_text
 from enrichment.pipeline import (
     process_row,
     row_error,
@@ -18,6 +20,7 @@ from enrichment.pipeline import (
 )
 from enrichment.steps import NoSteps, StepRecorder
 from enrichment.store import save_extract, save_ocr_text
+from tests.pdf_fixtures import make_pdf
 
 TEST_DATABASE_URL = os.getenv("TEST_DATABASE_URL")
 
@@ -108,9 +111,11 @@ class FakeCompletions:
         self.lookup_reply = lookup_reply if lookup_reply is not None else {"emails": []}
         self.cost = cost
         self.calls = 0
+        self.requests = []
 
     def create(self, **kwargs) -> FakeResponse:
         self.calls += 1
+        self.requests.append(kwargs)
         if "response_format" in kwargs:
             return FakeResponse(json.dumps(self.extract_reply), self.cost)
         return FakeResponse(json.dumps(self.lookup_reply), self.cost)
@@ -170,7 +175,7 @@ class TestProcessRowSteps(unittest.TestCase):
 
         patchers = [
             patch("enrichment.pdf_text.download_pdf", side_effect=self.download_pdf),
-            patch("enrichment.pdf_text.extract_native_text", side_effect=self.extract_native_text),
+            patch("enrichment.pdf_text.read_native_text", side_effect=self.read_native_text),
         ]
         for patcher in patchers:
             patcher.start()
@@ -182,8 +187,8 @@ class TestProcessRowSteps(unittest.TestCase):
     def download_pdf(self, url: str) -> tuple[bytes | None, str | None]:
         return (NATIVE_BYTES, None)
 
-    def extract_native_text(self, pdf_bytes: bytes) -> tuple[str | None, int, str | None]:
-        return (NATIVE_TEXT, NATIVE_PAGES, None)
+    def read_native_text(self, pdf_bytes: bytes) -> tuple[str | None, int, str | None, int, int]:
+        return (NATIVE_TEXT, NATIVE_PAGES, None, 0, 0)
 
     def row(self) -> dict:
         return {"row_index": 2, LINK: URL}
@@ -213,14 +218,70 @@ class TestProcessRowSteps(unittest.TestCase):
         self.assertEqual(output_rows[0]["row_index"], 2)
         self.assertAlmostEqual(cost, COST_PER_CALL)
 
+    def test_step_duration_is_the_run_time_and_detail_shows_the_wait(self):
+        def waited_native_text(pdf_bytes: bytes) -> tuple[str | None, int, str | None, int, int]:
+            return (NATIVE_TEXT, NATIVE_PAGES, None, 3200, 450)
+
+        with patch("enrichment.pdf_text.read_native_text", side_effect=waited_native_text):
+            self.process(steps=self.steps)
+
+        native = self.steps.steps[2]
+        self.assertEqual(native["step"], "native_text")
+        self.assertEqual(native["duration_ms"], 450)
+        self.assertEqual(native["detail"], "2 pages, 1,000 chars, waited 3.2 s")
+        self.assertIsNotNone(native["started_at"])
+
+    def test_timed_out_pdf_is_a_failed_row_and_never_reaches_ocr(self):
+        def timed_out(pdf_bytes: bytes) -> tuple[str | None, int, str | None, int, int]:
+            return (None, 0, "timed out after 180 s", 0, 700)
+
+        def must_not_ocr(client, pdf_bytes: bytes) -> tuple[str | None, int, str | None]:
+            raise AssertionError("a timed out PDF must not be paid for OCR")
+
+        with patch("enrichment.pdf_text.read_native_text", side_effect=timed_out), \
+                patch("enrichment.pdf_text.ocr_pdf", side_effect=must_not_ocr):
+            openrouter = FakeOpenRouter()
+            output_rows, cost = self.process(openrouter=openrouter, steps=self.steps)
+
+        native = self.steps.steps[2]
+        self.assertEqual(native["step"], "native_text")
+        self.assertEqual(native["status"], "failed")
+        self.assertEqual(native["duration_ms"], 700)
+        self.assertEqual(native["detail"], "native: timed out after 180 s")
+        self.assertEqual(output_rows[0]["download_error"], "native: timed out after 180 s")
+        self.assertEqual(output_rows[0]["pdf_downloaded"], "TRUE")
+        self.assertEqual(openrouter.calls, 0)
+        self.assertEqual(cost, 0.0)
+
+    def test_output_is_unchanged_for_a_native_row(self):
+        line = "the quick brown fox jumps over the lazy dog and keeps running"
+        pdf_bytes = make_pdf([[line] * 10, [line] * 10])
+        expected_text, expected_pages, expected_error = extract_native_text(pdf_bytes)
+        self.assertIsNone(expected_error)
+        self.assertEqual(expected_pages, 2)
+
+        openrouter = FakeOpenRouter()
+        with patch("enrichment.pdf_text.download_pdf", return_value=(pdf_bytes, None)), \
+                patch("enrichment.pdf_text.read_native_text", side_effect=child_read_native_text):
+            output_rows, cost = self.process(openrouter=openrouter, steps=self.steps)
+
+        prompt = openrouter.chat.completions.requests[0]["messages"][-1]["content"]
+        self.assertEqual(prompt, f"{expected_text} opener 2")
+        self.assertEqual(output_rows[0]["download_error"], "")
+        self.assertEqual(output_rows[0]["pdf_downloaded"], "TRUE")
+        self.assertEqual(output_rows[0]["ocr_used"], "FALSE")
+        self.assertEqual(output_rows[0]["expert_fit"], "not_fit")
+        self.assertEqual(output_rows[0]["attorney_email"], "ann@example.com")
+        self.assertAlmostEqual(cost, COST_PER_CALL)
+
     def test_scanned_row_records_ocr_with_its_cost(self):
-        def short_native_text(pdf_bytes: bytes) -> tuple[str | None, int, str | None]:
-            return ("short", 1, None)
+        def short_native_text(pdf_bytes: bytes) -> tuple[str | None, int, str | None, int, int]:
+            return ("short", 1, None, 0, 0)
 
         def scan(client, pdf_bytes: bytes) -> tuple[str | None, int, str | None]:
             return ("scan text", 3, None)
 
-        with patch("enrichment.pdf_text.extract_native_text", side_effect=short_native_text), \
+        with patch("enrichment.pdf_text.read_native_text", side_effect=short_native_text), \
                 patch("enrichment.pdf_text.ocr_pdf", side_effect=scan):
             _, cost = self.process(steps=self.steps)
 

@@ -43,6 +43,12 @@ DB_POOL_SIZE = 12
 WORKERS = 10  # parallel row workers; each one waits on HTTP most of the time
 STEP_DETAIL_MAX_CHARS = 200  # job_steps.detail is one line; longer text is cut here
 
+# PDF text is read in short lived child processes, so one slow PDF holds up nothing else
+NATIVE_TEXT_PROCESSES = 6  # for an 8 CPU server that also runs other programs
+NATIVE_TEXT_TIMEOUT = 300  # seconds; the slowest real PDF took 148 s alone on the server; a PDF still running after this is killed and the row fails
+NATIVE_TEXT_MAX_MEMORY_MB = 2048  # a child that needs more address space than this is killed
+NATIVE_TEXT_WAIT_DETAIL_MS = 1000  # a shorter wait for a free slot is not worth the step detail
+
 # Email lookup only runs on cases the expert's rule says are worth paying for
 EMAIL_LOOKUP_RULES_PATH = "prompts/email_lookup_rules.json"
 

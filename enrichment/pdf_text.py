@@ -1,12 +1,10 @@
 import base64
 import html
-import io
 import logging
 import time
 
 import requests
 from mistralai.client import Mistral
-from pypdf import PdfReader
 
 from enrichment.config import (
     DOWNLOAD_TIMEOUT,
@@ -15,8 +13,25 @@ from enrichment.config import (
     MISTRAL_API_KEY,
     MISTRAL_OCR_COST_PER_PAGE,
     MISTRAL_OCR_MODEL,
+    NATIVE_TEXT_WAIT_DETAIL_MS,
 )
+from enrichment.native_text import extract_native_text
+from enrichment.native_text_runner import read_native_text
 from enrichment.steps import NO_STEPS, elapsed_ms, now_utc
+
+# extract_native_text stays importable from here, so callers and tests written for the old
+# layout keep working
+__all__ = [
+    "cap_text",
+    "download_pdf",
+    "extract_native_text",
+    "get_mistral_client",
+    "get_pdf_text",
+    "native_detail",
+    "needs_ocr",
+    "ocr_pdf",
+    "strip_wrapper",
+]
 
 
 def download_pdf(url: str) -> tuple[bytes | None, str | None]:
@@ -56,23 +71,6 @@ def needs_ocr(text: str, page_count: int) -> bool:
         return True
     
     return False
-
-def extract_native_text(pdf_bytes: bytes) -> tuple[str | None, int, str | None]:
-    """Extract text from a PDF file. Returns (text, page_count, None) on success, (None, 0, error message) on failure."""
-
-    try:  
-        reader = PdfReader(io.BytesIO(pdf_bytes))
-        text = ""
-        for page in reader.pages:
-            text += (page.extract_text() or "") + "\n"
-        
-        page_count = len(reader.pages)
-
-        return (text, page_count, None)
-        
-    except Exception as e:
-        logging.error(f"Error extracting text from PDF: {e}")
-        return (None, 0, str(e))
 
 def cap_text(text: str, max_chars: int) -> str:
     """Cap the text to a maximum number of characters."""
@@ -118,6 +116,15 @@ def get_mistral_client() -> Mistral:
     logging.debug(f"Mistral OCR client ready: {type(ocr_client).__name__}")
     return client
 
+def native_detail(page_count: int, text: str, waited_ms: int) -> str:
+    """The step detail: pages, chars, and the wait when the row sat behind other PDFs."""
+
+    detail = f"{page_count} pages, {len(text):,} chars"
+    if waited_ms >= NATIVE_TEXT_WAIT_DETAIL_MS:
+        detail += f", waited {waited_ms / 1000:.1f} s"
+    return detail
+
+
 def get_pdf_text(client: Mistral, url: str, steps=NO_STEPS) -> dict:
     """Get text from a PDF URL. Always returns {"text", "source", "error", "cost"}.
 
@@ -139,14 +146,12 @@ def get_pdf_text(client: Mistral, url: str, steps=NO_STEPS) -> dict:
     size_kb = f"{len(pdf_bytes) / 1024:,.0f} KB"
     steps.record("download", "ok", started_at, elapsed_ms(started), 0.0, size_kb)
 
-    started = time.monotonic()
     started_at = now_utc()
-    text, page_count, error = extract_native_text(clean_bytes)
+    text, page_count, error, waited_ms, run_ms = read_native_text(clean_bytes)
     if error:
-        steps.record("native_text", "failed", started_at, elapsed_ms(started), 0.0, f"native: {error}")
+        steps.record("native_text", "failed", started_at, run_ms, 0.0, f"native: {error}")
         return {"text": "", "source": "", "error": f"native: {error}", "cost": 0.0}
-    steps.record("native_text", "ok", started_at, elapsed_ms(started), 0.0,
-                 f"{page_count} pages, {len(text):,} chars")
+    steps.record("native_text", "ok", started_at, run_ms, 0.0, native_detail(page_count, text, waited_ms))
 
     source = "native"
     cost = 0.0

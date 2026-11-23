@@ -328,6 +328,14 @@ Set in `enrichment/config.py`:
 - Email lookup: `perplexity/sonar` via OpenRouter.
 - OCR: `mistral-ocr-2512`, pinned on purpose (the `latest` alias moved to a version at double the price).
 
+## Reading PDF text
+
+The text layer of a PDF is read by pypdf in a short lived child process, one per PDF, so one slow PDF cannot hold up the other rows. Three settings in `enrichment/config.py`:
+
+- `NATIVE_TEXT_PROCESSES = 6`: how many PDFs are read at the same time, kept low because the 8 CPU server also runs other programs.
+- `NATIVE_TEXT_TIMEOUT = 300`: seconds before the child is killed; the row fails and is not sent to paid OCR.
+- `NATIVE_TEXT_MAX_MEMORY_MB = 2048`: address space a child may use; a PDF that needs more is killed instead of the machine.
+
 ## Tests
 
 ```
@@ -351,7 +359,10 @@ enrichment/              the pipeline code, one job per file
   export.py              output rows -> one table -> CSV and one sheet tab per run
   sheet_link.py          read the sheet id and tab from --link
   sheets.py              Google Sheets: list tabs, read rows, create a tab, write a table, append rows
-  pdf_text.py            download, strip the amlaw wrapper, text layer, OCR fallback
+  pdf_text.py            download, strip the amlaw wrapper, child text layer, OCR fallback
+  native_text.py         pypdf text layer, also loaded by the child process
+  native_text_worker.py  one child process: PDF bytes in, one JSON text object out
+  native_text_runner.py  starts the child, limits how many run, kills a time-out
   extract.py             the expert prompt LLM call and checks on its reply
   email_lookup.py        Perplexity lookup and the email_source / email_check flags
   lookup_rules.py        which cases each expert pays to look up (prompts/email_lookup_rules.json)
