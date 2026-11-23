@@ -371,20 +371,22 @@ class TestProcessRowSteps(unittest.TestCase):
             "attorneys": [
                 {"first_name": "Zelda", "last_name": "Quill",
                  "email": "zelda.quill@madeupfirm.example", "phone": "", "address": ""},
-                {"first_name": "Bo", "last_name": "Li", "email": None, "phone": "", "address": ""},
+                {"first_name": "Bodhi", "last_name": "Lindqvist", "email": None, "phone": "", "address": ""},
             ],
             "plaintiff_firm": "Madeupfirm LLP",
-            "case_name_short": "A v B",
+            "case_name_short": "Quorra v Vexley",
             "summary": "A short summary.",
             "expert_fit": "strong_fit",
             "outreach_one_liner": "An opening line.",
         }
-        openrouter = FakeOpenRouter(extract_reply=reply, lookup_reply={"emails": ["bo@madeupfirm.example"]})
+        openrouter = FakeOpenRouter(extract_reply=reply, lookup_reply={"emails": ["bodhi@madeupfirm.example"]})
 
         self.process(lookup_enabled=True, openrouter=openrouter, steps=self.steps)
 
         details = "\n".join(self.steps.details())
-        for secret in ("Zelda", "Quill", "zelda", "madeupfirm", "Madeupfirm", "@example"):
+        self.assertIn("found", details)
+        for secret in ("Zelda", "Quill", "zelda", "Bodhi", "Lindqvist", "Quorra", "Vexley",
+                       "madeupfirm", "Madeupfirm", "@example"):
             self.assertNotIn(secret, details)
 
     def test_output_rows_are_identical_with_and_without_recording(self):
