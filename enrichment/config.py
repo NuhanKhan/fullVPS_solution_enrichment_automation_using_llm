@@ -22,6 +22,10 @@ DATABASE_URL = os.getenv("DATABASE_URL")
 if not DATABASE_URL:
     raise ValueError("DATABASE_URL environment variable is not set.")
 
+# Grafana's read-only database role. It stays empty until `db_tool.py grafana-reader` is run,
+# and that command fails loudly while it is empty. The pipeline itself never needs it.
+GRAFANA_DB_PASSWORD = os.getenv("GRAFANA_DB_PASSWORD", "")
+
 # ---------- Settings ----------
 
 DOWNLOAD_TIMEOUT = 30
@@ -83,6 +87,11 @@ BOARD_STATUS_WAITING = "NOT STARTED"
 BOARD_STATUS_RUNNING = "IN PROGRESS"
 BOARD_STATUS_DONE = "DONE"
 BOARD_STATUS_ERROR = "ERROR"
+
+# Grafana reads through its own role, which may select the three views and nothing else.
+GRAFANA_READER_ROLE = "grafana_reader"
+GRAFANA_READER_CONNECTION_LIMIT = 5
+GRAFANA_READER_STATEMENT_TIMEOUT = "15s"
 
 # Local paths
 OUTPUT_DIR = "output"

@@ -229,6 +229,49 @@ Inside the compose network `DATABASE_URL` is `db:5432`, whatever `.env` says: th
 
 The dumps hold client case data; `backups/` is git-ignored. Copying them somewhere off the server is a separate step.
 
+## Grafana screens
+
+Grafana shows what is running, how far it is, what it cost, what failed, and the steps of one complaint. It only reads: nothing on the screens starts, stops or changes a run. It listens on `127.0.0.1:3000` only and is reached through an SSH tunnel, and it logs in to PostgreSQL with its own role, `grafana_reader`, which may select the three `v_` views and cannot read a table. Attorney names, emails, phones and addresses are not in the views at all.
+
+Add the two Grafana passwords to `.env` (letters and digits are safest):
+
+```
+GRAFANA_DB_PASSWORD=...
+GRAFANA_ADMIN_PASSWORD=...
+```
+
+Create or update the read-only role after the tables exist. The command fails loudly when `GRAFANA_DB_PASSWORD` is empty, and it is safe to run again:
+
+```
+docker compose run --rm --entrypoint uv app run --no-sync python db_tool.py grafana-reader
+```
+
+After running `db_tool.py init` again for a schema change, run this command again too: a view that had to be recreated loses its grants.
+
+Start Grafana alone (a plain `docker compose up` does not start it, because it is behind the `grafana` profile):
+
+```
+docker compose --profile grafana up -d grafana
+```
+
+Grafana refuses to start while either password is empty, so it can never come up with the default `admin` / `admin` login or an empty database password.
+
+Open a tunnel from your machine, then open `http://127.0.0.1:3000` and log in as `admin`:
+
+```
+ssh -L 3000:127.0.0.1:3000 <user>@<your-server>
+```
+
+The four screens are `Runs now` (live runs with progress bars, money spent today and in the last hour, failures in the last hour, rows in progress and how long they have been at it, and interrupted runs with the `--resume` hint), `One run` (pick a run, filter by status and fit, click a row number to open its steps), `One complaint` (pick a run and row: every step in order, duration, cost, status, detail and attempt), and `Trends` (cost per day and expert, average cost per complaint, scans against native text, failures by step, fit labels per expert). Times follow the browser's time zone and money is in US dollars. Runs made before task 017 have no steps; the screens show `no steps recorded` for them.
+
+To change the database password, edit `GRAFANA_DB_PASSWORD` in `.env`, run `db_tool.py grafana-reader` again, then recreate Grafana so it reads the new value: `docker compose --profile grafana up -d --force-recreate grafana`. To change the Grafana admin password, the env value only sets it on the first start, so reset it in the running container instead, then update `.env` to match:
+
+```
+docker compose --profile grafana exec grafana grafana cli admin reset-admin-password <new-password>
+```
+
+The dashboards and the data source are provisioned from `grafana/`, so a new container loses nothing. Grafana's own users and settings live in the `grafana_data` volume.
+
 ## The input sheet
 
 The input tab needs a header row with a `Complaint Link` column. Every other column is ignored. Rows whose link is empty or not a URL are skipped.
@@ -366,8 +409,8 @@ The unit tests make no network calls and cost nothing.
 ```
 main.py                  command line options, logging, builds the API clients
 cache_tool.py            command line for cache stats and prune
-db_tool.py               command line for the PostgreSQL schema
-docker-compose.yml       local PostgreSQL on port 5433
+db_tool.py               command line for the PostgreSQL schema and the Grafana reader role
+docker-compose.yml       local PostgreSQL on port 5433, Grafana behind the grafana profile
 enrichment/              the pipeline code, one job per file
   pipeline.py            the loop: open the sheet, queue rows, process them with workers
   runner.py              worker threads: claim a job, process a row, finish the job
@@ -387,11 +430,13 @@ enrichment/              the pipeline code, one job per file
   cache_maintenance.py   cache stats and age based pruning
   db.py                  PostgreSQL pool, schema apply, table list
   steps.py               one job_steps row per finished step, never fails a row
-  schema.sql             the tables, including job_steps
+  grafana_reader.py      the read-only grafana_reader role and the three views it may read
+  schema.sql             the tables, including job_steps, and the views for Grafana
   run_plan.py            what a run will do per row (new, cached, prompt changed, no pdf) and its rough cost
   llm.py                 OpenRouter client and JSON reply parsing
   prompt_template.py     load prompts and fill {{placeholders}}
   config.py              keys from .env, models, prices, defaults
+grafana/                 provisioned data source and dashboards, mounted read-only
 prompts/                 expert and lookup prompts
 tests/                   one test_*.py file per module in enrichment/
 private/                 local notes, never committed (git-ignored)
