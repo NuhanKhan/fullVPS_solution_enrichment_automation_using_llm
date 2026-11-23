@@ -42,6 +42,10 @@ SHEETS_RETRY_WAITS = (5, 10, 20, 40)  # seconds to wait after a 429; 75 s in tot
 SHEETS_RECONNECT_WAITS = (1, 5, 15)  # seconds to wait after a dropped connection, only on a call that is safe to repeat
 OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1"
 EXTRACT_MODEL = "deepseek/deepseek-v4.1-flash"
+# 204 real answers: the highest was about 29,000 output tokens ($0.048 at $1.20 per million).
+# 40,000 leaves headroom and stops a runaway: one complaint spent about 72,000 reasoning tokens
+# twice and still answered nothing. Reasoning tokens count toward this limit.
+EXTRACT_MAX_TOKENS = 40000
 EMAIL_LOOKUP_MODEL = "perplexity/sonar"
 LLM_TIMEOUT = 180
 LLM_MAX_RETRIES = 0  # one attempt per paid call, a retry can double the bill
@@ -117,4 +121,6 @@ CACHE_DIR = ".cache"
 CACHE_MAX_AGE_DAYS = 90  # cache_tool.py prune default: entries not written or used for this many days
 OCR_CACHE_DIR = ".cache/ocr"  # OCR text by PDF link, reused when a prompt changes so OCR is never paid twice
 ESTIMATED_COST_PER_ROW = 0.015  # for the run plan only; a 258 row trial averaged $0.0085 per native PDF, $0.050 per scan, $0.015 over all paid rows
+ESTIMATED_LLM_COST_PER_ROW = 0.0085  # a native PDF with no OCR, measured on the same 258 row trial
+RETRY_MAX_ATTEMPTS = 3  # --retry-failed leaves out a row that already failed this many times
 NON_PDF_HOSTS = ("formsite.com",)  # links on these hosts never hold a PDF; they fail at strip: for free

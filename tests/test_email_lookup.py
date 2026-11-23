@@ -242,6 +242,13 @@ class TestLookupEmail(unittest.TestCase):
         self.assertEqual(meta["provider"], "Perplexity")
         self.assertEqual(client.chat.completions.requests[0]["extra_body"], {"provider": LOOKUP_PROVIDER})
 
+    def test_lookup_sends_no_limit(self):
+        client = FakeOpenRouter()
+
+        lookup_email(client, [{"role": "user", "content": "find the email"}])
+
+        self.assertNotIn("max_tokens", client.chat.completions.requests[0])
+
 
 @unittest.skipUnless(TEST_DATABASE_URL, "TEST_DATABASE_URL is not set")
 class TestOwedLookupWithDatabase(unittest.TestCase):

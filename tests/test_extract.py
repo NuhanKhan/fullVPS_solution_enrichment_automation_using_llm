@@ -2,7 +2,7 @@ import json
 import unittest
 from types import SimpleNamespace
 
-from enrichment.config import EXTRACT_PROVIDER
+from enrichment.config import EXTRACT_MAX_TOKENS, EXTRACT_PROVIDER
 from enrichment.extract import (
     build_extract_prompt,
     clean_attorneys,
@@ -172,3 +172,10 @@ class TestExtractCase(unittest.TestCase):
         self.assertEqual(meta["provider"], "CoreWeave")
         self.assertEqual(meta["tokens_in"], 1200)
         self.assertEqual(client.completions.requests[0]["extra_body"], {"provider": EXTRACT_PROVIDER})
+
+    def test_extract_sends_the_limit(self):
+        client = FakeClient({"attorneys": [], "outreach_one_liner": "An opening line."})
+
+        extract_case(client, "Read:\n{{pdf_text}}", "COMPLAINT TEXT", 2)
+
+        self.assertEqual(client.completions.requests[0]["max_tokens"], EXTRACT_MAX_TOKENS)

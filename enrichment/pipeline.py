@@ -18,6 +18,7 @@ from enrichment.config import (
     ONELINER_FALLBACKS_PATH,
     OUTPUT_TAB_PATTERN,
     PROMPTS_DIR,
+    RETRY_MAX_ATTEMPTS,
 )
 from enrichment.email_lookup import fill_missing_emails
 from enrichment.export import (
@@ -55,8 +56,10 @@ from enrichment.run_plan import (
     estimate_cost,
     is_non_pdf_link,
     lookup_still_owed,
+    pages_in_detail,
     plan_message,
     prompt_change_error,
+    retry_row_estimate,
     row_status,
 )
 from enrichment.sheet_link import parse_sheet_link, pick_input_tab
@@ -115,23 +118,35 @@ def row_error(output_rows: list[dict]) -> str | None:
     return None
 
 
+def job_failure(job: dict) -> str | None:
+    """The error that makes a finished job a failed row, or None for a good or unfinished job.
+
+    An error from before task 017 sits in the first output row instead of jobs.error, so both are read.
+    A job that only carries a warning is not failed.
+    """
+
+    if job.get("status") != "done":
+        return None
+
+    failure = job.get("error")
+    output_rows = job.get("output_rows") or []
+    if not failure and output_rows:
+        first = output_rows[0]
+        failure = first.get("download_error") or first.get("extract_error")
+    return failure or None
+
+
 def is_retryable(job: dict, hosts: tuple) -> bool:
     """True when a finished job failed for a reason another attempt can pass.
 
     A job that only carries a warning is not retried, a job that was never finished is not touched,
-    and a link on a host that never holds a PDF fails again just as free.
+    a link on a host that never holds a PDF fails again just as free, and a row that already used
+    up RETRY_MAX_ATTEMPTS is left alone so one bad complaint cannot be paid for for ever.
     """
 
-    if job.get("status") != "done":
+    if job_failure(job) is None:
         return False
-
-    failed = bool(job.get("error"))
-    output_rows = job.get("output_rows") or []
-    if output_rows:
-        first = output_rows[0]
-        if first.get("download_error") or first.get("extract_error"):
-            failed = True
-    if not failed:
+    if job.get("attempts", 0) >= RETRY_MAX_ATTEMPTS:
         return False
 
     input_row = job.get("input_row") or {}
@@ -415,21 +430,33 @@ def retry_plan(pool: ConnectionPool, run_id: int,
         return (None, error)
 
     retryable = []
+    left_out = 0
     kinds = {}
+    estimate = 0.0
+    largest = None
     for job in jobs:
-        if not is_retryable(job, hosts):
+        failure = job_failure(job)
+        if failure is None:
             continue
-        retryable.append(job)
-        failure = job.get("error")
-        output_rows = job.get("output_rows") or []
-        if not failure and output_rows:
-            first = output_rows[0]
-            failure = first.get("download_error") or first.get("extract_error")
-        kind = error_kind(failure or "")
-        kinds[kind] = kinds.get(kind, 0) + 1
+        if is_retryable(job, hosts):
+            kind = error_kind(failure)
+            kinds[kind] = kinds.get(kind, 0) + 1
+            retryable.append(job)
+            pages = None
+            if failure.startswith("ocr:"):
+                pages = pages_in_detail(job.get("native_text"))
+            row_estimate = retry_row_estimate(failure, pages)
+            estimate += row_estimate
+            if largest is None or row_estimate > largest["cost"]:
+                largest = {"row_index": job["row_index"], "cost": row_estimate, "pages": pages}
+            continue
+        input_row = job.get("input_row") or {}
+        link = str(input_row.get(COMPLAINT_LINK_COLUMN, "")).strip()
+        if not is_non_pdf_link(link, hosts):
+            left_out += 1
 
-    estimate = len(retryable) * ESTIMATED_COST_PER_ROW
-    return ({"run": run, "jobs": retryable, "kinds": kinds, "estimated_cost_usd": round(estimate, 4)}, None)
+    return ({"run": run, "jobs": retryable, "kinds": kinds, "estimated_cost_usd": round(estimate, 4),
+             "largest": largest, "left_out": left_out}, None)
 
 
 def protect_retry_tab(pool: ConnectionPool, service: Resource, run: dict) -> tuple[bool | None, str | None]:

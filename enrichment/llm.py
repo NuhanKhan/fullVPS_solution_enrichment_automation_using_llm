@@ -49,17 +49,21 @@ def reply_meta(response: object) -> dict:
 
 
 def chat(client: OpenAI, model: str, messages: list[dict], json_mode: bool,
-         provider: dict, provider_names: tuple) -> tuple[str | None, float, dict, str | None]:
+         provider: dict, provider_names: tuple, max_tokens: int | None = None) -> tuple[str | None, float, dict, str | None]:
     """One chat completion. Returns (reply text, cost, meta, None) or (None, cost, meta, error).
 
     provider is the OpenRouter routing rule and provider_names the display names it may answer
     with. A reply from any other provider is an error, and its cost is kept. Cost is always a
     number; a failed request counts as 0.0, since OpenRouter returns no usage for it.
+    max_tokens is sent only when given, so a caller that does not care keeps the provider's own limit.
+    A reply cut off at the limit is an error even when some text came back: a cut JSON is worthless.
     """
 
     kwargs = {"model": model, "messages": messages, "extra_body": {"provider": provider}}
     if json_mode:
         kwargs["response_format"] = {"type": "json_object"}
+    if max_tokens is not None:
+        kwargs["max_tokens"] = max_tokens
 
     try:
         response = client.chat.completions.create(**kwargs)
@@ -82,9 +86,17 @@ def chat(client: OpenAI, model: str, messages: list[dict], json_mode: bool,
     if not response.choices:
         return (None, cost, meta, f"{model} returned no choices")
 
-    content = response.choices[0].message.content
+    choice = response.choices[0]
+    finish_reason = getattr(choice, "finish_reason", None) or "unknown"
+
+    if finish_reason == "length":
+        if max_tokens is None:
+            return (None, cost, meta, f"{model} stopped at its output limit")
+        return (None, cost, meta, f"{model} stopped at the limit of {max_tokens} tokens")
+
+    content = choice.message.content
     if not content:
-        return (None, cost, meta, f"{model} returned an empty reply")
+        return (None, cost, meta, f"{model} returned an empty reply (finish reason: {finish_reason})")
 
     return (content, cost, meta, None)
 

@@ -7,7 +7,12 @@ from unittest.mock import patch
 
 from psycopg_pool import ConnectionPool
 
-from enrichment.config import ESTIMATED_COST_PER_ROW
+from enrichment.config import (
+    ESTIMATED_COST_PER_ROW,
+    ESTIMATED_LLM_COST_PER_ROW,
+    MISTRAL_OCR_COST_PER_PAGE,
+    RETRY_MAX_ATTEMPTS,
+)
 from enrichment.db import apply_schema
 from enrichment.export import export_run
 from enrichment.format_output import build_output_rows
@@ -29,6 +34,7 @@ from enrichment.pipeline import (
     retry_plan,
 )
 from enrichment.run_lock import acquire_run_lock, release_run_lock
+from enrichment.run_plan import pages_in_detail, retry_row_estimate
 from main import finish_resumed_run, resume_existing_run, retry_failed_run
 from tests.test_board_runner import (
     BOARD_SHEET,
@@ -74,6 +80,16 @@ def failed_extract_row(row_index: int, url: str) -> list[dict]:
         "pdf_url": url,
         "download_error": "",
         "extract_error": "validate: reply has no attorneys list",
+    }]
+
+
+def failed_ocr_row(row_index: int, url: str) -> list[dict]:
+    return [{
+        "row_index": row_index,
+        "complaint_cell_value": url,
+        "pdf_url": url,
+        "download_error": "ocr: 503 Service Unavailable",
+        "extract_error": "",
     }]
 
 
@@ -156,6 +172,24 @@ class TestIsRetryable(unittest.TestCase):
 
         self.assertFalse(is_retryable(job, ()))
 
+    def test_row_tried_three_times_is_not_retryable(self):
+        job = make_job(output_rows=failed_download_row(2, "https://example.com/a.pdf"))
+        job["attempts"] = RETRY_MAX_ATTEMPTS
+
+        self.assertFalse(is_retryable(job, ()))
+
+    def test_row_tried_twice_is_retryable(self):
+        job = make_job(output_rows=failed_download_row(2, "https://example.com/a.pdf"))
+        job["attempts"] = RETRY_MAX_ATTEMPTS - 1
+
+        self.assertTrue(is_retryable(job, ()))
+
+    def test_old_job_without_attempts_is_retryable(self):
+        job = make_job(output_rows=failed_download_row(2, "https://example.com/a.pdf"))
+
+        self.assertNotIn("attempts", job)
+        self.assertTrue(is_retryable(job, ()))
+
 
 class TestErrorKind(unittest.TestCase):
 
@@ -172,6 +206,40 @@ class TestErrorKind(unittest.TestCase):
         self.assertNotIn("https://", kind)
         self.assertNotIn("example.com", kind)
         self.assertIn("<link>", kind)
+
+
+class TestPagesInDetail(unittest.TestCase):
+
+    def test_pages_are_read_from_the_detail(self):
+        self.assertEqual(pages_in_detail("84 pages, 84 chars"), 84)
+        self.assertEqual(pages_in_detail("1,204 pages, 1,204 chars"), 1204)
+        self.assertEqual(pages_in_detail("84 pages, 84 chars, waited 3.2 s"), 84)
+        self.assertIsNone(pages_in_detail("84 chars"))
+        self.assertIsNone(pages_in_detail("saved text reused"))
+        self.assertIsNone(pages_in_detail(""))
+        self.assertIsNone(pages_in_detail(None))
+
+
+class TestRetryRowEstimate(unittest.TestCase):
+
+    def test_scan_estimate_uses_pages(self):
+        estimate = retry_row_estimate("ocr: 503 Service Unavailable", 84)
+
+        self.assertAlmostEqual(estimate, 84 * MISTRAL_OCR_COST_PER_PAGE + ESTIMATED_LLM_COST_PER_ROW)
+
+    def test_scan_without_pages_uses_the_flat_estimate(self):
+        self.assertEqual(retry_row_estimate("ocr: 503 Service Unavailable", None), ESTIMATED_COST_PER_ROW)
+
+    def test_ai_failure_uses_the_ai_estimate(self):
+        for prefix in ("llm", "parse", "validate", "prompt"):
+            self.assertEqual(retry_row_estimate(f"{prefix}: reply was cut off", None),
+                             ESTIMATED_LLM_COST_PER_ROW)
+            self.assertEqual(retry_row_estimate(f"{prefix}: reply was cut off", 84),
+                             ESTIMATED_LLM_COST_PER_ROW)
+
+    def test_other_failure_uses_the_flat_estimate(self):
+        self.assertEqual(retry_row_estimate("download: 404 Client Error", 84), ESTIMATED_COST_PER_ROW)
+        self.assertEqual(retry_row_estimate(None, None), ESTIMATED_COST_PER_ROW)
 
 
 @unittest.skipUnless(TEST_DATABASE_URL, "TEST_DATABASE_URL is not set")
@@ -279,6 +347,21 @@ class RetryBase(unittest.TestCase):
                 "INSERT INTO job_steps (run_id, job_id, attempt, step, status, started_at, "
                 "duration_ms, cost, detail) VALUES (%s, %s, 1, 'extract', 'failed', now(), 10, %s, %s)",
                 (run_id, job_id, cost, "validate: reply has no attorneys list"),
+            )
+
+    def add_native_step(self, run_id: int, job_id: int, detail: str, status: str = "ok") -> None:
+        with self.pool.connection() as conn:
+            conn.execute(
+                "INSERT INTO job_steps (run_id, job_id, attempt, step, status, started_at, "
+                "duration_ms, cost, detail) VALUES (%s, %s, 1, 'native_text', %s, now(), 10, 0, %s)",
+                (run_id, job_id, status, detail),
+            )
+
+    def set_attempts(self, run_id: int, row_index: int, attempts: int) -> None:
+        with self.pool.connection() as conn:
+            conn.execute(
+                "UPDATE jobs SET attempts = %s WHERE run_id = %s AND row_index = %s",
+                (attempts, run_id, row_index),
             )
 
 
@@ -420,7 +503,8 @@ class TestRetryRun(RetryBase):
             "download: 404 Client Error": 1,
             "validate: reply has no attorneys list": 1,
         })
-        self.assertAlmostEqual(summary["estimated_cost_usd"], 2 * ESTIMATED_COST_PER_ROW)
+        self.assertAlmostEqual(summary["estimated_cost_usd"],
+                               ESTIMATED_COST_PER_ROW + ESTIMATED_LLM_COST_PER_ROW)
         self.assertEqual(openrouter.calls, 0)
         self.assertEqual(service.writes, [])
         self.assertEqual(self.job_rows(run_id), before)
@@ -644,6 +728,118 @@ class TestRetryRun(RetryBase):
         self.assertIsNone(free_error)
         self.assertIsNotNone(free)
         release_run_lock(free)
+
+
+@unittest.skipUnless(TEST_DATABASE_URL, "TEST_DATABASE_URL is not set")
+class TestRetryPlanEstimate(RetryBase):
+
+    def test_plan_adds_the_rows_up(self):
+        run_id = self.make_finished_run([
+            (failed_ocr_row(2, "https://example.com/2.pdf"), "ocr: 503 Service Unavailable", 0.0),
+            (failed_extract_row(3, "https://example.com/3.pdf"),
+             "validate: reply has no attorneys list", 0.002),
+            (failed_download_row(4, "https://example.com/4.pdf"),
+             "download: 404 Client Error: Not Found", 0.0),
+        ])
+        self.add_native_step(run_id, self.jobs(run_id)[0]["id"], "84 pages, 84 chars")
+
+        plan, error = retry_plan(self.pool, run_id)
+
+        self.assertIsNone(error)
+        expected = (84 * MISTRAL_OCR_COST_PER_PAGE + ESTIMATED_LLM_COST_PER_ROW
+                    + ESTIMATED_LLM_COST_PER_ROW + ESTIMATED_COST_PER_ROW)
+        self.assertAlmostEqual(plan["estimated_cost_usd"], round(expected, 4))
+
+    def test_plan_names_the_largest_row(self):
+        run_id = self.make_finished_run([
+            (failed_ocr_row(2, "https://example.com/2.pdf"), "ocr: 503 Service Unavailable", 0.0),
+            (failed_extract_row(3, "https://example.com/3.pdf"),
+             "validate: reply has no attorneys list", 0.002),
+        ])
+        self.add_native_step(run_id, self.jobs(run_id)[0]["id"], "84 pages, 84 chars")
+
+        plan, error = retry_plan(self.pool, run_id)
+
+        self.assertIsNone(error)
+        self.assertEqual(plan["largest"]["row_index"], 2)
+        self.assertEqual(plan["largest"]["pages"], 84)
+        self.assertAlmostEqual(plan["largest"]["cost"], 84 * MISTRAL_OCR_COST_PER_PAGE + ESTIMATED_LLM_COST_PER_ROW)
+
+        service = self.make_service(run_id)
+        with self.assertLogs(level="INFO") as captured:
+            summary, error = self.retry(service, run_id, dry_run=True)
+
+        self.assertIsNone(error)
+        output = "\n".join(captured.output)
+        self.assertIn("largest: row 2, about $0.18 (84 page scan)", output)
+        self.assertEqual(summary["largest"]["row_index"], 2)
+
+    def test_largest_row_is_called_a_scan_only_when_its_scan_failed(self):
+        # The page count is recorded for every PDF, also for one whose AI answer failed
+        run_id = self.make_finished_run([
+            (failed_extract_row(2, "https://example.com/2.pdf"), "llm: model returned an empty reply", 0.0878),
+        ])
+        self.add_native_step(run_id, self.jobs(run_id)[0]["id"], "109 pages, 18,837 chars")
+
+        with self.assertLogs(level="INFO") as captured:
+            _, error = self.retry(self.make_service(run_id), run_id, dry_run=True)
+
+        self.assertIsNone(error)
+        output = "\n".join(captured.output)
+        self.assertIn("largest: row 2, about $0.01", output)
+        self.assertNotIn("page scan", output)
+
+    def test_old_run_without_steps_still_plans(self):
+        run_id = self.make_finished_run([
+            (failed_ocr_row(2, "https://example.com/2.pdf"), "ocr: 503 Service Unavailable", 0.0),
+        ])
+
+        plan, error = retry_plan(self.pool, run_id)
+
+        self.assertIsNone(error)
+        self.assertEqual(len(plan["jobs"]), 1)
+        self.assertIsNone(plan["jobs"][0]["native_text"])
+        self.assertAlmostEqual(plan["estimated_cost_usd"], ESTIMATED_COST_PER_ROW)
+        self.assertEqual(plan["largest"]["row_index"], 2)
+        self.assertIsNone(plan["largest"]["pages"])
+
+    def test_newest_native_text_detail_is_used(self):
+        run_id = self.make_finished_run([
+            (failed_ocr_row(2, "https://example.com/2.pdf"), "ocr: 503 Service Unavailable", 0.0),
+        ])
+        job_id = self.jobs(run_id)[0]["id"]
+        self.add_native_step(run_id, job_id, "84 pages, 84 chars")
+        self.add_native_step(run_id, job_id, "2 pages, 1,000 chars")
+        self.add_native_step(run_id, job_id, "84 pages, 84 chars", status="failed")
+
+        jobs, error = run_jobs_for_retry(self.pool, run_id)
+
+        self.assertIsNone(error)
+        self.assertEqual(jobs[0]["native_text"], "2 pages, 1,000 chars")
+
+    def test_left_out_rows_are_counted_in_the_dry_run(self):
+        run_id = self.make_finished_run([
+            (failed_download_row(2, "https://example.com/2.pdf"),
+             "download: 404 Client Error: Not Found", 0.0),
+            (failed_download_row(3, "https://example.com/3.pdf"),
+             "download: 404 Client Error: Not Found", 0.0),
+        ])
+        self.set_attempts(run_id, 3, RETRY_MAX_ATTEMPTS)
+        service = self.make_service(run_id)
+
+        with self.assertLogs(level="INFO") as captured:
+            summary, error = self.retry(service, run_id, dry_run=True)
+
+        self.assertIsNone(error)
+        self.assertEqual(summary["retryable"], 1)
+        self.assertEqual(summary["left_out"], 1)
+        self.assertEqual([job["row_index"] for job in self.plan_jobs(run_id)], [2])
+        self.assertIn("1 row was left out", "\n".join(captured.output))
+
+    def plan_jobs(self, run_id: int) -> list[dict]:
+        plan, error = retry_plan(self.pool, run_id)
+        self.assertIsNone(error)
+        return plan["jobs"]
 
 
 @unittest.skipUnless(TEST_DATABASE_URL, "TEST_DATABASE_URL is not set")

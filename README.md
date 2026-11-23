@@ -185,7 +185,9 @@ uv run python main.py --retry-failed 12 --dry-run
 uv run python main.py --retry-failed 12
 ```
 
-It works only on a finished run; an unfinished one is continued with `--resume`. The expert, email lookup and prompt settings come from the run, like `--resume`. A dry run lists how many rows would be retried per kind of error (`download: 404 Client Error`, `ocr: 503 ...`) and the rough estimate, and changes nothing. With no failed rows it says so and exits 0. Links on `NON_PDF_HOSTS` are never retried, and a row that only carries a warning is not a failure.
+It works only on a finished run; an unfinished one is continued with `--resume`. The expert, email lookup and prompt settings come from the run, like `--resume`. A dry run lists how many rows would be retried per kind of error (`download: 404 Client Error`, `ocr: 503 ...`) and the rough estimate, and changes nothing. The estimate is per row now: a scan is priced by the page count recorded when it was read (`$0.002` a page plus the extraction), a native row that failed in the AI by the extraction alone, and anything else by the flat `ESTIMATED_COST_PER_ROW`. The dry run also names the biggest single row (`largest: row 20, about $0.18 (84 page scan)`). With no failed rows it says so and exits 0. Links on `NON_PDF_HOSTS` are never retried, and a row that only carries a warning is not a failure.
+
+A row is not retried for ever: one that already failed `RETRY_MAX_ATTEMPTS` times (3, counting the first try and every retry) is left out, and the log says how many rows were left out for that reason. Jobs from before attempts were counted have 0 and stay retryable.
 
 Without `--dry-run` the failed jobs go back in the queue with their old output, error and cost, the run is set to `running`, and the command continues through the same path as `--resume`: workers, `--max-cost`, then the export, and the board row's `STATUS`, `Progress` and `Output` when the run has one. A row that fails again stays failed; nothing is tried twice in one command. The old and new cost of a retried job are added, so the run's cost still equals the sum of its recorded steps.
 
@@ -318,6 +320,8 @@ Every row logs its cost (`row 12: cost $0.0081`) and the run ends with a summary
 Measured on real runs: about $0.0085 per native PDF and $0.050 per scan, $0.015 per paid row over all of them (258 rows). Long complaints cost more in the LLM step.
 
 Paid calls are never retried, so a failure is not billed twice. The one exception is an OCR call that Mistral refuses with HTTP 503 because it is overloaded: the scan reader waits 15 and then 45 seconds and asks once more with the same document (a refused call was not billed). No other OCR error, LLM call or email lookup is ever repeated.
+
+The expert call has an output limit of 40,000 tokens (`EXTRACT_MAX_TOKENS` in `enrichment/config.py`), and reasoning tokens count toward it. A reply that stops at the limit is a failed row, never a half cut JSON, and its cost is kept. The limit comes from 204 real answers: the highest was about 29,000 output tokens ($0.048 at $1.20 per million), while one runaway reply spent about 72,000 reasoning tokens twice and answered nothing.
 
 ## Cache
 

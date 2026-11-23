@@ -6,6 +6,7 @@ from types import SimpleNamespace
 from openai import APIError
 
 from enrichment.config import (
+    EXTRACT_MAX_TOKENS,
     EXTRACT_PROVIDER,
     EXTRACT_PROVIDER_NAMES,
     LOOKUP_PROVIDER,
@@ -30,7 +31,7 @@ def api_error(message: str) -> APIError:
 
 def reply(content: str = '{"a": 1}', cost: float = 0.01, provider: str | None = "CoreWeave",
           prompt_tokens: int = 120, completion_tokens: int = 30,
-          reasoning_tokens: int = 7) -> SimpleNamespace:
+          reasoning_tokens: int = 7, finish_reason: str | None = "stop") -> SimpleNamespace:
     usage = SimpleNamespace(
         cost=cost,
         prompt_tokens=prompt_tokens,
@@ -38,7 +39,10 @@ def reply(content: str = '{"a": 1}', cost: float = 0.01, provider: str | None = 
         completion_tokens_details=SimpleNamespace(reasoning_tokens=reasoning_tokens),
     )
     message = SimpleNamespace(content=content)
-    return SimpleNamespace(choices=[SimpleNamespace(message=message)], usage=usage, provider=provider)
+    choice = SimpleNamespace(message=message)
+    if finish_reason is not None:
+        choice.finish_reason = finish_reason
+    return SimpleNamespace(choices=[choice], usage=usage, provider=provider)
 
 
 class FakeCompletions:
@@ -220,6 +224,59 @@ class TestChat(unittest.TestCase):
         self.assertEqual(meta, empty_meta())
         self.assertIn("No endpoints found", error)
         self.assertEqual(len(client.requests), 1)
+
+
+class TestChatLimit(unittest.TestCase):
+
+    def call(self, client, max_tokens=None):
+        content, cost, _, error = chat(client, "test/model", [{"role": "user", "content": "hi"}], False,
+                                       PROVIDER, PROVIDER_NAMES, max_tokens=max_tokens)
+        return (content, cost, error)
+
+    def test_max_tokens_is_sent_only_when_given(self):
+        client = FakeClient(reply())
+
+        self.call(client)
+        self.call(client, max_tokens=EXTRACT_MAX_TOKENS)
+
+        self.assertNotIn("max_tokens", client.requests[0])
+        self.assertEqual(client.requests[1]["max_tokens"], EXTRACT_MAX_TOKENS)
+
+    def test_normal_reply_is_unchanged(self):
+        client = FakeClient(reply("the reply", 0.02))
+
+        self.assertEqual(self.call(client, max_tokens=EXTRACT_MAX_TOKENS), ("the reply", 0.02, None))
+
+    def test_cut_off_reply_is_an_error_with_its_cost(self):
+        # Real case: a runaway reply spent $0.0878 twice and answered nothing
+        client = FakeClient(reply("", 0.0878, finish_reason="length"))
+
+        result = self.call(client, max_tokens=EXTRACT_MAX_TOKENS)
+
+        self.assertEqual(result, (None, 0.0878, "test/model stopped at the limit of 40000 tokens"))
+
+    def test_cut_off_reply_with_text_is_an_error_too(self):
+        client = FakeClient(reply('{"attorneys": [', 0.048, finish_reason="length"))
+
+        result = self.call(client, max_tokens=EXTRACT_MAX_TOKENS)
+
+        self.assertEqual(result, (None, 0.048, "test/model stopped at the limit of 40000 tokens"))
+
+    def test_empty_reply_names_the_finish_reason(self):
+        result = self.call(FakeClient(reply("", 0.02)))
+
+        self.assertEqual(result, (None, 0.02, "test/model returned an empty reply (finish reason: stop)"))
+
+    def test_missing_finish_reason_reads_unknown(self):
+        result = self.call(FakeClient(reply("", 0.02, finish_reason=None)))
+
+        self.assertEqual(result, (None, 0.02, "test/model returned an empty reply (finish reason: unknown)"))
+
+    def test_cut_off_reply_keeps_who_answered(self):
+        _, _, meta, _ = chat(FakeClient(reply("", 0.0878, finish_reason="length")), "test/model", [], False,
+                             PROVIDER, PROVIDER_NAMES, max_tokens=EXTRACT_MAX_TOKENS)
+
+        self.assertEqual(meta["provider"], "CoreWeave")
 
 
 class TestProviderRulesEverywhere(unittest.TestCase):
