@@ -40,10 +40,12 @@ The cache and the job queue live in PostgreSQL. Locally it runs in Docker on por
 
 ```
 docker compose up -d db          # start it; it restarts with Docker unless stopped
-uv run python db_tool.py init    # create the four tables; safe to run again
+uv run python db_tool.py init    # create the five tables; safe to run again
 ```
 
 `db_tool.py init` reads `DATABASE_URL` from `.env` and applies `enrichment/schema.sql`. `docker-compose.yml` takes `POSTGRES_USER`, `POSTGRES_PASSWORD` and `POSTGRES_DB` from the same `.env`, so the two must agree. The data lives in the `pgdata` Docker volume; `docker compose down -v` deletes it.
+
+Every run also records what happened to each complaint in `job_steps`: one row per finished step (`cache`, `download`, `native_text`, `ocr`, `extract`, `email_lookup`) with its start, duration, cost, status and a short detail. A step row is written when the step ends, not when the row ends, so a run whose process is killed still shows what it already paid for. The detail never holds an attorney name, an email address or a prompt. After updating the code, run `db_tool.py init` once: it adds the `job_steps` table and the `jobs.attempts` column to a database made by an earlier version and keeps every existing run and job.
 
 ## Running
 
@@ -357,7 +359,8 @@ enrichment/              the pipeline code, one job per file
   cache.py               the .cache/ files
   cache_maintenance.py   cache stats and age based pruning
   db.py                  PostgreSQL pool, schema apply, table list
-  schema.sql             the four tables
+  steps.py               one job_steps row per finished step, never fails a row
+  schema.sql             the tables, including job_steps
   run_plan.py            what a run will do per row (new, cached, prompt changed, no pdf) and its rough cost
   llm.py                 OpenRouter client and JSON reply parsing
   prompt_template.py     load prompts and fill {{placeholders}}

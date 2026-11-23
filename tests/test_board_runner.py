@@ -28,7 +28,7 @@ COST_PER_CALL = 0.01
 NATIVE_TEXT_COST = 0.0
 COST_PER_ROW = 0.015
 
-DROP_TABLES = "DROP TABLE IF EXISTS jobs, runs, ocr_texts, extracts CASCADE"
+DROP_TABLES = "DROP TABLE IF EXISTS job_steps, jobs, runs, ocr_texts, extracts CASCADE"
 
 BOARD_SHEET = "board-sheet"
 BOARD_TAB = "Week"
@@ -280,7 +280,7 @@ class FakeOpenRouter:
         return self.chat.completions.calls
 
 
-def native_text(client, url: str) -> dict:
+def native_text(client, url: str, steps=None) -> dict:
     return {"text": f"complaint text {url}", "source": "native", "error": None, "cost": NATIVE_TEXT_COST}
 
 

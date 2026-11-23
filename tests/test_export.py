@@ -18,7 +18,7 @@ INPUT_ROW = {"row_index": 2, "Complaint Link": "https://x.com/a.pdf"}
 PDF_OK = {"text": "body", "source": "native", "error": None}
 
 TEST_DATABASE_URL = os.getenv("TEST_DATABASE_URL")
-DROP_TABLES = "DROP TABLE IF EXISTS jobs, runs, ocr_texts, extracts CASCADE"
+DROP_TABLES = "DROP TABLE IF EXISTS job_steps, jobs, runs, ocr_texts, extracts CASCADE"
 TEST_DB_POOL_SIZE = 4
 LINK = "Complaint Link"
 EXPERT = "expert"
@@ -380,6 +380,25 @@ class TestExportRun(unittest.TestCase):
         self.assertEqual(row[header.index("row_index")], "2")
         self.assertEqual(row[header.index("extract_error")], "worker: row failed")
         self.assertEqual(row[header.index("pdf_url")], "https://example.com/2.pdf")
+
+    def test_export_is_unchanged_when_a_job_has_rows_and_an_error(self):
+        run_id = self.make_run()
+        self.add_input_rows(run_id, [2])
+        output_rows = [{"row_index": 2, "expert": EXPERT, "pdf_url": "https://example.com/2.pdf",
+                        "download_error": "download: 404", "extract_error": ""}]
+        self.finish_next_job(run_id, output_rows, error="download: 404")
+        service = FakeService(tabs=["Results"])
+
+        result, error = export_run(service, self.pool, run_id, self.tmp_dir.name)
+
+        self.assertIsNone(error)
+        self.assertEqual(result["rows"], 1)
+        parsed = read_csv(result["csv_path"])
+        header = parsed[0]
+        row = parsed[1]
+        self.assertEqual(row[header.index("row_index")], "2")
+        self.assertEqual(row[header.index("download_error")], "download: 404")
+        self.assertEqual(row[header.index("extract_error")], "")
 
     def test_export_of_a_run_with_no_output_writes_an_empty_table(self):
         run_id = self.make_run()

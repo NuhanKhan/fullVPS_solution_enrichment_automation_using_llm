@@ -41,6 +41,7 @@ LLM_MAX_RETRIES = 0  # one attempt per paid call, a retry can double the bill
 # Database
 DB_POOL_SIZE = 12
 WORKERS = 10  # parallel row workers; each one waits on HTTP most of the time
+STEP_DETAIL_MAX_CHARS = 200  # job_steps.detail is one line; longer text is cut here
 
 # Email lookup only runs on cases the expert's rule says are worth paying for
 EMAIL_LOOKUP_RULES_PATH = "prompts/email_lookup_rules.json"

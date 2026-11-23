@@ -18,9 +18,9 @@ CLAIM_JOB_SQL = (
 )
 
 MARK_WORKING_SQL = (
-    "UPDATE jobs SET status = 'working', started_at = now() "
+    "UPDATE jobs SET status = 'working', started_at = now(), attempts = attempts + 1 "
     "WHERE id = %s "
-    "RETURNING id, row_index, input_row"
+    "RETURNING id, run_id, row_index, input_row, attempts"
 )
 
 FINISH_JOB_SQL = (
@@ -91,6 +91,8 @@ def add_jobs(pool: ConnectionPool, run_id: int, rows: list[dict]) -> tuple[int |
 
 
 def claim_job(pool: ConnectionPool, run_id: int) -> tuple[dict | None, str | None]:
+    """Take the next queued job of the run and count the attempt. (None, None) when the queue is empty."""
+
     try:
         with pool.connection() as conn:
             claimed = conn.execute(CLAIM_JOB_SQL, (run_id,)).fetchone()
@@ -99,7 +101,14 @@ def claim_job(pool: ConnectionPool, run_id: int) -> tuple[dict | None, str | Non
             row = conn.execute(MARK_WORKING_SQL, (claimed[0],)).fetchone()
     except psycopg.Error as exc:
         return None, f"db: claim job: {exc}"
-    return {"id": row[0], "row_index": row[1], "input_row": row[2]}, None
+    job = {
+        "id": row[0],
+        "run_id": row[1],
+        "row_index": row[2],
+        "input_row": row[3],
+        "attempt": row[4],
+    }
+    return job, None
 
 
 def finish_job(
