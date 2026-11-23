@@ -137,7 +137,7 @@ Do not relearn them.
 - pdfserver.amlaw.com wraps PDFs in an HTML page. Find the first `%PDF` in the bytes and slice from there. Wrapped base64 starts `DQoNCg`, clean starts `JVBERi0`.
 - Cap extracted text at 250,000 chars, keep the first 70 percent and the last 30 percent. Apply the same cap to native text and OCR text.
 - Pin the Mistral OCR model to `mistral-ocr-2512`. The `latest` alias silently moved to a version at double the price.
-- One attempt per paid call. No retries on OCR or LLM calls (`LLM_MAX_RETRIES = 0`). A retry can double the bill.
+- One attempt per paid call. No retries on OCR or LLM calls (`LLM_MAX_RETRIES = 0`). A retry can double the bill. One exception (user decision 2026-11-24): an OCR call that Mistral refuses with HTTP 503 (overloaded) may be repeated after a pause.
 - Never pay for the same document twice: check the store before OCR or an LLM call.
 - One attorney object per email address. First and last name are null unless stated in the document. Never infer a name from an email prefix.
 - Every row gets an outreach one-liner, including not-fit cases. No blanks.
