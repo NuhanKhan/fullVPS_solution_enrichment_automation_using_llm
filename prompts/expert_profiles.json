@@ -1,0 +1,881 @@
+{
+  "al_vangura_motor_vehicle": {
+    "specialty": "Motor vehicle crash biomechanics, injury causation, occupant kinematics and mechanical failure analysis",
+    "group": "transportation",
+    "accepts": [
+      "motor vehicle crash and injury causation",
+      "low-speed impact injury disputes",
+      "impact biomechanics and occupant motion",
+      "seatbelt or airbag performance",
+      "mechanical or product failure",
+      "driver perception and reaction",
+      "crash forces and injury causation"
+    ],
+    "rejects": [
+      "purely medical malpractice",
+      "legal or contract disputes",
+      "no mechanics or force analysis"
+    ],
+    "draft": true
+  },
+  "al_vangura_product_liability": {
+    "specialty": "Product design, mechanical and electro-mechanical failure analysis, testing and safety standards",
+    "group": "engineering",
+    "accepts": [
+      "alleged product defect",
+      "mechanical or electro-mechanical failure",
+      "failure during normal or foreseeable use",
+      "inadequate testing or validation",
+      "human factors or usability issues",
+      "safety mechanism or guarding failure"
+    ],
+    "rejects": [
+      "pure medical malpractice",
+      "contract disputes",
+      "no product failure or engineering issue"
+    ],
+    "draft": true
+  },
+  "amanda_sedlik_ehr_nurse_consultant": {
+    "specialty": "Nursing, EHR and medical record analysis for malpractice and long-term care cases",
+    "group": "medical",
+    "accepts": [
+      "multiple facilities or episodes of care",
+      "nursing assessment or monitoring failures",
+      "documentation or escalation failures",
+      "delayed diagnosis across multiple encounters",
+      "EHR audit trail or metadata issues",
+      "nursing home or long-term care",
+      "complex wrongful death timeline reconstruction"
+    ],
+    "rejects": [
+      "no medical or nursing component",
+      "contractual, financial or employment harm only",
+      "property or reputational harm only"
+    ],
+    "draft": true
+  },
+  "anthony_andre_slip_and_fall": {
+    "specialty": "Premises liability and slip, trip and fall injury cases",
+    "group": "premises_and_safety",
+    "accepts": [
+      "slip and fall",
+      "trip and fall",
+      "retail store incident",
+      "restaurant or food service incident",
+      "commercial property incident",
+      "residential property incident",
+      "public property incident",
+      "dangerous premises condition"
+    ],
+    "rejects": [],
+    "draft": true
+  },
+  "ariel_cohen_emergency_medicine": {
+    "specialty": "Emergency medicine and pediatric emergency care standard of care",
+    "group": "medical",
+    "accepts": [
+      "emergency department care",
+      "ER diagnostic decisions",
+      "ER triage or discharge decisions",
+      "pediatric emergency care",
+      "trauma evaluation in the ER",
+      "failure to diagnose acute condition",
+      "recognition of sepsis or critical illness",
+      "stroke or cardiac emergency evaluation",
+      "child abuse or non-accidental trauma"
+    ],
+    "rejects": [
+      "surgery",
+      "long-term inpatient care",
+      "outpatient care",
+      "specialty medicine unrelated to emergency care"
+    ],
+    "draft": true
+  },
+  "artur_sadowski_police_procedures": {
+    "specialty": "Police use of force, Tasers, firearms, tactics, training and de-escalation",
+    "group": "police_and_corrections",
+    "accepts": [
+      "Taser or conducted energy weapon use",
+      "pepper spray or OC spray",
+      "excessive or unreasonable force",
+      "police firearms or shooting",
+      "police tactics and procedures",
+      "failure to train",
+      "de-escalation",
+      "crowd control force",
+      "force against a restrained person",
+      "security use of force"
+    ],
+    "rejects": [
+      "police case with no force, weapons or training issue",
+      "pure false arrest or unlawful detention",
+      "pure malicious prosecution or unlawful search",
+      "prison or correctional medical care",
+      "police vehicle accident without a tactics issue",
+      "employment discrimination or labor dispute",
+      "medical malpractice or premises liability",
+      "product defect in a Taser or firearm without officer use",
+      "civilian firearm case without police conduct"
+    ],
+    "draft": true
+  },
+  "bob_kingsbery_fencing_livestock": {
+    "specialty": "Livestock fencing, containment, animal behavior and agricultural safety",
+    "group": "animals_and_sports",
+    "accepts": [
+      "livestock escaping onto roadways",
+      "cattle or horses causing vehicle collisions",
+      "fencing failure or defective fencing",
+      "livestock containment issues",
+      "livestock handling negligence",
+      "animal behavior issues",
+      "agricultural livestock facilities",
+      "equestrian facility operations"
+    ],
+    "rejects": [
+      "cases unrelated to livestock, fencing or animal behavior"
+    ],
+    "draft": true
+  },
+  "bob_stolzberg_legal_malpractice": {
+    "specialty": "Legal malpractice, attorney standard of care and professional responsibility",
+    "group": "business_and_property",
+    "accepts": [
+      "attorney standard of care",
+      "failure to plead or preserve a claim",
+      "failure to investigate",
+      "failure to retain an expert",
+      "failure to communicate a settlement offer",
+      "conflict of interest or dual representation",
+      "incorrect interpretation of law",
+      "discovery failures",
+      "case-within-a-case causation"
+    ],
+    "rejects": [
+      "no attorney or law firm in the case",
+      "attorney involved only as present counsel",
+      "solely a fee dispute",
+      "judicial, prosecutorial or government misconduct only",
+      "claim against a non-legal professional",
+      "dissatisfaction with a result without an identified error"
+    ],
+    "draft": true
+  },
+  "carl_berkowitz_transportation_safety": {
+    "specialty": "Transportation safety, pedestrian safety, human factors and roadway design",
+    "group": "transportation",
+    "accepts": [
+      "transportation safety",
+      "pedestrian safety",
+      "human factors",
+      "perception-reaction time",
+      "roadway design",
+      "sight distance",
+      "traffic engineering or controls",
+      "intersection or crosswalk safety",
+      "rail or transit platform safety",
+      "bus or transit operations safety",
+      "work zone traffic control",
+      "slip, trip and fall biomechanics"
+    ],
+    "rejects": [],
+    "draft": true
+  },
+  "cassandre_voltaire_wound_care": {
+    "specialty": "Wound care, pressure injuries, diabetic foot ulcers and limb preservation",
+    "group": "medical",
+    "accepts": [
+      "pressure injuries or pressure ulcers",
+      "diabetic foot ulcers",
+      "venous, arterial or surgical wounds",
+      "wound infection or osteomyelitis",
+      "delayed wound recognition or treatment",
+      "debridement",
+      "negative-pressure wound therapy",
+      "limb preservation",
+      "amputation-related issues",
+      "wound-care standard of care"
+    ],
+    "rejects": [
+      "nursing-only standard of care",
+      "staffing or fall prevention only",
+      "billing or regulatory compliance only",
+      "federal or VA matters"
+    ],
+    "draft": true
+  },
+  "crista_lopes_ai_software_ip": {
+    "specialty": "Software source code similarity, AI systems and software copyright analysis",
+    "group": "technology_and_ip",
+    "accepts": [
+      "source code copying",
+      "software copyright",
+      "trade secret software misuse",
+      "LLM or AI training data",
+      "algorithmic similarity",
+      "SaaS implementation or architecture defects",
+      "distributed system failures",
+      "software performance analysis"
+    ],
+    "rejects": [
+      "business or employment disputes",
+      "personal injury",
+      "consumer protection",
+      "non-technical contract disputes"
+    ],
+    "draft": true
+  },
+  "darrin_mangiacarne_addiction_medicine": {
+    "specialty": "Addiction medicine, medication-assisted treatment and behavioral health facility operations",
+    "group": "medical",
+    "accepts": [
+      "addiction-treatment standards of care",
+      "medication-assisted treatment",
+      "buprenorphine or methadone treatment",
+      "withdrawal management and detoxification",
+      "opioid use disorder treatment",
+      "patient placement criteria",
+      "inpatient or residential addiction treatment",
+      "outpatient addiction treatment",
+      "behavioral-health facility operations",
+      "suicide-risk assessment"
+    ],
+    "rejects": [
+      "drug or alcohol use merely background",
+      "illegal possession or trafficking without treatment",
+      "forensic toxicology or laboratory interpretation",
+      "pharmacokinetics or analytical chemistry",
+      "nursing care without a physician-leadership issue"
+    ],
+    "draft": true
+  },
+  "david_smith_product_liability": {
+    "specialty": "Mechanical and structural failure, heavy equipment and product safety",
+    "group": "engineering",
+    "accepts": [
+      "mechanical or structural failure",
+      "heavy equipment or machinery",
+      "lifts, trailers, conveyors or cranes",
+      "product design or safety defect",
+      "failure under foreseeable use",
+      "lack of guarding, warnings or safety systems",
+      "hydraulic or load-bearing failure",
+      "forklift or aerial lift incident",
+      "failure of a safety mechanism"
+    ],
+    "rejects": [
+      "purely medical, pharmaceutical or accounting matters",
+      "legal malpractice or employment discrimination",
+      "no engineering or physical-hazard issue"
+    ],
+    "draft": true
+  },
+  "dr_phil_beron_med_mal": {
+    "specialty": "Radiation oncology, cancer diagnosis, treatment and disease progression",
+    "group": "medical",
+    "accepts": [
+      "cancer diagnosis or treatment",
+      "radiation therapy",
+      "cancer monitoring or follow-up",
+      "delayed cancer diagnosis",
+      "failure to refer",
+      "cancer progression or prognosis",
+      "disputed treatment decision-making",
+      "causation of cancer outcome"
+    ],
+    "rejects": [
+      "no cancer involvement",
+      "cancer only incidental background",
+      "non-medical administrative or contractual dispute"
+    ],
+    "draft": true
+  },
+  "dr_phil_beron_product_liability": {
+    "specialty": "Cancer causation and competing causes from toxic, radiation or pharmaceutical exposure",
+    "group": "medical",
+    "accepts": [
+      "product or substance alleged to cause cancer",
+      "toxic or chemical exposure",
+      "radiation exposure",
+      "pharmaceutical-related cancer",
+      "asbestos exposure",
+      "cancer causation dispute",
+      "competing causes of cancer"
+    ],
+    "rejects": [
+      "no cancer claim",
+      "no causation dispute",
+      "pure mechanical or product defect without medical link"
+    ],
+    "draft": true
+  },
+  "elevators_escalators": {
+    "specialty": "Elevator, escalator and vertical lift equipment behavior and safety",
+    "group": "premises_and_safety",
+    "accepts": [
+      "landing height mismatch",
+      "closing-door strike",
+      "escalator reversal",
+      "wheelchair lift moving with an open gate",
+      "repeated failure after modernization",
+      "escalator stopping during boarding",
+      "lift malfunction",
+      "equipment maintenance issue"
+    ],
+    "rejects": [
+      "liquid in an elevator lobby or cab",
+      "assault in an elevator",
+      "ordinary stairs",
+      "payment-only contract disputes",
+      "absence of a lift",
+      "unrelated forklifts, cranes or vehicle lifts"
+    ],
+    "draft": true
+  },
+  "gary_white_retail": {
+    "specialty": "Retail store safety, inspection protocols and premises operations",
+    "group": "premises_and_safety",
+    "accepts": [
+      "slip, trip or fall in a retail store",
+      "unsafe store conditions",
+      "failure to inspect or maintain",
+      "staffing or training failures",
+      "retail safety policies",
+      "commercial property operations",
+      "general premises liability"
+    ],
+    "rejects": [
+      "residential, medical or product liability",
+      "non-premises cases"
+    ],
+    "draft": true
+  },
+  "george_miller_surgical_oncology": {
+    "specialty": "General surgery, surgical oncology, hepatobiliary-pancreatic surgery and drug safety",
+    "group": "medical",
+    "accepts": [
+      "general surgery or surgical oncology negligence",
+      "liver, pancreatic, GI or colorectal surgery",
+      "delayed cancer diagnosis, staging or referral",
+      "disputed surgical indication",
+      "intraoperative injury",
+      "postoperative complications or failure to rescue",
+      "informed consent",
+      "oncology drug safety",
+      "cancer therapeutics or immunotherapy",
+      "surgical device issues"
+    ],
+    "rejects": [
+      "unrelated to surgery, oncology or drug safety",
+      "purely orthopedic, neurosurgical or cardiac claims",
+      "routine primary care without cancer or surgery",
+      "premises or motor vehicle case without medical causation",
+      "nursing-only claim"
+    ],
+    "draft": true
+  },
+  "jeffrey_grusenmeyer_forensic_architect": {
+    "specialty": "Forensic architecture, building codes, construction defects and architectural standard of care",
+    "group": "engineering",
+    "accepts": [
+      "architectural design or specifications",
+      "architectural professional negligence",
+      "construction defects or deficient workmanship",
+      "building code compliance",
+      "permits or certificates of occupancy",
+      "plan examination or inspections",
+      "water intrusion or moisture damage",
+      "building envelope or facade failures",
+      "roofing or waterproofing failures",
+      "ADA or accessibility requirements"
+    ],
+    "rejects": [
+      "pure construction payment or contract dispute",
+      "project delay without a technical issue",
+      "real estate title, leasing or eviction",
+      "insurance coverage without building evaluation",
+      "routine landlord-tenant dispute",
+      "slip and fall from snow, ice or a spill",
+      "pure structural engineering without an architectural issue",
+      "standalone product liability"
+    ],
+    "draft": true
+  },
+  "jim_wheeler_obgyn": {
+    "specialty": "Obstetrics, gynecology, labor and delivery and reproductive medicine",
+    "group": "medical",
+    "accepts": [
+      "labor and delivery management",
+      "electronic fetal monitoring",
+      "cesarean section or delayed delivery",
+      "shoulder dystocia or uterine rupture",
+      "birth injury and obstetrical causation",
+      "postpartum hemorrhage",
+      "preeclampsia, eclampsia or HELLP",
+      "gynecologic surgical complications",
+      "infertility, IVF or fertility treatment",
+      "contraceptive complications",
+      "hormone replacement therapy"
+    ],
+    "rejects": [
+      "neonatal or pediatric care only",
+      "nursing conduct only",
+      "billing, insurance or employment issues",
+      "broad pregnancy mention without a concrete issue"
+    ],
+    "draft": true
+  },
+  "katie_maxwell_family_medicine": {
+    "specialty": "Family medicine, urgent care, outpatient diagnosis and medication management",
+    "group": "medical",
+    "accepts": [
+      "outpatient primary care",
+      "urgent care treatment",
+      "delayed or missed diagnosis",
+      "medication management or errors",
+      "chronic disease management",
+      "telemedicine",
+      "physician assistant or nurse practitioner supervision",
+      "referral or follow-up failures",
+      "acute infections or respiratory complaints",
+      "abdominal pain",
+      "chest pain evaluation",
+      "musculoskeletal complaints"
+    ],
+    "rejects": [
+      "orthopedic surgery",
+      "neurosurgery",
+      "cardiac surgery",
+      "obstetrics",
+      "ophthalmology",
+      "plastic surgery",
+      "ENT surgery",
+      "highly specialized procedural care"
+    ],
+    "draft": true
+  },
+  "keith_chamberlin": {
+    "specialty": "Anesthesiology, cardiac anesthesia, airway management and perioperative safety",
+    "group": "medical",
+    "accepts": [
+      "anesthesia care",
+      "sedation during procedures",
+      "airway management",
+      "perioperative monitoring",
+      "anesthetic drug administration",
+      "cardiac or respiratory complications during anesthesia",
+      "operating room anesthesia safety"
+    ],
+    "rejects": [
+      "surgical technique",
+      "postoperative inpatient care unrelated to anesthesia",
+      "outpatient care unrelated to procedural sedation"
+    ],
+    "draft": true
+  },
+  "kevin_meier_neurointensivist": {
+    "specialty": "Neurocritical care, stroke, neurological injury and neuroprognostication",
+    "group": "medical",
+    "accepts": [
+      "neurocritical care",
+      "stroke recognition or treatment",
+      "neurological deterioration",
+      "anoxic or hypoxic brain injury",
+      "traumatic brain injury severity",
+      "brain hemorrhage and anticoagulation",
+      "post-cardiac-arrest neuroprognostication",
+      "neurological causation or outcome"
+    ],
+    "rejects": [
+      "neurological condition mentioned only as a downstream injury",
+      "dispute only about how an accident occurred",
+      "orthopedic or other non-neurological issues"
+    ],
+    "draft": true
+  },
+  "kit_darby_aviation": {
+    "specialty": "Pilot career valuation, airline earnings damages and aviation employment",
+    "group": "transportation",
+    "accepts": [
+      "airline pilot earnings or career loss",
+      "pilot career valuation",
+      "airline employee earnings impact",
+      "aviation employment damages",
+      "pilot disability or retirement loss"
+    ],
+    "rejects": [
+      "passenger cases without a pilot or airline employee"
+    ],
+    "draft": true
+  },
+  "laura_van_de_laar_ent": {
+    "specialty": "Otolaryngology, sinus, thyroid, airway and head and neck surgery",
+    "group": "medical",
+    "accepts": [
+      "sinus surgery",
+      "nasal airway surgery or septoplasty",
+      "thyroid or parathyroid surgery",
+      "vocal cord injury",
+      "airway surgery",
+      "neck mass treatment",
+      "head and neck surgical complications",
+      "ENT diagnostic failure",
+      "facial trauma involving nasal structures"
+    ],
+    "rejects": [
+      "orthopedics",
+      "cardiology",
+      "obstetrics",
+      "dermatology",
+      "non-head-and-neck conditions"
+    ],
+    "draft": true
+  },
+  "medilex_medical": {
+    "specialty": "Medical malpractice, personal injury and wrongful death specialty matching",
+    "group": "medical",
+    "accepts": [
+      "medical malpractice",
+      "personal injury or negligence",
+      "product liability",
+      "pharmaceutical or drug injury",
+      "transportation or auto accidents",
+      "employment matters",
+      "fraud or financial matters",
+      "wrongful death"
+    ],
+    "rejects": [],
+    "draft": true
+  },
+  "paul_johnson_construction_defects": {
+    "specialty": "Construction defects, workmanship, building envelope and contractor negligence",
+    "group": "engineering",
+    "accepts": [
+      "construction defects or defective workmanship",
+      "contractor or subcontractor negligence",
+      "residential or light commercial construction",
+      "remodeling or renovation",
+      "improper installation",
+      "water intrusion or waterproofing",
+      "roofing or building envelope issues",
+      "windows or doors",
+      "framing",
+      "flooring, tile, stone or cabinetry",
+      "stairs, railings, balconies or decks",
+      "building code, ADA, IRC, IBC or OSHA compliance"
+    ],
+    "rejects": [
+      "pure slip and fall involving a spill or debris",
+      "snow or ice case with no construction defect",
+      "inadequate security",
+      "property management negligence only",
+      "routine maintenance without a construction component",
+      "janitorial or cleaning negligence",
+      "pure architectural professional negligence"
+    ],
+    "draft": true
+  },
+  "phil_simmons_real_estate": {
+    "specialty": "Real estate transactions, land use, entitlements and development",
+    "group": "business_and_property",
+    "accepts": [
+      "real estate transactions",
+      "land use, zoning or entitlement",
+      "development or construction projects",
+      "real estate partnerships",
+      "property valuation or damages",
+      "due diligence",
+      "municipal approvals or ordinances"
+    ],
+    "rejects": [
+      "personal injury such as slip and fall",
+      "tenant disputes without development issues",
+      "real estate is peripheral"
+    ],
+    "draft": true
+  },
+  "prison_medicine": {
+    "specialty": "Correctional medicine, jail and prison medical care and custody deaths",
+    "group": "police_and_corrections",
+    "accepts": [
+      "incarcerated or detained patient",
+      "inadequate intake screening",
+      "failure to recognize a serious condition",
+      "delayed physician evaluation",
+      "failure to provide medication",
+      "failure to monitor a deteriorating condition",
+      "failure to refer or transfer",
+      "inadequate emergency response",
+      "withdrawal or overdose management",
+      "death from delayed correctional care"
+    ],
+    "rejects": [
+      "person not incarcerated",
+      "excessive force, assault or restraint",
+      "premises liability or security",
+      "correctional policy without a clinical standard of care",
+      "another specialist is the primary expert"
+    ],
+    "draft": true
+  },
+  "raphael_sadiwa_life_care_planner": {
+    "specialty": "Life care planning, functional capacity and future rehabilitation damages",
+    "group": "medical",
+    "accepts": [
+      "life care planning",
+      "functional capacity evaluation",
+      "permanent impairment or disability",
+      "future rehabilitation needs",
+      "future medical cost projection",
+      "adaptive equipment or assistive technology",
+      "mobility or gait impairment",
+      "activities of daily living limitations",
+      "return-to-work capacity",
+      "catastrophic disability",
+      "spinal cord injury or amputation",
+      "traumatic brain injury"
+    ],
+    "rejects": [
+      "minor or temporary injuries"
+    ],
+    "draft": true
+  },
+  "raphael_sadiwa_physical_therapy": {
+    "specialty": "Physical therapy standard of care, rehabilitation and patient handling",
+    "group": "medical",
+    "accepts": [
+      "physical therapist or PTA negligence",
+      "PT clinic or rehabilitation facility",
+      "fall during therapy",
+      "unsafe transfer or ambulation",
+      "improper therapeutic exercise",
+      "failure to supervise therapy",
+      "failure to assess fall risk",
+      "improper treatment plan"
+    ],
+    "rejects": [
+      "physical therapy received after an unrelated injury"
+    ],
+    "draft": true
+  },
+  "richard_brue_hospitalist": {
+    "specialty": "Hospitalist and inpatient internal medicine, diagnosis, monitoring and care coordination",
+    "group": "medical",
+    "accepts": [
+      "inpatient internal medicine",
+      "hospitalist assessment or treatment plan",
+      "failure to diagnose a serious condition",
+      "sepsis or systemic infection",
+      "electrolyte abnormalities",
+      "thromboembolic disease",
+      "medication management errors",
+      "consultation, escalation or transfer decisions",
+      "discharge or follow-up planning",
+      "care coordination or handoff failures",
+      "postoperative medical complications"
+    ],
+    "rejects": [
+      "surgical technique only",
+      "emergency department care only",
+      "nursing conduct only",
+      "billing, insurance or employment issues",
+      "care outside hospitalist scope without an inpatient issue"
+    ],
+    "draft": true
+  },
+  "rob_wallace_trademark": {
+    "specialty": "Trademark, trade dress, false advertising and consumer perception",
+    "group": "technology_and_ip",
+    "accepts": [
+      "trademark infringement",
+      "trade dress disputes",
+      "likelihood of confusion",
+      "false or misleading advertising",
+      "brand dilution",
+      "consumer perception issues",
+      "consumer survey evidence",
+      "branding, packaging or identity disputes"
+    ],
+    "rejects": [
+      "personal injury, employment or product liability",
+      "technical or software-only IP without consumer perception"
+    ],
+    "draft": true
+  },
+  "ron_berman_dog_behavior": {
+    "specialty": "Dog behavior, dog bites, handling and dangerous propensity",
+    "group": "animals_and_sports",
+    "accepts": [
+      "dog bites and dog attacks",
+      "warning signs of aggression",
+      "known dangerous propensities",
+      "provocation and bite circumstances",
+      "dog handling, restraint or containment",
+      "dog training practices",
+      "kennel, boarding or daycare standards",
+      "police K9 deployment and bites",
+      "service or assistance dog behavior"
+    ],
+    "rejects": [
+      "no dog or dog behavior meaningfully involved",
+      "dog mentioned only as background"
+    ],
+    "draft": true
+  },
+  "sameer_somal_defamation_valuations": {
+    "specialty": "Internet defamation, online reputation and reputational economic damages",
+    "group": "business_and_property",
+    "accepts": [
+      "internet or online defamation",
+      "libel or slander",
+      "false online statements",
+      "social media or online reviews",
+      "business or commercial disparagement",
+      "reputational harm",
+      "lost customers or lost business",
+      "economic damages from reputational harm",
+      "digital reach or republication"
+    ],
+    "rejects": [
+      "ordinary personal injury or medical malpractice",
+      "breach of contract without a false statement",
+      "generic business valuation or lost profits",
+      "intellectual property dispute without reputational harm",
+      "employment discrimination without defamation"
+    ],
+    "draft": true
+  },
+  "sandra_clark_andrew_zimbaldi_property_management": {
+    "specialty": "Property management, premises liability, maintenance and habitability standards",
+    "group": "premises_and_safety",
+    "accepts": [
+      "slip, trip or fall",
+      "dangerous conditions",
+      "failure to inspect or maintain",
+      "apartment or multifamily property",
+      "condominium or HOA matters",
+      "commercial buildings or shopping centers",
+      "parking lots, sidewalks or stairways",
+      "common area accidents",
+      "habitability or mold",
+      "property management standards of care"
+    ],
+    "rejects": [
+      "motor vehicle accidents",
+      "medical malpractice",
+      "product liability",
+      "employment claims",
+      "pure construction defect without operational issues"
+    ],
+    "draft": true
+  },
+  "simon_dardashti_pain_management": {
+    "specialty": "Pain management, interventional spine, anesthesia and injury causation",
+    "group": "medical",
+    "accepts": [
+      "pain management malpractice",
+      "anesthesia error",
+      "opioid overprescribing",
+      "spinal procedure complications",
+      "epidural or injection injury",
+      "CRPS or chronic pain",
+      "orthopedic injury",
+      "post-surgical pain management",
+      "disability or functional capacity"
+    ],
+    "rejects": [
+      "commercial contract dispute with no medical or injury allegations"
+    ],
+    "draft": true
+  },
+  "steve_white_forensic_pathology": {
+    "specialty": "Forensic pathology, cause and manner of death and autopsy interpretation",
+    "group": "medical",
+    "accepts": [
+      "cause and manner of death",
+      "autopsy interpretation",
+      "cardiovascular pathology",
+      "sudden cardiac death",
+      "traumatic injury pathology",
+      "gunshot wounds and wound ballistics",
+      "toxicology and drug-related death",
+      "infant and pediatric death",
+      "deaths in custody",
+      "injury timing and mechanism",
+      "death certification",
+      "molecular autopsy"
+    ],
+    "rejects": [],
+    "draft": true
+  },
+  "veronica_carullo_pediatric_anesthesiology": {
+    "specialty": "Pediatric anesthesiology, airway management, sedation and perioperative safety",
+    "group": "medical",
+    "accepts": [
+      "pediatric anesthesia care",
+      "pediatric sedation",
+      "pediatric airway management",
+      "intubation or extubation",
+      "anesthesia medication selection or dosing",
+      "intraoperative monitoring",
+      "induction or emergence from anesthesia",
+      "PACU anesthesia issues",
+      "regional anesthesia or nerve blocks",
+      "perioperative pain management"
+    ],
+    "rejects": [
+      "adult patient",
+      "pediatrics, pain medicine or general anesthesiology without pediatric anesthesia",
+      "no reasonable indication the patient is pediatric"
+    ],
+    "draft": true
+  },
+  "wayne_evans_gymnastics": {
+    "specialty": "Gymnastics, cheerleading, tumbling, trampoline and recreation safety",
+    "group": "animals_and_sports",
+    "accepts": [
+      "gymnastics coaching or instruction",
+      "cheerleading tumbling or stunting",
+      "performance tumbling or acrobatics",
+      "trampoline or foam pit use",
+      "skill progression or spotting",
+      "athlete or student supervision",
+      "mats, flooring or landing surfaces",
+      "recreation policies or program operations",
+      "aerial circus arts or stunt performance",
+      "climbing walls or zip lines"
+    ],
+    "rejects": [
+      "medical causation",
+      "biomechanical or structural engineering",
+      "product design",
+      "ordinary dance choreography",
+      "every sport merely because an injury occurred"
+    ],
+    "draft": true
+  },
+  "sam_morhaim_periodontics": {
+    "specialty": "Periodontics, dental implants, bone grafting and oral surgery",
+    "group": "medical",
+    "accepts": [
+      "dental implant placement or failure",
+      "peri-implantitis or implant bone loss",
+      "full-arch implant reconstruction",
+      "periodontal disease or treatment planning",
+      "dental nerve injury",
+      "bone or soft-tissue grafts",
+      "sinus lifts or perforation",
+      "post-operative dental infection or osteomyelitis",
+      "extractions or oral-surgical complications",
+      "dental lasers or osseous surgery"
+    ],
+    "rejects": [
+      "non-dental implant, graft, infection or nerve injury",
+      "dental billing, insurance or employment issues",
+      "orthodontics, pediatric dentistry or endodontics without a periodontal issue"
+    ],
+    "draft": true
+  }
+}

@@ -267,6 +267,10 @@ uv run python cache_tool.py prune --older-than-days 30 --yes
 
 Age counts from when an entry was last written or used by a run, so a complaint that keeps coming up is never pruned. The default of 90 days is `CACHE_MAX_AGE_DAYS` in `enrichment/config.py`. A pruned document is simply paid for again if it shows up later. Unreadable entries, leftover `.tmp` files and kept OCR texts are pruned by the same age rule. Copying `.cache/` without keeping file times (plain `cp` instead of `cp -p`) resets every entry's age.
 
+## Matchmaker tools
+
+`match_tool.py` is the free groundwork for choosing an expert for a complaint: `prompts/expert_profiles.json` holds a draft specialty, group, accepts and rejects for every prompt, `enrichment/answer_key.py` reads the judged fits already in `extracts`, and `enrichment/match_baseline.py` scores a case by word overlap as the floor an AI matchmaker has to beat. It makes no paid calls, needs no sheet and writes nothing. Run `uv run python match_tool.py profiles` to validate the profile file, and `uv run python match_tool.py eval` to print counts and rates overall and per expert; a rate with an empty sample is shown as `no rate`, never as a pass or fail.
+
 ## Changing a prompt
 
 Every cached answer remembers which version of the prompt wrote it (a short fingerprint like `9f3bd9581a55`, shown in the log and in `cache_tool.py stats`). Changing any word of the prompt gives a new fingerprint. Spacing and line breaks do not count.
