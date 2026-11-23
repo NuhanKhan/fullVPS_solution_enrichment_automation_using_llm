@@ -67,6 +67,7 @@ Keep the link in quotes, it contains `&` and `#`.
 | `--limit` | all | Maximum number of rows to process. |
 | `--resume RUN_ID` | | Continue a stopped or crashed run with the settings stored on it. No sheet read. See "Continuing a stopped run". |
 | `--export RUN_ID` | | Write the CSV and the tab of an earlier run again, then exit. No sheet read, no processing, no paid calls. |
+| `--retry-failed RUN_ID` | | Retry only the failed rows of a finished run, then export again. See "Retrying the failed rows of a run". |
 | `--no-email-lookup` | lookup on | Skip the paid Perplexity email lookup. |
 | `--dry-run` | off | Show what the run would do and roughly what it costs, then stop. Nothing is paid for or written. |
 | `--max-cost` | no cap | Stop once this many dollars are spent. Finished rows are saved; the log says which `--start-row` continues. |
@@ -175,6 +176,21 @@ For a file started from the job board, `--resume` also updates the week tab. It 
 
 A board file whose rows all finished but whose export failed, or whose process died during the export, is resumed the same way: no worker runs, no paid call is made, the export is tried again and the row becomes `DONE`.
 
+## Retrying the failed rows of a run
+
+A finished run can still contain rows that failed for a passing reason: a link that never held a PDF, a scan Mistral refused because it was overloaded, or an AI reply without an `attorneys` list. `--retry-failed` tries only those rows again and leaves every good row alone, without a paid call or a new `finished_at`:
+
+```
+uv run python main.py --retry-failed 12 --dry-run
+uv run python main.py --retry-failed 12
+```
+
+It works only on a finished run; an unfinished one is continued with `--resume`. The expert, email lookup and prompt settings come from the run, like `--resume`. A dry run lists how many rows would be retried per kind of error (`download: 404 Client Error`, `ocr: 503 ...`) and the rough estimate, and changes nothing. With no failed rows it says so and exits 0. Links on `NON_PDF_HOSTS` are never retried, and a row that only carries a warning is not a failure.
+
+Without `--dry-run` the failed jobs go back in the queue with their old output, error and cost, the run is set to `running`, and the command continues through the same path as `--resume`: workers, `--max-cost`, then the export, and the board row's `STATUS`, `Progress` and `Output` when the run has one. A row that fails again stays failed; nothing is tried twice in one command. The old and new cost of a retried job are added, so the run's cost still equals the sum of its recorded steps.
+
+The retry is exported to the run's old tab only when that tab still holds exactly the table the run exported. If the tab was edited, sorted or deleted by hand, it is left alone and the retry goes to the next free `Output run <id> retry <n>` tab; the log says why and a board row's `Output` link follows the new tab. Tabs are never cleared or deleted.
+
 ## Running on a server
 
 The VPS runs everything in Docker: PostgreSQL in the `db` service, the pipeline in the `app` image built from this repo. The database data lives in the `pgdata` Docker volume, so it survives restarts and image rebuilds. Secrets stay outside the image and are mounted at run time.
@@ -258,7 +274,7 @@ Every row logs its cost (`row 12: cost $0.0081`) and the run ends with a summary
 
 Measured on real runs: about $0.0085 per native PDF and $0.050 per scan, $0.015 per paid row over all of them (258 rows). Long complaints cost more in the LLM step.
 
-Paid calls are never retried, so a failure is not billed twice.
+Paid calls are never retried, so a failure is not billed twice. The one exception is an OCR call that Mistral refuses with HTTP 503 because it is overloaded: the scan reader waits 15 and then 45 seconds and asks once more with the same document (a refused call was not billed). No other OCR error, LLM call or email lookup is ever repeated.
 
 ## Cache
 

@@ -1,7 +1,9 @@
 import logging
 import os
+import re
 import time
 
+import psycopg
 from googleapiclient.discovery import Resource
 from mistralai.client import Mistral
 from openai import OpenAI
@@ -14,13 +16,30 @@ from enrichment.config import (
     ESTIMATED_COST_PER_ROW,
     NON_PDF_HOSTS,
     ONELINER_FALLBACKS_PATH,
+    OUTPUT_TAB_PATTERN,
     PROMPTS_DIR,
 )
 from enrichment.email_lookup import fill_missing_emails
+from enrichment.export import (
+    retry_tab_name,
+    sheet_table_text,
+    table_fingerprint,
+    table_of_run,
+    table_text,
+)
 from enrichment.extract import extract_case
 from enrichment.firm_contacts import fill_from_complaint, share_firm_contacts
 from enrichment.format_output import build_output_rows
-from enrichment.job_queue import add_jobs, create_run, get_run, requeue_working
+from enrichment.job_queue import (
+    add_jobs,
+    create_run,
+    get_run,
+    requeue_working,
+    run_jobs_for_retry,
+    set_retry_guard,
+    set_run_output_tab,
+    start_retry,
+)
 from enrichment.lookup_rules import load_lookup_rules, rule_for_expert
 from enrichment.oneliner_fallback import (
     FALLBACK_WARNING,
@@ -34,6 +53,7 @@ from enrichment.run_lock import acquire_run_lock, release_run_lock
 from enrichment.run_plan import (
     count_statuses,
     estimate_cost,
+    is_non_pdf_link,
     lookup_still_owed,
     plan_message,
     prompt_change_error,
@@ -55,6 +75,9 @@ from enrichment.store import (
     save_extract,
     save_ocr_text,
 )
+
+# A dry-run error kind never carries a link.
+LINK_IN_TEXT = re.compile(r"https?://\S+")
 
 
 def should_process(row: dict, link_column: str) -> bool:
@@ -90,6 +113,45 @@ def row_error(output_rows: list[dict]) -> str | None:
         if error:
             return error
     return None
+
+
+def is_retryable(job: dict, hosts: tuple) -> bool:
+    """True when a finished job failed for a reason another attempt can pass.
+
+    A job that only carries a warning is not retried, a job that was never finished is not touched,
+    and a link on a host that never holds a PDF fails again just as free.
+    """
+
+    if job.get("status") != "done":
+        return False
+
+    failed = bool(job.get("error"))
+    output_rows = job.get("output_rows") or []
+    if output_rows:
+        first = output_rows[0]
+        if first.get("download_error") or first.get("extract_error"):
+            failed = True
+    if not failed:
+        return False
+
+    input_row = job.get("input_row") or {}
+    link = str(input_row.get(COMPLAINT_LINK_COLUMN, "")).strip()
+    return not is_non_pdf_link(link, hosts)
+
+
+def error_kind(error: str) -> str:
+    """The first words of an error, up to its second colon, used to count failures by kind.
+
+    A link is replaced before the cut, so the dry-run list never prints a client URL.
+    """
+
+    text = " ".join(str(error).split())
+    text = LINK_IN_TEXT.sub("<link>", text)
+    parts = text.split(":", 2)
+    if len(parts) < 2:
+        return text
+    return f"{parts[0].strip()}: {parts[1].strip()}"
+
 
 
 def load_prompts(expert: str) -> tuple[dict | None, str | None]:
@@ -331,12 +393,143 @@ def resume_details(pool: ConnectionPool, run_id: int, expert: str | None,
              "prompt_change": settings.get("prompt_change", "stop")}, None)
 
 
+def retry_plan(pool: ConnectionPool, run_id: int,
+               hosts: tuple = NON_PDF_HOSTS) -> tuple[dict | None, str | None]:
+    """The failed rows a --retry-failed command would try again, and what it may cost.
+
+    Only a finished run can be retried. An unfinished run is continued with --resume, which is the
+    only other way to pick its queued or working jobs up.
+    """
+
+    run, error = get_run(pool, run_id)
+    if error:
+        return (None, error)
+    if run is None:
+        return (None, f"retry: run {run_id} not found")
+    if run["status"] != "finished":
+        return (None, f"retry: run {run_id} is {run['status']}, continue it with --resume {run_id}")
+
+    jobs, error = run_jobs_for_retry(pool, run_id)
+    if error:
+        return (None, error)
+
+    retryable = []
+    kinds = {}
+    for job in jobs:
+        if not is_retryable(job, hosts):
+            continue
+        retryable.append(job)
+        failure = job.get("error")
+        output_rows = job.get("output_rows") or []
+        if not failure and output_rows:
+            first = output_rows[0]
+            failure = first.get("download_error") or first.get("extract_error")
+        kind = error_kind(failure or "")
+        kinds[kind] = kinds.get(kind, 0) + 1
+
+    estimate = len(retryable) * ESTIMATED_COST_PER_ROW
+    return ({"run": run, "jobs": retryable, "kinds": kinds, "estimated_cost_usd": round(estimate, 4)}, None)
+
+
+def protect_retry_tab(pool: ConnectionPool, service: Resource, run: dict) -> tuple[bool | None, str | None]:
+    """Decide where the retry may write before a single job is put back.
+
+    A tab that still holds the table the run exported may be written again. An edited, sorted or
+    missing tab is left alone and the retry goes to the first free retry tab. The guard records
+    what the tab held, so the write after the retry checks the same thing once more.
+    """
+
+    run_id = run["id"]
+    sheet_id = run["sheet_id"]
+    tab = run["output_tab"] or OUTPUT_TAB_PATTERN.format(run_id=run_id)
+
+    tabs, error = get_tabs(service, sheet_id)
+    if error:
+        return (None, f"export: {error}")
+    titles = []
+    for entry in tabs:
+        titles.append(entry["title"])
+
+    header, rows, error = table_of_run(pool, run_id)
+    if error:
+        return (None, error)
+
+    reason = None
+    if tab not in titles:
+        reason = f"tab {tab!r} is gone"
+    else:
+        values, error = get_sheet_values(service, sheet_id, quote_tab(tab))
+        if error:
+            reason = f"tab {tab!r} cannot be read: {error}"
+        else:
+            if sheet_table_text(values) != table_text(header, rows):
+                reason = f"tab {tab!r} was edited or sorted since the upload"
+
+    if reason:
+        new_tab = retry_tab_name(titles, run_id)
+        _, error = set_run_output_tab(pool, run_id, new_tab)
+        if error:
+            return (None, error)
+        logging.warning(f"retry: run {run_id}: {reason}, the retry goes to a new tab {new_tab!r}")
+        return (True, None)
+
+    guard = {"tab": tab, "rows": len(rows), "fingerprint": table_fingerprint(header, rows)}
+    _, error = set_retry_guard(pool, run_id, guard)
+    if error:
+        return (None, error)
+    return (True, None)
+
+
+def prepare_retry(pool: ConnectionPool, service: Resource, run_id: int) -> tuple[dict | None, str | None]:
+    """Take the run lock, plan under it, protect the tab, and put the failed jobs back.
+
+    The returned lock_connection belongs to the caller, who must release it after the workers and
+    export finish. On every error path this function releases it itself, and it also returns None
+    when the fresh plan under the lock has nothing left to retry.
+    """
+
+    lock_connection, error = acquire_run_lock(pool.conninfo, run_id)
+    if error:
+        return (None, error)
+    try:
+        plan, error = retry_plan(pool, run_id)
+        if error:
+            return (None, error)
+        if not plan["jobs"]:
+            return ({"run": plan["run"], "jobs": [], "kinds": plan["kinds"],
+                     "estimated_cost_usd": plan["estimated_cost_usd"], "queued": 0,
+                     "lock_connection": None}, None)
+
+        _, error = protect_retry_tab(pool, service, plan["run"])
+        if error:
+            return (None, error)
+
+        job_ids = []
+        for job in plan["jobs"]:
+            job_ids.append(job["id"])
+        queued, error = start_retry(pool, run_id, job_ids)
+        if error:
+            return (None, error)
+        prepared = {"run": plan["run"], "jobs": plan["jobs"], "kinds": plan["kinds"],
+                    "estimated_cost_usd": plan["estimated_cost_usd"], "queued": queued,
+                    "lock_connection": lock_connection}
+        lock_connection = None
+        return (prepared, None)
+    finally:
+        if lock_connection is not None:
+            release_run_lock(lock_connection)
+
+
 def resume_run(pool: ConnectionPool, mistral_client: Mistral, openrouter_client: OpenAI, run_id: int,
-               expert: str | None, workers: int, max_cost: float | None) -> tuple[dict | None, str | None]:
+               expert: str | None, workers: int, max_cost: float | None,
+               lock_connection: psycopg.Connection | None = None) -> tuple[dict | None, str | None]:
     """Continue a running or stopped run with the expert and settings stored on it. No sheet read.
 
     Every working job goes back in the queue right away, because this process holds the run lock:
     such a job belongs to a process that died. Then the workers continue the rest.
+
+    lock_connection is passed in when a retry already holds the lock; then this function neither
+    takes nor releases it, and the caller keeps it until the workers are done.
     """
 
     details, error = resume_details(pool, run_id, expert)
@@ -352,9 +545,11 @@ def resume_run(pool: ConnectionPool, mistral_client: Mistral, openrouter_client:
     if error:
         return (None, error)
 
-    lock_connection, error = acquire_run_lock(pool.conninfo, run_id)
-    if error:
-        return (None, error)
+    owns_lock = lock_connection is None
+    if owns_lock:
+        lock_connection, error = acquire_run_lock(pool.conninfo, run_id)
+        if error:
+            return (None, error)
     try:
         requeued, error = requeue_working(pool, run_id)
         if error:
@@ -369,7 +564,8 @@ def resume_run(pool: ConnectionPool, mistral_client: Mistral, openrouter_client:
                                   workers, lookup_enabled, prompt_change == "redo", max_cost,
                                   lock_connection=lock_connection)
     finally:
-        release_run_lock(lock_connection)
+        if owns_lock:
+            release_run_lock(lock_connection)
 
 
 def run_pipeline(pool: ConnectionPool, service: Resource, mistral_client: Mistral,

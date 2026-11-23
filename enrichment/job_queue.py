@@ -25,7 +25,7 @@ MARK_WORKING_SQL = (
 
 FINISH_JOB_SQL = (
     "UPDATE jobs "
-    "SET status = 'done', output_rows = %s, cost = %s, error = %s, finished_at = now() "
+    "SET status = 'done', output_rows = %s, cost = cost + %s, error = %s, finished_at = now() "
     "WHERE id = %s"
 )
 
@@ -54,6 +54,27 @@ GET_RUN_SQL = (
 RUN_OUTPUT_SQL = "SELECT output_rows FROM jobs WHERE run_id = %s ORDER BY row_index"
 
 RUN_JOBS_SQL = "SELECT output_rows, input_row, error FROM jobs WHERE run_id = %s ORDER BY row_index"
+
+RETRY_JOBS_SQL = (
+    "SELECT id, row_index, status, output_rows, input_row, error, cost "
+    "FROM jobs WHERE run_id = %s ORDER BY row_index"
+)
+
+REQUEUE_JOBS_SQL = (
+    "UPDATE jobs SET status = 'queued', started_at = NULL "
+    "WHERE run_id = %s AND id = ANY(%s) AND status = 'done'"
+)
+
+START_RETRY_RUN_SQL = "UPDATE runs SET status = 'running', finished_at = NULL WHERE id = %s"
+
+SET_RETRY_GUARD_SQL = (
+    "UPDATE runs SET settings = jsonb_set(coalesce(settings, '{}'::jsonb), '{retry_guard}', %s) "
+    "WHERE id = %s"
+)
+
+CLEAR_RETRY_GUARD_SQL = (
+    "UPDATE runs SET settings = coalesce(settings, '{}'::jsonb) - 'retry_guard' WHERE id = %s"
+)
 
 
 def create_run(
@@ -231,3 +252,68 @@ def run_jobs(pool: ConnectionPool, run_id: int) -> tuple[list[dict] | None, str 
     for row in rows:
         jobs.append({"output_rows": row[0], "input_row": row[1], "error": row[2]})
     return jobs, None
+
+
+def run_jobs_for_retry(pool: ConnectionPool, run_id: int) -> tuple[list[dict] | None, str | None]:
+    """Every job of a run with its id and status, for choosing the failed rows to retry."""
+
+    try:
+        with pool.connection() as conn:
+            rows = conn.execute(RETRY_JOBS_SQL, (run_id,)).fetchall()
+    except psycopg.Error as exc:
+        return None, f"db: retry jobs: {exc}"
+
+    jobs = []
+    for row in rows:
+        jobs.append({
+            "id": row[0],
+            "row_index": row[1],
+            "status": row[2],
+            "output_rows": row[3],
+            "input_row": row[4],
+            "error": row[5],
+            "cost": float(row[6]),
+        })
+    return jobs, None
+
+
+def start_retry(pool: ConnectionPool, run_id: int, job_ids: list[int]) -> tuple[int | None, str | None]:
+    """Put exactly these finished jobs back in the queue and make the run running again.
+
+    The old output rows, error and cost stay on the job until it is finished again, so a crash
+    between the two writes loses nothing and --resume continues. One transaction for both changes.
+    """
+
+    if not job_ids:
+        return 0, None
+    try:
+        with pool.connection() as conn:
+            cursor = conn.execute(REQUEUE_JOBS_SQL, (run_id, job_ids))
+            count = cursor.rowcount
+            if count != len(job_ids):
+                conn.rollback()
+                return (None, f"db: start retry: {count} of {len(job_ids)} failed jobs exist")
+            conn.execute(START_RETRY_RUN_SQL, (run_id,))
+    except psycopg.Error as exc:
+        return None, f"db: start retry: {exc}"
+    return count, None
+
+
+def set_retry_guard(pool: ConnectionPool, run_id: int, guard: dict) -> tuple[bool | None, str | None]:
+    """Remember what the exported tab held, so the retry never overwrites a hand-edited tab."""
+
+    try:
+        with pool.connection() as conn:
+            conn.execute(SET_RETRY_GUARD_SQL, (Jsonb(guard), run_id))
+    except psycopg.Error as exc:
+        return None, f"db: set retry guard: {exc}"
+    return True, None
+
+
+def clear_retry_guard(pool: ConnectionPool, run_id: int) -> tuple[bool | None, str | None]:
+    try:
+        with pool.connection() as conn:
+            conn.execute(CLEAR_RETRY_GUARD_SQL, (run_id,))
+    except psycopg.Error as exc:
+        return None, f"db: clear retry guard: {exc}"
+    return True, None
