@@ -54,6 +54,7 @@ def output_row(**values) -> dict:
     return row
 
 
+@unittest.skipUnless(TEST_DATABASE_URL, "TEST_DATABASE_URL is not set")
 class ViewTestCase(unittest.TestCase):
 
     def setUp(self):

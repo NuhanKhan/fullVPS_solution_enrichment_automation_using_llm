@@ -357,7 +357,7 @@
             "type": "postgres",
             "uid": "enrichment"
           },
-          "rawSql": "SELECT coalesce(nullif(provider, ''), 'not recorded') AS provider, step, count(*) AS calls, count(*) FILTER (WHERE status = 'failed') AS failed, round(sum(cost), 4) AS cost, round(avg(cost), 4) AS average_cost, round(avg(duration_ms) / 1000.0, 2) AS average_seconds, sum(tokens_out) AS tokens_out FROM v_steps WHERE $__timeFilter(started_at) GROUP BY 1, 2 ORDER BY calls DESC",
+          "rawSql": "SELECT coalesce(nullif(provider, ''), 'not recorded') AS provider, step, count(*) AS calls, count(*) FILTER (WHERE status = 'failed') AS failed, round(sum(cost), 4) AS cost, round(avg(cost), 4) AS average_cost, round(avg(duration_ms) / 1000.0, 2) AS average_seconds, sum(tokens_out) AS tokens_out FROM v_steps WHERE step IN ('extract', 'email_lookup') AND $__timeFilter(started_at) GROUP BY 1, 2 ORDER BY calls DESC",
           "rawQuery": true,
           "editorMode": "code"
         }

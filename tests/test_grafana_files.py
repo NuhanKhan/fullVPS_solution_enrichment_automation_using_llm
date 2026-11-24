@@ -224,6 +224,10 @@ class TestDashboardDefaults(unittest.TestCase):
             if panel["type"] == "table" and panel["title"] != "Latest runs":
                 self.assertTrue(panel["fieldConfig"]["defaults"].get("noValue"), panel["title"])
 
+    def test_provider_table_lists_only_ai_calls(self):
+        panel = [p for p in all_panels(self.dashboards["trends.json"]) if p["title"] == "AI providers"]
+        self.assertIn("step IN ('extract', 'email_lookup')", panel[0]["targets"][0]["rawSql"])
+
     def test_cost_per_day_is_drawn_as_bars(self):
         # A line needs two days: with one day of data the chart was empty without saying so
         for panel in all_panels(self.dashboards["trends.json"]):
