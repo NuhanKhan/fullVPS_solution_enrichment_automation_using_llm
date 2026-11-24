@@ -145,7 +145,7 @@ def run_ai_eval_command(args: argparse.Namespace) -> int:
         logging.error(error)
         return 1
 
-    if result["dry_run"]:
+    if args.dry_run:
         logging.info(
             f"{args.engine}: cases {result['cases']}, stored {result['stored']}, "
             f"to ask {result['to_ask']}, estimate ${result['estimate']:.4f}"

@@ -65,7 +65,10 @@ class TestCommandPassesItsSettings(unittest.TestCase):
 
     def run_command(self, *arguments: str) -> tuple:
         dry = "--dry-run" in arguments
-        result = {"dry_run": dry, "cases": 0, "stored": 0, "to_ask": 0, "estimate": 0.0, "short_experts": {}}
+        # The two shapes run_ai_eval really returns: a real run has no "dry_run" key
+        result = {"ai": {}, "baseline": {}, "stats": {}, "report": "r"}
+        if dry:
+            result = {"dry_run": True, "cases": 0, "stored": 0, "to_ask": 0, "estimate": 0.0, "short_experts": {}}
         with patch.object(sys, "argv", ["match_tool.py", "ai-eval", *arguments]):
             args = parse_args()
         with patch("match_tool.check_profiles", return_value=({"expert": "profiles"}, 0)), \
