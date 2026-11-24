@@ -180,11 +180,18 @@ def predictions_from_scores(scores: dict, fit_threshold: float, strong_threshold
     return predictions
 
 
-def jev_version(profiles: dict, question: dict, model: str) -> str:
-    """Fingerprint of the engine, the model and the questions. The thresholds are not part of it."""
+def jev_version(profiles: dict, question: dict, model: str,
+                reader_version: str | None = None) -> str:
+    """Fingerprint of the engine, the model and the questions. Thresholds are not in it.
+
+    With reader_version, the fingerprint also holds the reader's version, so the expert summary
+    and the neutral reading of one case are two stored answers and never overwrite each other.
+    """
 
     questions = build_questions(profiles, question)
     parts = ["jev", model, json.dumps(questions, sort_keys=True, separators=(",", ":"))]
+    if reader_version:
+        parts.append(f"reader {reader_version}")
     return prompt_version("\n".join(parts))
 
 
@@ -193,7 +200,8 @@ class JevEngine:
 
     def __init__(self, session, api_key: str, model: str, question: dict, profiles: dict,
                  fit_threshold: float, strong_threshold: float, max_matches: int,
-                 apart: tuple = MATCH_APART):
+                 apart: tuple = MATCH_APART, summary_mode: str = "expert",
+                 reader_version: str | None = None):
         self.session = session
         self.api_key = api_key
         self.model = model
@@ -203,14 +211,22 @@ class JevEngine:
         self.strong_threshold = strong_threshold
         self.max_matches = max_matches
         self.apart = apart
+        self.summary_mode = summary_mode
         self.name = "jev"
         self.estimated_cost = ESTIMATED_COST_PER_JEV_MATCH
-        self.version = jev_version(profiles, question, model)
+        self.version = jev_version(profiles, question, model, reader_version)
+
+    def case_summary(self, case: dict) -> str:
+        """The summary sent for one case: the expert's own, or the neutral reading's."""
+
+        if self.summary_mode == "reader":
+            return case["reader_summary"]
+        return case["summary"]
 
     def ask(self, case: dict) -> tuple[list[dict] | None, float, dict, str | None]:
         """Ask the probability per expert for one case. Only the summary is sent."""
 
-        state = {"complaint_summary": case["summary"]}
+        state = {"complaint_summary": self.case_summary(case)}
         questions = build_questions(self.profiles, self.question)
         answers, cost, meta, error = ask_decisions(
             self.session, self.api_key, self.model, state, questions,

@@ -3,6 +3,7 @@ import logging
 import sys
 
 from enrichment.answer_key import load_answer_key
+from enrichment.compare_summaries import run_compare_summaries
 from enrichment.config import (
     JEV_FIT_THRESHOLD,
     JEV_MAX_MATCHES,
@@ -23,7 +24,7 @@ from enrichment.match_baseline import MIN_SCORE, TOP, predict
 from enrichment.match_check_run import run_check_report, run_check_unjudged
 from enrichment.match_compare import compare_engines
 from enrichment.match_eval import evaluate, format_report
-from enrichment.match_run import run_ai_eval
+from enrichment.match_run import load_readings, reader_cases, run_ai_eval
 from enrichment.match_sample import sample_cases
 from enrichment.match_thresholds import (
     format_threshold_table,
@@ -32,6 +33,8 @@ from enrichment.match_thresholds import (
 )
 from enrichment.matchmaker import DeepSeekEngine, load_match_prompts, match_version
 from enrichment.pdf_text import get_mistral_client
+from enrichment.reader import load_reader_prompt, reader_version
+from enrichment.reader_run import run_read
 
 ENGINES = ("deepseek", "jev")
 
@@ -56,6 +59,7 @@ def parse_args() -> argparse.Namespace:
     ai_eval.add_argument("--max-cost", type=float, default=None)
     ai_eval.add_argument("--workers", type=int, default=5)
     ai_eval.add_argument("--dry-run", action="store_true")
+    ai_eval.add_argument("--summary", choices=("expert", "reader"), default="expert")
 
     compare = commands.add_parser("compare", help="compare both engines on the cases both answered")
     compare.add_argument("--path", default=DEFAULT_PROFILES_PATH)
@@ -87,11 +91,33 @@ def parse_args() -> argparse.Namespace:
     report.add_argument("--seed", type=int, default=1)
     report.add_argument("--check-seed", type=int, default=1)
 
+    read = commands.add_parser(
+        "read", help="read a sample of complaints with the neutral reader",
+    )
+    read.add_argument("--path", default=DEFAULT_PROFILES_PATH)
+    read.add_argument("--per-expert", type=int, default=10)
+    read.add_argument("--seed", type=int, default=1)
+    read.add_argument("--limit", type=int, default=150)
+    read.add_argument("--max-cost", type=float, default=None)
+    read.add_argument("--workers", type=int, default=5)
+    read.add_argument("--dry-run", action="store_true")
+
+    summaries = commands.add_parser(
+        "compare-summaries", help="compare Jev on the expert and the reader summaries, for free",
+    )
+    summaries.add_argument("--path", default=DEFAULT_PROFILES_PATH)
+    summaries.add_argument("--per-expert", type=int, default=10)
+    summaries.add_argument("--seed", type=int, default=1)
+
     args = parser.parse_args()
     if args.command == "ai-eval" and not args.dry_run and args.max_cost is None:
         parser.error("ai-eval makes paid calls: give --max-cost, or --dry-run")
+    if args.command == "ai-eval" and args.summary == "reader" and args.engine != "jev":
+        parser.error("--summary reader needs --engine jev")
     if args.command == "check-unjudged" and not args.dry_run and args.max_cost is None:
         parser.error("check-unjudged makes paid calls: give --max-cost, or --dry-run")
+    if args.command == "read" and not args.dry_run and args.max_cost is None:
+        parser.error("read makes paid calls: give --max-cost, or --dry-run")
     return args
 
 
@@ -104,8 +130,13 @@ def check_profiles(path: str) -> tuple[dict | None, int]:
     return profiles, 0
 
 
-def build_engine(args: argparse.Namespace, profiles: dict) -> tuple[object | None, str | None]:
-    """Build the chosen engine. A dry run builds no client and no session."""
+def build_engine(args: argparse.Namespace, profiles: dict,
+                 reader_version_value: str | None = None) -> tuple[object | None, str | None]:
+    """Build the chosen engine. A dry run builds no client and no session.
+
+    With --summary reader the Jev engine reads the neutral summary and its version holds the
+    reader's version, so the two answers of one case are stored apart.
+    """
 
     if args.engine == "deepseek":
         prompts, error = load_match_prompts()
@@ -118,9 +149,11 @@ def build_engine(args: argparse.Namespace, profiles: dict) -> tuple[object | Non
     if error:
         return None, error
     session = None if args.dry_run else get_decisions_session()
+    summary_mode = getattr(args, "summary", "expert")
     return JevEngine(
         session, OPENROUTER_API_KEY, JEV_MODEL, question, profiles,
         JEV_FIT_THRESHOLD, JEV_STRONG_THRESHOLD, JEV_MAX_MATCHES,
+        summary_mode=summary_mode, reader_version=reader_version_value,
     ), None
 
 
@@ -148,7 +181,15 @@ def run_ai_eval_command(args: argparse.Namespace) -> int:
     if status:
         return status
 
-    engine, error = build_engine(args, profiles)
+    reader_value = None
+    if args.summary == "reader":
+        template, error = load_reader_prompt()
+        if error:
+            logging.error(error)
+            return 1
+        reader_value = reader_version(template)
+
+    engine, error = build_engine(args, profiles, reader_value)
     if error:
         logging.error(error)
         return 1
@@ -161,6 +202,14 @@ def run_ai_eval_command(args: argparse.Namespace) -> int:
             return 1
 
         sample, short = sample_cases(cases, args.per_expert, args.seed)
+        if args.summary == "reader":
+            readings, error = load_readings(pool, sample, reader_value)
+            if error:
+                logging.error(error)
+                return 1
+            sample = reader_cases(sample, readings)
+            logging.info(f"reader: {len(sample)} cases have a stored reading")
+
         result, error = run_ai_eval(
             pool, engine, profiles, sample,
             workers=args.workers, max_cost=args.max_cost, dry_run=args.dry_run,
@@ -286,6 +335,35 @@ def run_check_report_command(args: argparse.Namespace) -> int:
         pool.close()
 
 
+def run_read_command(args: argparse.Namespace) -> int:
+    profiles, status = check_profiles(args.path)
+    if status:
+        return status
+
+    pool = get_db_pool()
+    try:
+        mistral_client = None
+        openrouter_client = None
+        if not args.dry_run:
+            mistral_client = get_mistral_client()
+            openrouter_client = get_openrouter_client()
+        return run_read(pool, mistral_client, openrouter_client, profiles, args)
+    finally:
+        pool.close()
+
+
+def run_compare_summaries_command(args: argparse.Namespace) -> int:
+    profiles, status = check_profiles(args.path)
+    if status:
+        return status
+
+    pool = get_db_pool()
+    try:
+        return run_compare_summaries(pool, profiles, args)
+    finally:
+        pool.close()
+
+
 def main():
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     args = parse_args()
@@ -303,6 +381,10 @@ def main():
         sys.exit(run_check_unjudged_command(args))
     if args.command == "check-report":
         sys.exit(run_check_report_command(args))
+    if args.command == "read":
+        sys.exit(run_read_command(args))
+    if args.command == "compare-summaries":
+        sys.exit(run_compare_summaries_command(args))
     sys.exit(run_ai_eval_command(args))
 
 

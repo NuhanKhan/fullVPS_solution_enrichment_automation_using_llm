@@ -21,9 +21,9 @@ TEST_ROLE = "grafana_reader_test"
 FIRST_PASSWORD = "first-reader-password"
 SECOND_PASSWORD = "second-reader-password"
 
-DROP_TABLES = "DROP TABLE IF EXISTS tool_costs, matches, job_steps, jobs, runs, ocr_texts, extracts CASCADE"
+DROP_TABLES = "DROP TABLE IF EXISTS readings, tool_costs, matches, job_steps, jobs, runs, ocr_texts, extracts CASCADE"
 
-TABLES = ["runs", "jobs", "job_steps", "extracts", "ocr_texts", "matches", "tool_costs"]
+TABLES = ["runs", "jobs", "job_steps", "extracts", "ocr_texts", "matches", "readings", "tool_costs"]
 
 VIEWS = ["v_runs", "v_jobs", "v_steps", "v_spend"]
 
@@ -180,6 +180,19 @@ class TestGrafanaReader(unittest.TestCase):
         with psycopg.connect(self.reader_url()) as conn:
             with self.assertRaises(InsufficientPrivilege):
                 conn.execute("SELECT * FROM matches").fetchall()
+            conn.rollback()
+
+    def test_grafana_reader_cannot_read_readings(self):
+        with self.pool.connection() as conn:
+            conn.execute(
+                "INSERT INTO readings (url, version, reading) "
+                "VALUES ('https://example.com/a.pdf', 'abc123def456', '{\"summary\": \"text\"}')"
+            )
+        ensure_reader(self.pool, TEST_ROLE, FIRST_PASSWORD)
+
+        with psycopg.connect(self.reader_url()) as conn:
+            with self.assertRaises(InsufficientPrivilege):
+                conn.execute("SELECT * FROM readings").fetchall()
             conn.rollback()
 
     def test_reader_cannot_write(self):

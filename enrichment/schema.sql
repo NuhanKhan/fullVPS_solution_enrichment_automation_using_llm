@@ -42,6 +42,24 @@ CREATE TABLE IF NOT EXISTS matches (
 -- evaluation can always be made from raw. A row written before this column has null here.
 ALTER TABLE matches ADD COLUMN IF NOT EXISTS raw jsonb;
 
+-- One neutral reading per complaint and version: a summary, the attorneys and the case data.
+-- A version is the fingerprint of the reader prompt and model, so a changed prompt reads again.
+-- A failed call is never stored, and no view hands a reading out.
+CREATE TABLE IF NOT EXISTS readings (
+    url text NOT NULL,
+    version text NOT NULL,
+    reading jsonb,
+    cost numeric,
+    provider text,
+    tokens_in int,
+    tokens_out int,
+    tokens_reasoning int,
+    seconds numeric,
+    source text,
+    created_at timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (url, version)
+);
+
 -- The pairs a check-unjudged run chose, stored before the first paid call. A stopped check
 -- continues with the same pairs even when the answer key grows meanwhile. The primary key is
 -- (url, expert, version), so one Jev version has one set of pairs.
