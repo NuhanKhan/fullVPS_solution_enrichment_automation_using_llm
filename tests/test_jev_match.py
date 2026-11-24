@@ -1,7 +1,7 @@
 import json
 import unittest
 
-from enrichment.config import JEV_MODEL, MATCH_MAX_MATCHES, MATCH_MODEL
+from enrichment.config import JEV_MODEL, MATCH_APART, MATCH_MAX_MATCHES, MATCH_MODEL
 from enrichment.jev_match import (
     JevEngine,
     build_questions,
@@ -237,6 +237,93 @@ class TestPredictions(unittest.TestCase):
 
         self.assertEqual([entry["expert"] for entry in predictions], [EXPERT_C, EXPERT_A])
 
+    def test_apart_expert_does_not_take_a_place(self):
+        scores = {
+            EXPERT_A: [0.1, 0.2, 0.7],
+            EXPERT_B: [0.2, 0.3, 0.5],
+            EXPERT_C: [0.1, 0.1, 0.8],
+        }
+
+        predictions = predictions_from_scores(scores, 0.5, 0.5, 2, (EXPERT_C,))
+
+        self.assertEqual([entry["expert"] for entry in predictions],
+                         [EXPERT_A, EXPERT_B, EXPERT_C])
+        self.assertEqual([entry["apart"] for entry in predictions], [False, False, True])
+
+    def test_apart_expert_is_added_after_the_list_when_it_fits(self):
+        scores = {
+            EXPERT_A: [0.1, 0.2, 0.7],
+            EXPERT_C: [0.1, 0.1, 0.8],
+        }
+
+        predictions = predictions_from_scores(scores, 0.5, 0.5, 1, (EXPERT_C,))
+
+        self.assertEqual([entry["expert"] for entry in predictions], [EXPERT_A, EXPERT_C])
+        self.assertEqual(predictions[1]["fit"], "strong_fit")
+        self.assertEqual(predictions[1]["confidence"], 90)
+        self.assertEqual(predictions[1]["reason"], "")
+
+    def test_apart_expert_below_the_threshold_is_not_added(self):
+        scores = {
+            EXPERT_A: [0.1, 0.2, 0.7],
+            EXPERT_C: [0.6, 0.2, 0.2],
+        }
+
+        predictions = predictions_from_scores(scores, 0.5, 0.5, 8, (EXPERT_C,))
+
+        self.assertEqual([entry["expert"] for entry in predictions], [EXPERT_A])
+
+    def test_empty_apart_gives_the_old_list(self):
+        scores = {
+            EXPERT_A: [0.1, 0.2, 0.7],
+            EXPERT_B: [0.3, 0.5, 0.2],
+            EXPERT_C: [0.2, 0.2, 0.6],
+        }
+
+        predictions = predictions_from_scores(scores, 0.5, 0.5, 8, ())
+
+        self.assertEqual([entry["expert"] for entry in predictions],
+                         [EXPERT_A, EXPERT_C, EXPERT_B])
+        self.assertEqual([entry["fit"] for entry in predictions],
+                         ["strong_fit", "strong_fit", "possible_fit"])
+        self.assertEqual([entry["apart"] for entry in predictions], [False, False, False])
+
+    def test_engine_default_apart_is_the_config_list(self):
+        default_engine = JevEngine(
+            None, "key", JEV_MODEL, QUESTION, profiles(), 0.5, 0.5, 8,
+        )
+
+        self.assertEqual(default_engine.apart, MATCH_APART)
+
+    def test_engine_uses_its_apart_list(self):
+        scores = {
+            EXPERT_A: [0.1, 0.2, 0.7],
+            EXPERT_B: [0.1, 0.1, 0.8],
+        }
+        apart_engine = JevEngine(
+            None, "key", JEV_MODEL, QUESTION, profiles(), 0.5, 0.5, 8, (EXPERT_B,),
+        )
+
+        predictions = apart_engine.predictions({"raw": {"scores": scores}})
+
+        self.assertEqual([entry["expert"] for entry in predictions], [EXPERT_A, EXPERT_B])
+        self.assertEqual([entry["apart"] for entry in predictions], [False, True])
+
+
+class TestAskKeepsTheApartListOut(unittest.TestCase):
+
+    def test_fresh_answer_lists_the_apart_expert_last(self):
+        answers = {
+            EXPERT_A: {"type": "score", "probabilities": {"0": 0.1, "1": 0.2, "2": 0.7}},
+            EXPERT_B: {"type": "score", "probabilities": {"0": 0.0, "1": 0.1, "2": 0.9}},
+        }
+        apart_engine = JevEngine(FakeSession(answers), "key", JEV_MODEL, QUESTION, profiles(), 0.5, 0.5, 8, (EXPERT_B,))
+
+        matches, _cost, _meta, error = apart_engine.ask({"summary": "S"})
+
+        self.assertIsNone(error)
+        self.assertEqual([(entry["expert"], entry["apart"]) for entry in matches], [(EXPERT_A, False), (EXPERT_B, True)])
+
 
 class TestVersion(unittest.TestCase):
 
@@ -257,6 +344,12 @@ class TestVersion(unittest.TestCase):
 
         self.assertNotEqual(jev, deepseek)
         self.assertEqual(len(deepseek), 12)
+
+    def test_deepseek_version_is_unchanged(self):
+        # The version stored by 026/027 for this fixed example. A change here would ask
+        # every stored DeepSeek answer again.
+        self.assertEqual(match_version(PROMPTS, profiles(), MATCH_MODEL, MATCH_MAX_MATCHES),
+                         "eeaa8b5aac93")
 
 
 if __name__ == "__main__":

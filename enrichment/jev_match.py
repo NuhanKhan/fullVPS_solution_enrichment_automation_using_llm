@@ -7,6 +7,7 @@ from enrichment.config import (
     JEV_PROVIDER,
     JEV_PROVIDER_NAMES,
     JEV_TIMEOUT,
+    MATCH_APART,
 )
 from enrichment.decisions import ask_decisions
 from enrichment.prompt_template import fill_template, prompt_version
@@ -135,19 +136,31 @@ def parse_scores(answers: dict, keys: object) -> tuple[dict | None, list[str], s
 
 
 def predictions_from_scores(scores: dict, fit_threshold: float, strong_threshold: float,
-                            max_matches: int) -> list[dict]:
+                            max_matches: int, apart: tuple = ()) -> list[dict]:
     """Turn stored probabilities into a ranked match list at the chosen thresholds.
 
     Predicted when p1 + p2 reaches fit_threshold; strong when p2 reaches strong_threshold.
-    Best first by p1 + 2 * p2, the same value by key, then cut at max_matches.
+    Best first by p1 + 2 * p2, the same value by key, then cut at max_matches. Experts in apart
+    take no place and do not count in max_matches; those who reach the fit threshold are added
+    after the ranked list, sorted by key, with "apart": True.
     """
 
     ranked = []
+    added_apart = []
     for expert, probabilities in scores.items():
         found = probabilities[1] + probabilities[2]
         if found < fit_threshold:
             continue
         fit = "strong_fit" if probabilities[2] >= strong_threshold else "possible_fit"
+        entry = {
+            "expert": expert,
+            "fit": fit,
+            "confidence": round(100 * found),
+            "reason": "",
+        }
+        if expert in apart:
+            added_apart.append({**entry, "apart": True})
+            continue
         ranked.append((probabilities[1] + 2 * probabilities[2], expert, fit, found))
 
     ranked.sort(key=lambda item: (-item[0], item[1]))
@@ -159,7 +172,11 @@ def predictions_from_scores(scores: dict, fit_threshold: float, strong_threshold
             "fit": fit,
             "confidence": round(100 * found),
             "reason": "",
+            "apart": False,
         })
+
+    added_apart.sort(key=lambda entry: entry["expert"])
+    predictions.extend(added_apart)
     return predictions
 
 
@@ -175,7 +192,8 @@ class JevEngine:
     """The Jev decision model behind the same interface as the DeepSeek matchmaker."""
 
     def __init__(self, session, api_key: str, model: str, question: dict, profiles: dict,
-                 fit_threshold: float, strong_threshold: float, max_matches: int):
+                 fit_threshold: float, strong_threshold: float, max_matches: int,
+                 apart: tuple = MATCH_APART):
         self.session = session
         self.api_key = api_key
         self.model = model
@@ -184,6 +202,7 @@ class JevEngine:
         self.fit_threshold = fit_threshold
         self.strong_threshold = strong_threshold
         self.max_matches = max_matches
+        self.apart = apart
         self.name = "jev"
         self.estimated_cost = ESTIMATED_COST_PER_JEV_MATCH
         self.version = jev_version(profiles, question, model)
@@ -205,7 +224,7 @@ class JevEngine:
             return None, cost, meta, error
 
         matches = predictions_from_scores(
-            scores, self.fit_threshold, self.strong_threshold, self.max_matches,
+            scores, self.fit_threshold, self.strong_threshold, self.max_matches, self.apart,
         )
         meta["raw"] = {"scores": scores, "unknown": unknown}
         meta["dropped"] = {"unknown_expert": len(unknown), "bad_fit": 0, "repeated": 0}
@@ -217,7 +236,7 @@ class JevEngine:
         raw = entry.get("raw") or {}
         scores = raw.get("scores") or {}
         return predictions_from_scores(
-            scores, self.fit_threshold, self.strong_threshold, self.max_matches,
+            scores, self.fit_threshold, self.strong_threshold, self.max_matches, self.apart,
         )
 
     def unknown(self, entry: dict) -> list[str]:

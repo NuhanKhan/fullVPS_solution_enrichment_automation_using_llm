@@ -6,6 +6,7 @@ from enrichment.config import (
     ESTIMATED_COST_PER_MATCH,
     EXTRACT_PROVIDER,
     EXTRACT_PROVIDER_NAMES,
+    MATCH_APART,
     MATCH_MAX_MATCHES,
     MATCH_MAX_TOKENS,
     MATCH_MODEL,
@@ -185,6 +186,7 @@ class DeepSeekEngine:
         self.name = "deepseek"
         self.estimated_cost = ESTIMATED_COST_PER_MATCH
         self.version = match_version(prompts, profiles)
+        self.apart = MATCH_APART
 
     def ask(self, case: dict) -> tuple[list[dict] | None, float, dict, str | None]:
         """Ask which experts fit one case. Only the summary is sent."""

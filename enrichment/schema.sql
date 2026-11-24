@@ -42,6 +42,24 @@ CREATE TABLE IF NOT EXISTS matches (
 -- evaluation can always be made from raw. A row written before this column has null here.
 ALTER TABLE matches ADD COLUMN IF NOT EXISTS raw jsonb;
 
+-- The pairs a check-unjudged run chose, stored before the first paid call. A stopped check
+-- continues with the same pairs even when the answer key grows meanwhile. The primary key is
+-- (url, expert, version), so one Jev version has one set of pairs.
+CREATE TABLE IF NOT EXISTS match_checks (
+    url text NOT NULL,
+    expert text NOT NULL,
+    version text NOT NULL,
+    seed int NOT NULL,
+    band text NOT NULL,
+    p0 numeric,
+    p1 numeric,
+    p2 numeric,
+    created_at timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (url, expert, version)
+);
+
+CREATE INDEX IF NOT EXISTS match_checks_version_seed_idx ON match_checks (version, seed);
+
 CREATE TABLE IF NOT EXISTS runs (
     id bigserial PRIMARY KEY,
     sheet_id text,

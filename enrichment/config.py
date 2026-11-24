@@ -58,6 +58,17 @@ MATCH_MAX_TOKENS = 8000
 MATCH_MAX_MATCHES = 8
 ESTIMATED_COST_PER_MATCH = 0.002
 MATCH_MISSES_PATTERN = "output/match_misses_{engine}.csv"
+
+# Checking the pairs nobody has judged. A pair is a saved Jev probability for an expert the answer
+# key never judged. The bands are strong, possible and below the fit threshold; below still needs
+# p1 + p2 to reach MATCH_CHECK_BELOW_MIN. The per-expert cap keeps one expert from filling a band.
+MATCH_CHECK_BELOW_MIN = 0.1
+MATCH_CHECK_STRONG_TOTAL = 60
+MATCH_CHECK_POSSIBLE_TOTAL = 30
+MATCH_CHECK_BELOW_TOTAL = 20
+MATCH_CHECK_PER_EXPERT = 4
+ESTIMATED_COST_PER_CHECK = 0.0035
+MATCH_CHECK_WRONG_PATH = "output/match_check_wrong.csv"
 LLM_TIMEOUT = 180
 LLM_MAX_RETRIES = 0  # one attempt per paid call, a retry can double the bill
 
@@ -78,6 +89,11 @@ JEV_PROVIDER_NAMES = ("TypeSafe",)
 JEV_TIMEOUT = 60
 JEV_FIT_THRESHOLD = 0.5
 JEV_STRONG_THRESHOLD = 0.5
+# A broad expert fits most complaints, so it is left out of the ranked list and added after it.
+# It takes no place from a single expert and its own pair counts in no rank.
+MATCH_APART = ("medilex_medical",)
+# Jev's own match limit. DeepSeek keeps MATCH_MAX_MATCHES, which is part of its version.
+JEV_MAX_MATCHES = 8
 DECISIONS_PRICE_PER_MILLION = 0.042
 # Not measured: about 14,000 input tokens (41 questions) at the list price. The two engines keep
 # separate estimates.

@@ -5,9 +5,13 @@ import sys
 from enrichment.answer_key import load_answer_key
 from enrichment.config import (
     JEV_FIT_THRESHOLD,
+    JEV_MAX_MATCHES,
     JEV_MODEL,
     JEV_STRONG_THRESHOLD,
-    MATCH_MAX_MATCHES,
+    MATCH_CHECK_BELOW_TOTAL,
+    MATCH_CHECK_PER_EXPERT,
+    MATCH_CHECK_POSSIBLE_TOTAL,
+    MATCH_CHECK_STRONG_TOTAL,
     OPENROUTER_API_KEY,
 )
 from enrichment.db import get_db_pool
@@ -16,6 +20,7 @@ from enrichment.expert_profiles import DEFAULT_PROFILES_PATH, load_profiles
 from enrichment.jev_match import JevEngine, jev_version, load_jev_question
 from enrichment.llm import get_openrouter_client
 from enrichment.match_baseline import MIN_SCORE, TOP, predict
+from enrichment.match_check_run import run_check_report, run_check_unjudged
 from enrichment.match_compare import compare_engines
 from enrichment.match_eval import evaluate, format_report
 from enrichment.match_run import run_ai_eval
@@ -26,6 +31,7 @@ from enrichment.match_thresholds import (
     threshold_table,
 )
 from enrichment.matchmaker import DeepSeekEngine, load_match_prompts, match_version
+from enrichment.pdf_text import get_mistral_client
 
 ENGINES = ("deepseek", "jev")
 
@@ -61,9 +67,31 @@ def parse_args() -> argparse.Namespace:
     thresholds.add_argument("--per-expert", type=int, default=10)
     thresholds.add_argument("--seed", type=int, default=1)
 
+    check = commands.add_parser(
+        "check-unjudged", help="ask the expert prompt for pairs Jev predicted but nobody judged",
+    )
+    check.add_argument("--path", default=DEFAULT_PROFILES_PATH)
+    check.add_argument("--per-expert", type=int, default=10)
+    check.add_argument("--seed", type=int, default=1)
+    check.add_argument("--check-seed", type=int, default=1)
+    check.add_argument("--strong", type=int, default=MATCH_CHECK_STRONG_TOTAL)
+    check.add_argument("--possible", type=int, default=MATCH_CHECK_POSSIBLE_TOTAL)
+    check.add_argument("--below", type=int, default=MATCH_CHECK_BELOW_TOTAL)
+    check.add_argument("--per-expert-pairs", type=int, default=MATCH_CHECK_PER_EXPERT)
+    check.add_argument("--max-cost", type=float, default=None)
+    check.add_argument("--workers", type=int, default=5)
+    check.add_argument("--dry-run", action="store_true")
+
+    report = commands.add_parser("check-report", help="print a stored check again, for free")
+    report.add_argument("--path", default=DEFAULT_PROFILES_PATH)
+    report.add_argument("--seed", type=int, default=1)
+    report.add_argument("--check-seed", type=int, default=1)
+
     args = parser.parse_args()
     if args.command == "ai-eval" and not args.dry_run and args.max_cost is None:
         parser.error("ai-eval makes paid calls: give --max-cost, or --dry-run")
+    if args.command == "check-unjudged" and not args.dry_run and args.max_cost is None:
+        parser.error("check-unjudged makes paid calls: give --max-cost, or --dry-run")
     return args
 
 
@@ -92,7 +120,7 @@ def build_engine(args: argparse.Namespace, profiles: dict) -> tuple[object | Non
     session = None if args.dry_run else get_decisions_session()
     return JevEngine(
         session, OPENROUTER_API_KEY, JEV_MODEL, question, profiles,
-        JEV_FIT_THRESHOLD, JEV_STRONG_THRESHOLD, MATCH_MAX_MATCHES,
+        JEV_FIT_THRESHOLD, JEV_STRONG_THRESHOLD, JEV_MAX_MATCHES,
     ), None
 
 
@@ -185,7 +213,7 @@ def run_compare_command(args: argparse.Namespace) -> int:
             pool, sample,
             match_version(prompts, profiles),
             jev_version(profiles, question, JEV_MODEL),
-            profiles, JEV_FIT_THRESHOLD, JEV_STRONG_THRESHOLD, MATCH_MAX_MATCHES,
+            profiles, JEV_FIT_THRESHOLD, JEV_STRONG_THRESHOLD, JEV_MAX_MATCHES,
         )
     finally:
         pool.close()
@@ -225,8 +253,37 @@ def run_thresholds_command(args: argparse.Namespace) -> int:
         logging.error(error)
         return 1
 
-    logging.info(format_threshold_table(threshold_table(sample, entries, MATCH_MAX_MATCHES)))
+    logging.info(format_threshold_table(threshold_table(sample, entries, JEV_MAX_MATCHES)))
     return 0
+
+
+def run_check_unjudged_command(args: argparse.Namespace) -> int:
+    profiles, status = check_profiles(args.path)
+    if status:
+        return status
+
+    pool = get_db_pool()
+    try:
+        mistral_client = None
+        openrouter_client = None
+        if not args.dry_run:
+            mistral_client = get_mistral_client()
+            openrouter_client = get_openrouter_client()
+        return run_check_unjudged(pool, mistral_client, openrouter_client, profiles, args)
+    finally:
+        pool.close()
+
+
+def run_check_report_command(args: argparse.Namespace) -> int:
+    profiles, status = check_profiles(args.path)
+    if status:
+        return status
+
+    pool = get_db_pool()
+    try:
+        return run_check_report(pool, profiles, args)
+    finally:
+        pool.close()
 
 
 def main():
@@ -242,6 +299,10 @@ def main():
         sys.exit(run_compare_command(args))
     if args.command == "thresholds":
         sys.exit(run_thresholds_command(args))
+    if args.command == "check-unjudged":
+        sys.exit(run_check_unjudged_command(args))
+    if args.command == "check-report":
+        sys.exit(run_check_report_command(args))
     sys.exit(run_ai_eval_command(args))
 
 

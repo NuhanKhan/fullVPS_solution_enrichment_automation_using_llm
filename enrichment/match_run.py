@@ -8,7 +8,7 @@ from pathlib import Path
 
 from psycopg_pool import ConnectionPool
 
-from enrichment.config import MATCH_MISSES_PATTERN
+from enrichment.config import MATCH_APART, MATCH_MISSES_PATTERN
 from enrichment.match_baseline import MIN_SCORE, TOP, predict
 from enrichment.match_eval import evaluate, format_report
 from enrichment.matchmaker import empty_dropped
@@ -212,15 +212,19 @@ def run_cases(pool: ConnectionPool, engine, sample: list[dict],
 
 def evaluate_both(sample: list[dict], ai_predictions: dict[str, list[dict]],
                   profiles: dict,
-                  unknown: dict[str, list[str]] | None = None) -> tuple[dict, dict]:
-    """Score the AI and the free baseline on exactly the same cases."""
+                  unknown: dict[str, list[str]] | None = None,
+                  apart: tuple = MATCH_APART) -> tuple[dict, dict]:
+    """Score the AI and the free baseline on exactly the same cases.
+
+    An apart expert is skipped when a rank position is counted, for both lists.
+    """
 
     baseline_predictions = {
         case["url"]: predict(case, profiles, MIN_SCORE, TOP) for case in sample
     }
     return (
-        evaluate(sample, ai_predictions, unknown),
-        evaluate(sample, baseline_predictions),
+        evaluate(sample, ai_predictions, unknown, apart),
+        evaluate(sample, baseline_predictions, apart=apart),
     )
 
 
@@ -351,6 +355,7 @@ def run_ai_eval(pool: ConnectionPool, engine, profiles: dict,
     answered = [case for case in sample if case["url"] in stats["predictions"]]
     ai_result, baseline_result = evaluate_both(
         answered, stats["predictions"], profiles, stats["unknown"],
+        apart=getattr(engine, "apart", MATCH_APART),
     )
     path = misses_path or MATCH_MISSES_PATTERN.format(engine=engine.name)
     misses, error = write_misses(path, answered, stats["predictions"], stats["unknown"])

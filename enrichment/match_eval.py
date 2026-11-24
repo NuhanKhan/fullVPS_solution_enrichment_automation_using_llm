@@ -6,6 +6,7 @@ RATE_NAMES = (
     "strong_right",
     "strong_exact",
     "rank_first",
+    "rank_first_two",
     "rank_first_three",
 )
 
@@ -20,16 +21,28 @@ def empty_stats() -> dict:
     return stats
 
 
-def find_position(predictions: list[dict], expert: str) -> int | None:
-    """Where the expert appears in a case's ranked predictions, best first, or None."""
+def find_position(predictions: list[dict], expert: str, apart: tuple = (),
+                  skip_apart: bool = False) -> int | None:
+    """Where the expert appears in a case's ranked predictions, best first, or None.
 
-    for position, entry in enumerate(predictions):
+    With skip_apart, an entry marked apart, or an expert named in apart, is left out before the
+    positions are counted, so it takes no rank place.
+    """
+
+    ranked = predictions
+    if skip_apart:
+        ranked = [
+            entry for entry in predictions
+            if entry.get("apart") is not True and entry["expert"] not in apart
+        ]
+    for position, entry in enumerate(ranked):
         if entry["expert"] == expert:
             return position
     return None
 
 
-def add_prediction(stats: dict, judged_fit: str, predicted_fit: str, position: int) -> None:
+def add_prediction(stats: dict, judged_fit: str, predicted_fit: str, position: int | None,
+                   count_rank: bool = True) -> None:
     """Count one predicted, judged expert: right matches, strong predictions, and rank."""
 
     stats["right_matches"]["total"] += 1
@@ -44,25 +57,30 @@ def add_prediction(stats: dict, judged_fit: str, predicted_fit: str, position: i
         if judged_fit == "strong_fit":
             stats["strong_exact"]["count"] += 1
 
-    if judged_fit not in FOUND_FITS:
+    if judged_fit not in FOUND_FITS or not count_rank:
         return
 
     stats["rank_first"]["total"] += 1
+    stats["rank_first_two"]["total"] += 1
     stats["rank_first_three"]["total"] += 1
     if position == 0:
         stats["rank_first"]["count"] += 1
-    if position < 3:
+    if position is not None and position < 2:
+        stats["rank_first_two"]["count"] += 1
+    if position is not None and position < 3:
         stats["rank_first_three"]["count"] += 1
 
 
 def evaluate(cases: list[dict], predictions: dict[str, list[dict]],
-             unknown: dict[str, list[str]] | None = None) -> dict:
+             unknown: dict[str, list[str]] | None = None, apart: tuple = ()) -> dict:
     """Score predictions against the judged answer key, overall and per expert.
 
     Only (case, expert) pairs that were judged count in a rate. A prediction for an expert who was
     never judged for that case is reported separately as unchecked. An expert listed in unknown for
-    a case could not be scored by the engine, so that judged pair counts in no rate either. Old
-    callers pass no unknown and get exactly the old numbers.
+    a case could not be scored by the engine, so that judged pair counts in no rate either. Entries
+    marked apart, and experts named in apart, are skipped when a rank position is counted; an apart
+    expert's own pair counts in no rank. Old callers pass no unknown and no apart and get exactly
+    the old numbers.
     """
 
     per_expert: dict[str, dict] = {}
@@ -77,6 +95,7 @@ def evaluate(cases: list[dict], predictions: dict[str, list[dict]],
                 continue
             stats = per_expert.setdefault(expert, empty_stats())
             position = find_position(predicted, expert)
+            rank_position = find_position(predicted, expert, apart, skip_apart=True)
 
             if fit == "strong_fit":
                 stats["strong_found"]["total"] += 1
@@ -92,7 +111,8 @@ def evaluate(cases: list[dict], predictions: dict[str, list[dict]],
                     stats["not_fit_passed_over"]["count"] += 1
 
             if position is not None:
-                add_prediction(stats, fit, predicted[position]["fit"], position)
+                add_prediction(stats, fit, predicted[position]["fit"], rank_position,
+                               count_rank=expert not in apart)
 
         for entry in predicted:
             if entry["expert"] in judged:

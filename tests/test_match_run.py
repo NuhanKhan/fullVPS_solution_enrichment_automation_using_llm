@@ -455,6 +455,35 @@ class TestRunAiEval(unittest.TestCase):
                 self.assertEqual(result["baseline"]["overall"]["strong_found"]["total"], 2)
                 self.assertEqual(result["stats"]["misses"], 0)
 
+    def test_engine_apart_list_is_used_in_the_evaluation(self):
+        cases = sample(1)
+
+        class ApartEngine:
+            name = "apart"
+            estimated_cost = 0.0
+            version = "version-apart"
+            apart = ("expert-x",)
+
+            def ask(self, case):
+                return ([
+                    {"expert": "expert-x", "fit": "strong_fit"},
+                    {"expert": EXPERT_A, "fit": "strong_fit"},
+                ], 0.0, {}, None)
+
+            def predictions(self, entry):
+                return entry["matches"]
+
+            def unknown(self, entry):
+                return []
+
+        result, error = run_ai_eval(
+            self.pool, ApartEngine(), PROFILES, cases, workers=1, max_cost=1.0,
+        )
+
+        self.assertIsNone(error)
+        self.assertEqual(result["ai"]["overall"]["rank_first"]["count"], 1)
+        self.assertEqual(result["ai"]["overall"]["rank_first"]["total"], 1)
+
     def test_engine_argument_is_passed_on(self):
         class RecordingEngine:
             name = "recording"
@@ -480,6 +509,25 @@ class TestRunAiEval(unittest.TestCase):
 
 
 class TestEvaluateBoth(unittest.TestCase):
+
+    def test_apart_entries_count_in_no_rank_for_both_lists(self):
+        url = "https://example.com/a.pdf"
+        cases = [case(url, {EXPERT_A: "strong_fit"}, summary="forklift tip-over industrial equipment")]
+        profiles = {
+            "expert-x": profile("Forklift safety", ["forklift tip-over", "industrial equipment"]),
+            EXPERT_A: profile("Forklift safety", ["forklift tip-over"]),
+        }
+        predictions = {
+            url: [
+                {"expert": "expert-x", "fit": "strong_fit", "apart": True},
+                {"expert": EXPERT_A, "fit": "strong_fit"},
+            ],
+        }
+
+        ai_result, baseline_result = evaluate_both(cases, predictions, profiles, apart=("expert-x",))
+
+        self.assertEqual(ai_result["overall"]["rank_first"]["count"], 1)
+        self.assertEqual(baseline_result["overall"]["rank_first"]["count"], 1)
 
     def test_report_compares_both_on_the_same_cases(self):
         cases = [
