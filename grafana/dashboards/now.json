@@ -39,7 +39,7 @@
             "type": "postgres",
             "uid": "enrichment"
           },
-          "rawSql": "SELECT coalesce(sum(cost), 0) AS cost FROM v_steps WHERE started_at >= date_trunc('day', now())",
+          "rawSql": "SELECT coalesce(sum(cost), 0) AS cost FROM v_spend WHERE spent_at >= date_trunc('day', now())",
           "rawQuery": true,
           "editorMode": "code"
         }
@@ -98,7 +98,7 @@
             "type": "postgres",
             "uid": "enrichment"
           },
-          "rawSql": "SELECT coalesce(sum(cost), 0) AS cost FROM v_steps WHERE started_at >= now() - interval '60 minutes'",
+          "rawSql": "SELECT coalesce(sum(cost), 0) AS cost FROM v_spend WHERE spent_at >= now() - interval '60 minutes'",
           "rawQuery": true,
           "editorMode": "code"
         }
@@ -157,7 +157,7 @@
             "type": "postgres",
             "uid": "enrichment"
           },
-          "rawSql": "SELECT CASE WHEN last IS NULL THEN 'never' WHEN now() - last < interval '1 minute' THEN 'just now' WHEN now() - last < interval '2 minutes' THEN '1 minute ago' WHEN now() - last < interval '1 hour' THEN floor(date_part('epoch', now() - last) / 60)::int || ' minutes ago' WHEN now() - last < interval '2 hours' THEN '1 hour ago' WHEN now() - last < interval '2 days' THEN floor(date_part('epoch', now() - last) / 3600)::int || ' hours ago' ELSE floor(date_part('epoch', now() - last) / 86400)::int || ' days ago' END AS last_paid_call FROM (SELECT max(started_at + make_interval(secs => duration_ms / 1000.0)) AS last FROM v_steps WHERE cost > 0) paid",
+          "rawSql": "SELECT CASE WHEN last IS NULL THEN 'never' WHEN now() - last < interval '1 minute' THEN 'just now' WHEN now() - last < interval '2 minutes' THEN '1 minute ago' WHEN now() - last < interval '1 hour' THEN floor(date_part('epoch', now() - last) / 60)::int || ' minutes ago' WHEN now() - last < interval '2 hours' THEN '1 hour ago' WHEN now() - last < interval '2 days' THEN floor(date_part('epoch', now() - last) / 3600)::int || ' hours ago' ELSE floor(date_part('epoch', now() - last) / 86400)::int || ' days ago' END AS last_paid_call FROM (SELECT max(spent_at) AS last FROM v_spend) paid",
           "rawQuery": true,
           "editorMode": "code"
         }

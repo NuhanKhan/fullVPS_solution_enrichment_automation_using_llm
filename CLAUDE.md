@@ -618,9 +618,11 @@ Engineering status only. Client, contract and business status, and the dated log
 
 - Task 028 CLOSED first time (996 tests, `BE` on `task/028`, not merged): fourteen of the senior's twenty-four breaks were caught by the junior's tests, the rest by a new end-to-end test of the command. Review rule: per command one test with nothing replaced but the paid call.
 
+- 028 merged (1,006 tests with the cost record, VPS updated, old image `enrichment-app:before-028`). **Matchmaker costs in Grafana (user's yes):** table `tool_costs` (every paid call outside a run, failed ones too), view `v_spend` (steps of runs + tools, time = when the call ended), the three money panels of `Runs now` read it; the first test was filled in afterwards ($1.5737). Uncommitted at the time of writing. The first `db_tool.py init` of that update did not apply and its message was hidden by a `grep -c`; the second did. Rule: never hide the output of a setup step.
+- **Check of unjudged matches (user's yes, $0.60 limit, $0.3772): 110 of Jev's matches for experts nobody had asked, judged by the full expert prompts.** Marked strong: 58 of 60 are a fit (33 strong, 25 possible); marked possible: 20 of 30; below the cut-off: 5 of 19 are a fit after all (1 failed at the 40,000 limit). The two wrong strong ones are near misses (a hotel chair for the retail expert, a shuttle without a handrail for the construction expert). So Jev's strong marks hold up outside the pre-selected pairs too. The 109 answers are saved like any others. A wrong match only costs a full prompt (about $0.0035), because the expert prompt still judges; what matters for the matchmaker is what it misses. Still not shown: real traffic (the cases come from files chosen per expert) and a neutral summary.
+
 Open engineering items (carried over):
 
-- Matchmaker costs in Grafana (user's yes 2026-11-24): the `matches` rows (and the check of task 028) are not in `job_steps`, so `Spent today` leaves them out. To do by the senior right after 028 is merged: a view over `matches`, counted in the money panels.
 
 - 2 cache entries have `expert_fit`, `fit_reason`, `confidence_score` and `case_name_short` all null; `validate_extract` lets an extract with no scoring through. Options: make a missing `expert_fit` a `validate:` error or an `extract_warning`, and redo those 2 (about $0.01 to $0.04). User's call.
 - `LLM_MAX_RETRIES = 0` turns transient OpenRouter failures (2 of 53 calls on 2026-10-08) into failed rows. Retrying connection errors only would usually be free. User's call.

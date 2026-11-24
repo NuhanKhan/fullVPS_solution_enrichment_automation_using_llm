@@ -1,6 +1,8 @@
+import logging
+
 import psycopg
 from psycopg.types.json import Jsonb
-from psycopg_pool import ConnectionPool
+from psycopg_pool import ConnectionPool, PoolTimeout
 
 LOAD_EXTRACT_SQL = (
     "UPDATE extracts SET used_at = now() WHERE expert = %s AND url = %s "
@@ -218,6 +220,21 @@ def save_ocr_text(pool: ConnectionPool, url: str, text: str, cost: float) -> tup
     except psycopg.Error as exc:
         return None, f"db: save OCR text: {exc}"
     return True, None
+
+
+RECORD_TOOL_COST_SQL = "INSERT INTO tool_costs (tool, cost, ok) VALUES (%s, %s, %s)"
+
+
+def record_tool_cost(pool: ConnectionPool, tool: str, cost: float, ok: bool) -> None:
+    """Remember what a paid call outside a run cost. A failure is only logged: the call is already paid."""
+
+    if cost <= 0:
+        return
+    try:
+        with pool.connection() as conn:
+            conn.execute(RECORD_TOOL_COST_SQL, (tool, cost, ok))
+    except (psycopg.Error, PoolTimeout) as exc:
+        logging.warning(f"db: {tool} cost ${cost:.4f} not recorded: {type(exc).__name__}")
 
 
 def save_check_pairs(pool: ConnectionPool, pairs: list[dict], version: str,

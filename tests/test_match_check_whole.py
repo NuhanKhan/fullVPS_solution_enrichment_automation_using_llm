@@ -13,7 +13,7 @@ from enrichment.store import load_check_pairs, save_extract, save_match, save_oc
 
 TEST_DATABASE_URL = os.getenv("TEST_DATABASE_URL")
 
-DROP_TABLES = "DROP TABLE IF EXISTS match_checks, matches, job_steps, jobs, runs, ocr_texts, extracts CASCADE"
+DROP_TABLES = "DROP TABLE IF EXISTS tool_costs, match_checks, matches, job_steps, jobs, runs, ocr_texts, extracts CASCADE"
 
 JUDGE = "expert-judge"      # judged every case, so every case is in the sample
 STRONG = "expert-strong"
@@ -125,6 +125,16 @@ class TestWholeCheck(unittest.TestCase):
         self.assertEqual(self.stored_bands(), stored)
         self.assertEqual(sorted(self.asked), first)
         self.assertIn("6 stored pairs reused", output)
+
+    def test_every_paid_row_is_recorded(self):
+        with self.pool.connection() as conn:
+            conn.execute("DELETE FROM tool_costs")
+
+        self.run_check()
+
+        with self.pool.connection() as conn:
+            rows = conn.execute("SELECT tool, cost::float, ok FROM tool_costs").fetchall()
+        self.assertEqual(rows, [("match check", 0.004, True)] * 6)
 
     def test_dry_run_counts_answered_pairs_and_the_estimate(self):
         self.run_check()

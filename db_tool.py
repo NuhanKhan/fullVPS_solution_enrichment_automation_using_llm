@@ -7,7 +7,7 @@ from psycopg_pool import ConnectionPool
 from enrichment.cache_import import import_cache
 from enrichment.config import CACHE_DIR, GRAFANA_DB_PASSWORD, GRAFANA_READER_ROLE
 from enrichment.db import apply_schema, get_db_pool, list_tables
-from enrichment.grafana_reader import ensure_reader, reader_password
+from enrichment.grafana_reader import GRAFANA_VIEWS, ensure_reader, reader_password
 
 
 def parse_args() -> argparse.Namespace:
@@ -57,7 +57,7 @@ def run_grafana_reader(pool: ConnectionPool, role: str, password_value: str) -> 
         logging.error("grafana-reader: the role was not created")
         sys.exit(1)
     logging.info(f"role {role} is ready: read-only, 15 s statement timeout, 5 connections, "
-                 "select on v_runs, v_jobs and v_steps")
+                 f"select on {', '.join(GRAFANA_VIEWS)}")
 
 
 def main():

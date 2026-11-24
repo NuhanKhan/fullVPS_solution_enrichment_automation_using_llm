@@ -19,7 +19,7 @@ TEST_DATABASE_URL = os.getenv("TEST_DATABASE_URL")
 
 TEST_DB_POOL_SIZE = 2
 
-DROP_TABLES = "DROP TABLE IF EXISTS matches, job_steps, jobs, runs, ocr_texts, extracts CASCADE"
+DROP_TABLES = "DROP TABLE IF EXISTS tool_costs, matches, job_steps, jobs, runs, ocr_texts, extracts CASCADE"
 
 EXPERT_A = "expert-a"
 EXPERT_B = "expert-b"
@@ -437,6 +437,27 @@ class TestRunAiEval(unittest.TestCase):
         joined = "\n".join(logs.output)
         self.assertNotIn("SECRET_SUMMARY_TEXT", joined)
         self.assertNotIn("SECRET_URL", joined)
+
+    def recorded_costs(self) -> list:
+        with self.pool.connection() as conn:
+            return conn.execute("SELECT tool, cost::float, ok FROM tool_costs ORDER BY id").fetchall()
+
+    def test_every_paid_call_is_recorded_once(self):
+        with self.pool.connection() as conn:
+            conn.execute("DELETE FROM tool_costs")
+        cases = sample(2)
+        for _ in range(2):  # the second time both are stored, so nothing is paid
+            run_ai_eval(self.pool, jev_engine(FakeDecisionsSession(jev_answers())), PROFILES, cases, workers=1, max_cost=1.0)
+
+        self.assertEqual(self.recorded_costs(), [("matchmaker jev", 0.0006, True)] * 2)
+
+    def test_failed_paid_call_is_recorded_too(self):
+        with self.pool.connection() as conn:
+            conn.execute("DELETE FROM tool_costs")
+
+        run_ai_eval(self.pool, deepseek_engine(fake_client('{"foo": 1}')), PROFILES, sample(1), workers=1, max_cost=1.0)
+
+        self.assertEqual(self.recorded_costs(), [("matchmaker deepseek", 0.002, False)])
 
     def test_expert_jev_could_not_score_is_in_no_rate_fresh_or_stored(self):
         # expert-a is refused, so the judged strong fit is unknown, not missed

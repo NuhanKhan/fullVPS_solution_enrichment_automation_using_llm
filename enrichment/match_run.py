@@ -13,7 +13,7 @@ from enrichment.match_baseline import MIN_SCORE, TOP, predict
 from enrichment.match_eval import evaluate, format_report
 from enrichment.matchmaker import empty_dropped
 from enrichment.runner import CostGate
-from enrichment.store import load_match, save_match
+from enrichment.store import load_match, record_tool_cost, save_match
 
 MISSES_HEADER = ("case", "expert", "judged_fit", "predicted_fit", "position", "reason", "summary")
 
@@ -151,6 +151,7 @@ def run_cases(pool: ConnectionPool, engine, sample: list[dict],
             started = time.monotonic()
             matches, cost, meta, error = engine.ask(case)
             seconds = time.monotonic() - started
+            record_tool_cost(pool, f"matchmaker {engine.name}", cost, error is None)
 
             if error:
                 with lock:

@@ -25,7 +25,7 @@ DASHBOARD_FILES = {"now.json", "run.json", "complaint.json", "trends.json"}
 
 PROVISIONED_UID = "enrichment"
 
-VIEWS = {"v_runs", "v_jobs", "v_steps"}
+VIEWS = {"v_runs", "v_jobs", "v_steps", "v_spend"}
 
 PINNED_IMAGE = "grafana/grafana:13.2.6"
 
@@ -33,7 +33,7 @@ TEST_DATABASE_URL = os.getenv("TEST_DATABASE_URL")
 
 TEST_DB_POOL_SIZE = 2
 
-DROP_TABLES = "DROP TABLE IF EXISTS job_steps, jobs, runs, ocr_texts, extracts CASCADE"
+DROP_TABLES = "DROP TABLE IF EXISTS tool_costs, job_steps, jobs, runs, ocr_texts, extracts CASCADE"
 
 PASSWORD_LINE = re.compile(r"(?i)\bpassword\s*:\s*(\S.*)$")
 
@@ -234,6 +234,12 @@ class TestDashboardDefaults(unittest.TestCase):
         for panel in all_panels(self.dashboards["trends.json"]):
             if panel["type"] == "timeseries":
                 self.assertEqual(panel["fieldConfig"]["defaults"]["custom"]["drawStyle"], "bars")
+
+    def test_money_panels_of_the_first_screen_count_every_paid_call(self):
+        queries = {panel["title"]: panel["targets"][0]["rawSql"] for panel in all_panels(self.dashboards["now.json"])}
+        for title in ("Spent today (UTC)", "Last 60 min (falls)", "Last paid call"):
+            with self.subTest(title=title):
+                self.assertIn("FROM v_spend", queries[title])
 
     def test_the_hour_panel_says_that_it_falls_by_itself(self):
         titles = [panel["title"] for panel in all_panels(self.dashboards["now.json"])]

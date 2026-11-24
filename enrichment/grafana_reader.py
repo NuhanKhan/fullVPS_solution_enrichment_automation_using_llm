@@ -14,7 +14,7 @@ from enrichment.config import (
     GRAFANA_READER_STATEMENT_TIMEOUT,
 )
 
-GRAFANA_VIEWS = ("v_runs", "v_jobs", "v_steps")
+GRAFANA_VIEWS = ("v_runs", "v_jobs", "v_steps", "v_spend")
 
 READER_PASSWORD_MISSING = "grafana-reader: GRAFANA_DB_PASSWORD is not set in .env"
 

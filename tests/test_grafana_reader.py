@@ -21,11 +21,11 @@ TEST_ROLE = "grafana_reader_test"
 FIRST_PASSWORD = "first-reader-password"
 SECOND_PASSWORD = "second-reader-password"
 
-DROP_TABLES = "DROP TABLE IF EXISTS matches, job_steps, jobs, runs, ocr_texts, extracts CASCADE"
+DROP_TABLES = "DROP TABLE IF EXISTS tool_costs, matches, job_steps, jobs, runs, ocr_texts, extracts CASCADE"
 
-TABLES = ["runs", "jobs", "job_steps", "extracts", "ocr_texts", "matches"]
+TABLES = ["runs", "jobs", "job_steps", "extracts", "ocr_texts", "matches", "tool_costs"]
 
-VIEWS = ["v_runs", "v_jobs", "v_steps"]
+VIEWS = ["v_runs", "v_jobs", "v_steps", "v_spend"]
 
 ROLE_CONNECTION_LIMIT = 5
 
@@ -160,7 +160,7 @@ class TestGrafanaReader(unittest.TestCase):
     def test_role_that_could_read_only_one_view_gets_only_that_one_back(self):
         ensure_reader(self.pool, TEST_ROLE, FIRST_PASSWORD)
         with self.pool.connection() as conn:
-            conn.execute(sql.SQL("REVOKE SELECT ON v_jobs, v_steps FROM {}").format(sql.Identifier(TEST_ROLE)))
+            conn.execute(sql.SQL("REVOKE SELECT ON v_jobs, v_steps, v_spend FROM {}").format(sql.Identifier(TEST_ROLE)))
 
         apply_schema(self.pool)
 

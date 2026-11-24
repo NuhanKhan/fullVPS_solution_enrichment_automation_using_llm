@@ -39,6 +39,7 @@ from enrichment.store import (
     load_check_pairs,
     load_usable_urls,
     peek_extract,
+    record_tool_cost,
     save_check_pairs,
 )
 
@@ -192,6 +193,7 @@ def run_checks(pool: ConnectionPool, mistral_client, openrouter_client, pairs: l
             )
             failed = row_failed(output_rows)
             error = row_error(output_rows)
+            record_tool_cost(pool, "match check", cost, not failed)
 
             with lock:
                 state["asked"] += 1

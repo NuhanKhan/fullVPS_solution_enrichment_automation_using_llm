@@ -22,7 +22,7 @@ DROP_TABLES = (
 SCHEMA_TABLES = {
     "extracts", "ocr_texts", "matches", "match_checks", "runs", "jobs", "job_steps",
     "smartlead_campaigns", "smartlead_categories", "smartlead_leads",
-    "smartlead_emails", "smartlead_progress",
+    "smartlead_emails", "smartlead_progress", "tool_costs",
 }
 
 # The schema before job_steps and jobs.attempts existed. A real database still has these tables.
@@ -198,7 +198,7 @@ class TestApplySchema(unittest.TestCase):
         self.assertEqual(tables, [
             "extracts", "job_steps", "jobs", "match_checks", "matches", "ocr_texts", "runs",
             "smartlead_campaigns", "smartlead_categories", "smartlead_emails",
-            "smartlead_leads", "smartlead_progress",
+            "smartlead_leads", "smartlead_progress", "tool_costs",
         ])
 
 
