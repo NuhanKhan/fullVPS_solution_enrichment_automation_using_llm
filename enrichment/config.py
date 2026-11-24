@@ -65,7 +65,12 @@ MATCH_MODEL = EXTRACT_MODEL
 MATCH_MAX_TOKENS = 8000
 MATCH_MAX_MATCHES = 8
 ESTIMATED_COST_PER_MATCH = 0.002
+ESTIMATED_COST_PER_MATCH_ROW = 0.025  # a whole complaint nobody read yet: reading, match, about 3 prompts, its share of OCR and lookups. Not measured yet
 MATCH_MISSES_PATTERN = "output/match_misses_{engine}.csv"
+
+# A match run has no expert file: the name it stores in runs.expert, so a resume and an export
+# know it is a match run. The reader and Jev choose the experts, and their prompts are run.
+MATCH_RUN_EXPERT = "match"
 
 # Checking the pairs nobody has judged. A pair is a saved Jev probability for an expert the answer
 # key never judged. The bands are strong, possible and below the fit threshold; below still needs

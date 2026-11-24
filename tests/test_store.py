@@ -10,10 +10,15 @@ from enrichment.db import apply_schema
 from enrichment.store import (
     load_extract,
     load_extracts_of_url,
+    load_extracts_of_urls,
+    load_matches_of_urls,
     load_ocr_text,
+    load_readings_of_urls,
     peek_extract,
     save_extract,
+    save_match,
     save_ocr_text,
+    save_reading,
 )
 
 TEST_DATABASE_URL = os.getenv("TEST_DATABASE_URL")
@@ -243,3 +248,95 @@ class TestLoadExtractsOfUrl(unittest.TestCase):
 
         self.assertIsNone(error)
         self.assertEqual(rows, [])
+
+
+@unittest.skipUnless(TEST_DATABASE_URL, "TEST_DATABASE_URL is not set")
+class TestBulkStore(unittest.TestCase):
+    """The reads the match plan uses: one query for every selected link, never one per row."""
+
+    def setUp(self):
+        self.pool = ConnectionPool(TEST_DATABASE_URL, min_size=1, max_size=TEST_DB_POOL_SIZE, open=False)
+        self.pool.open()
+        self.pool.wait()
+        with self.pool.connection() as conn:
+            conn.execute(DROP_TABLES)
+        self.assertIsNone(apply_schema(self.pool)[1])
+
+    def tearDown(self):
+        self.pool.close()
+
+    def save_reading_entry(self, url: str, version: str = "reader-v1") -> None:
+        saved, error = save_reading(self.pool, {
+            "url": url, "version": version, "reading": {"summary": f"summary {url}"},
+        })
+        self.assertIsNone(error)
+        self.assertTrue(saved)
+
+    def save_match_entry(self, url: str, version: str = "match-v1") -> None:
+        saved, error = save_match(self.pool, {
+            "url": url, "version": version, "matches": [], "dropped": {},
+            "raw": {"scores": {}, "unknown": []},
+        })
+        self.assertIsNone(error)
+        self.assertTrue(saved)
+
+    def test_readings_of_urls_come_back_by_url_once(self):
+        self.save_reading_entry(URL)
+        self.save_reading_entry(OTHER_URL)
+
+        found, error = load_readings_of_urls(self.pool, [URL, OTHER_URL, "https://example.com/c.pdf"],
+                                             "reader-v1")
+
+        self.assertIsNone(error)
+        self.assertEqual(set(found), {URL, OTHER_URL})
+        self.assertEqual(found[URL]["reading"], {"summary": f"summary {URL}"})
+
+    def test_reading_of_another_version_is_left_out(self):
+        self.save_reading_entry(URL, version="reader-v1")
+
+        found, error = load_readings_of_urls(self.pool, [URL], "reader-v2")
+
+        self.assertIsNone(error)
+        self.assertEqual(found, {})
+
+    def test_matches_of_urls_come_back_by_url(self):
+        self.save_match_entry(URL)
+
+        found, error = load_matches_of_urls(self.pool, [URL, OTHER_URL], "match-v1")
+
+        self.assertIsNone(error)
+        self.assertEqual(set(found), {URL})
+        self.assertEqual(found[URL]["raw"], {"scores": {}, "unknown": []})
+
+    def test_extracts_of_urls_hold_every_expert_of_the_link(self):
+        self.assertIsNone(save_extract(self.pool, extract_entry())[1])
+        self.assertIsNone(save_extract(self.pool, extract_entry(expert=OTHER_EXPERT))[1])
+        self.assertIsNone(save_extract(self.pool, extract_entry(url=OTHER_URL))[1])
+
+        found, error = load_extracts_of_urls(self.pool, [URL])
+
+        self.assertIsNone(error)
+        self.assertEqual(set(found), {URL})
+        self.assertEqual({entry["expert"] for entry in found[URL]}, {EXPERT, OTHER_EXPERT})
+
+    def test_spaces_around_the_links_are_ignored(self):
+        save_extract(self.pool, extract_entry())
+
+        rows, error = load_extracts_of_urls(self.pool, [f" {URL} "])
+
+        self.assertIsNone(error)
+        self.assertEqual(list(rows), [URL])
+
+    def test_links_without_entries_are_a_miss_not_an_error(self):
+        found, error = load_readings_of_urls(self.pool, [URL], "reader-v1")
+        matches, match_error = load_matches_of_urls(self.pool, [URL], "match-v1")
+        extracts, extract_error = load_extracts_of_urls(self.pool, [URL])
+
+        self.assertEqual((found, error), ({}, None))
+        self.assertEqual((matches, match_error), ({}, None))
+        self.assertEqual((extracts, extract_error), ({}, None))
+
+    def test_an_empty_selection_asks_the_database_nothing_wrong(self):
+        found, error = load_extracts_of_urls(self.pool, [])
+
+        self.assertEqual((found, error), ({}, None))

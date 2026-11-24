@@ -21,6 +21,7 @@ from enrichment.job_queue import (
 from enrichment.pipeline import resume_run
 from enrichment.run_lock import acquire_run_lock, release_run_lock
 from enrichment.runner import CostGate, run_workers
+from enrichment.steps import StepRecorder, now_utc
 from enrichment.store import load_extract, load_ocr_text, save_extract
 
 TEST_DATABASE_URL = os.getenv("TEST_DATABASE_URL")
@@ -183,7 +184,8 @@ def cached_entry(row: dict, extract: dict | None = None) -> dict:
 
 
 @unittest.skipUnless(TEST_DATABASE_URL, "TEST_DATABASE_URL is not set")
-class TestRunWorkers(unittest.TestCase):
+class RunWorkersTestCase(unittest.TestCase):
+    """The set-up and helpers. It holds no test, so a class that uses it does not run them twice."""
 
     def setUp(self):
         self.pool = ConnectionPool(TEST_DATABASE_URL, min_size=1, max_size=TEST_DB_POOL_SIZE, open=False)
@@ -242,6 +244,10 @@ class TestRunWorkers(unittest.TestCase):
         output, error = run_output(self.pool, run_id)
         self.assertIsNone(error)
         return [row["row_index"] for row in output]
+
+
+@unittest.skipUnless(TEST_DATABASE_URL, "TEST_DATABASE_URL is not set")
+class TestRunWorkers(RunWorkersTestCase):
 
     def test_twenty_rows_with_five_workers_are_each_processed_once(self):
         rows = make_rows(20)
@@ -684,3 +690,161 @@ class TestRunWorkers(unittest.TestCase):
         self.assertEqual(len(names), 2)
         for name in names:
             self.assertTrue(name.startswith(f"run{run_id}"))
+
+
+@unittest.skipUnless(TEST_DATABASE_URL, "TEST_DATABASE_URL is not set")
+class TestRowWorkerFactory(RunWorkersTestCase):
+    """A run whose row function is built once per worker thread, as a match run needs."""
+
+    def test_row_worker_is_made_once_per_thread(self):
+        rows = make_rows(9)
+        run_id = self.make_run(rows)
+        made = []
+
+        def make_row_worker():
+            made.append(threading.get_ident())
+            return lambda input_row, steps: ([{"row_index": input_row["row_index"]}], 0.0)
+
+        summary, error = run_workers(
+            self.pool, None, FakeOpenRouter(), None, EXPERT, run_id, 3,
+            lookup_enabled=False, redo_changed=False, max_cost=None,
+            make_row_worker=make_row_worker,
+        )
+
+        self.assertIsNone(error)
+        self.assertEqual(len(made), 3)
+        self.assertEqual(len(set(made)), 3)
+        self.assertEqual(summary["processed"], 9)
+
+    def test_row_worker_gets_the_row_and_the_steps(self):
+        rows = make_rows(1)
+        run_id = self.make_run(rows)
+        seen = []
+
+        def make_row_worker():
+            def row_worker(input_row, steps):
+                seen.append((input_row, steps))
+                return ([{"row_index": input_row["row_index"]}], 0.0)
+            return row_worker
+
+        _summary, error = run_workers(
+            self.pool, None, FakeOpenRouter(), None, EXPERT, run_id, 1,
+            lookup_enabled=False, redo_changed=False, max_cost=None,
+            make_row_worker=make_row_worker,
+        )
+
+        self.assertIsNone(error)
+        self.assertEqual(len(seen), 1)
+        input_row, steps = seen[0]
+        self.assertEqual(input_row["Complaint Link"], "https://example.com/2.pdf")
+        self.assertEqual(input_row["row_index"], 2)
+        self.assertIsInstance(steps, StepRecorder)
+        self.assertEqual(self.job_rows(run_id)[0][1], "done")
+
+    def test_row_worker_that_cannot_be_made_does_not_lose_jobs(self):
+        rows = make_rows(3)
+        run_id = self.make_run(rows)
+
+        def make_row_worker():
+            raise RuntimeError("cannot build the row worker")
+
+        with self.assertLogs(level="ERROR") as captured:
+            summary, error = run_workers(
+                self.pool, None, FakeOpenRouter(), None, EXPERT, run_id, 1,
+                lookup_enabled=False, redo_changed=False, max_cost=None,
+                make_row_worker=make_row_worker,
+            )
+
+        self.assertIsNone(error)
+        self.assertEqual(summary["jobs_left"], 3)
+        self.assertEqual([job[1] for job in self.job_rows(run_id)], ["queued", "queued", "queued"])
+        self.assertEqual(self.run_status(run_id), "stopped")
+        self.assertIn("cannot build the row worker", "\n".join(captured.output))
+
+    def test_one_failed_expert_fails_the_job(self):
+        rows = make_rows(1)
+        run_id = self.make_run(rows)
+
+        def make_row_worker():
+            def row_worker(input_row, steps):
+                return ([
+                    {"row_index": input_row["row_index"], "download_error": "", "extract_error": ""},
+                    {"row_index": input_row["row_index"], "download_error": "",
+                     "extract_error": "validate: expert_fit is missing"},
+                ], 0.0)
+            return row_worker
+
+        summary, error = run_workers(
+            self.pool, None, FakeOpenRouter(), None, EXPERT, run_id, 1,
+            lookup_enabled=False, redo_changed=False, max_cost=None,
+            make_row_worker=make_row_worker,
+        )
+
+        self.assertIsNone(error)
+        self.assertEqual(summary["failed"], 1)
+        self.assertEqual(self.run_status(run_id), "finished")
+        self.assertEqual(self.job_rows(run_id)[0][4], "validate: expert_fit is missing")
+
+    def test_a_crash_after_a_paid_step_counts_what_was_paid(self):
+        # Otherwise a bug that crashes after the paid call could spend past the limit, unseen.
+        rows = make_rows(3)
+        run_id = self.make_run(rows)
+
+        def make_row_worker():
+            def row_worker(input_row, steps):
+                steps.record("read", "ok", now_utc(), 5, 0.3, "")
+                steps.record("match", "ok", now_utc(), 5, 0.2, "")
+                raise RuntimeError("a bug after the paid calls")
+            return row_worker
+
+        summary, error = run_workers(
+            self.pool, None, FakeOpenRouter(), None, EXPERT, run_id, 1,
+            lookup_enabled=False, redo_changed=False, max_cost=0.9,
+            make_row_worker=make_row_worker,
+        )
+
+        self.assertIsNone(error)
+        self.assertEqual(summary["processed"], 2)
+        self.assertEqual(summary["jobs_left"], 1)
+        self.assertAlmostEqual(summary["cost_usd"], 1.0)
+        self.assertEqual([float(job[3]) for job in self.job_rows(run_id)], [0.5, 0.5, 0.0])
+
+    def test_a_crash_counts_only_its_own_steps(self):
+        rows = make_rows(2)
+        run_id = self.make_run(rows)
+
+        def make_row_worker():
+            def row_worker(input_row, steps):
+                steps.record("read", "ok", now_utc(), 5, 0.3, "")
+                if input_row["row_index"] == 3:
+                    raise RuntimeError("a bug")
+                return ([{"row_index": input_row["row_index"]}], 0.3)
+            return row_worker
+
+        summary, error = run_workers(
+            self.pool, None, FakeOpenRouter(), None, EXPERT, run_id, 1,
+            lookup_enabled=False, redo_changed=False, max_cost=None,
+            make_row_worker=make_row_worker,
+        )
+
+        self.assertIsNone(error)
+        self.assertAlmostEqual(summary["cost_usd"], 0.6)
+
+    def test_cost_limit_stops_a_match_run(self):
+        rows = make_rows(4)
+        run_id = self.make_run(rows)
+
+        def make_row_worker():
+            return lambda input_row, steps: ([{"row_index": input_row["row_index"]}], 0.5)
+
+        summary, error = run_workers(
+            self.pool, None, FakeOpenRouter(), None, EXPERT, run_id, 1,
+            lookup_enabled=False, redo_changed=False, max_cost=0.5,
+            make_row_worker=make_row_worker,
+        )
+
+        self.assertIsNone(error)
+        self.assertEqual(summary["processed"], 1)
+        self.assertEqual(summary["jobs_left"], 3)
+        self.assertTrue(summary["stopped_early"])
+        self.assertEqual(self.run_status(run_id), "stopped")

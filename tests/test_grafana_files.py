@@ -25,7 +25,7 @@ DASHBOARD_FILES = {"now.json", "run.json", "complaint.json", "trends.json"}
 
 PROVISIONED_UID = "enrichment"
 
-VIEWS = {"v_runs", "v_jobs", "v_steps", "v_spend"}
+VIEWS = {"v_runs", "v_jobs", "v_steps", "v_spend", "v_job_experts"}
 
 PINNED_IMAGE = "grafana/grafana:13.2.6"
 
@@ -275,6 +275,43 @@ class TestDashboardDefaults(unittest.TestCase):
         self.assertIn("ORDER BY run_id DESC", panels[0]["targets"][0]["rawSql"])
         self.assertIn("/d/run?var-run=", json.dumps(panels[0]))
 
+    def panel_named(self, dashboard_name: str, title: str) -> dict:
+        panels = [panel for panel in all_panels(self.dashboards[dashboard_name])
+                  if panel["title"] == title]
+        self.assertEqual(len(panels), 1, title)
+        return panels[0]
+
+    def test_run_screen_lists_the_experts_of_a_run(self):
+        panel = self.panel_named("run.json", "Experts of this run")
+        sql = panel["targets"][0]["rawSql"]
+
+        self.assertIn("FROM v_job_experts", sql)
+        self.assertIn("GROUP BY expert", sql)
+        for part in ("complaints", "strong_fit", "possible_fit", "not_fit", "failed"):
+            self.assertIn(part, sql)
+
+    def test_complaint_screen_lists_the_experts_in_rank_order(self):
+        panel = self.panel_named("complaint.json", "Experts asked")
+        sql = panel["targets"][0]["rawSql"]
+
+        self.assertIn("FROM v_job_experts", sql)
+        self.assertIn("row_index = ${row}", sql)
+        self.assertIn("ORDER BY", sql)
+        self.assertIn("match_rank", sql)
+
+    def test_trends_reads_fit_labels_from_the_expert_view(self):
+        panel = self.panel_named("trends.json", "Fit labels per expert")
+        sql = panel["targets"][0]["rawSql"]
+
+        self.assertIn("FROM v_job_experts", sql)
+        self.assertIn("expert_fit", sql)
+        self.assertIn("expert <> ''", sql)
+
+    def test_match_tables_say_what_an_empty_cell_means(self):
+        sql = self.panel_named("complaint.json", "Experts asked")["targets"][0]["rawSql"]
+
+        self.assertIn("'-'", sql)
+
     def test_complaint_steps_table_shows_provider_and_tokens(self):
         panel = next(panel for panel in all_panels(self.dashboards["complaint.json"])
                      if panel["title"] == "Steps")
@@ -408,6 +445,48 @@ class TestDashboardDefaultsOnData(unittest.TestCase):
         self.add_step(run_id, "extract", "failed", detail="llm: empty reply")
 
         self.assertEqual(self.rows(self.now_panel("Failed, last 60 min")), [(1,)])
+
+    def test_match_panels_count_each_expert_of_the_run(self):
+        with self.pool.connection() as conn:
+            run_id = conn.execute(
+                "INSERT INTO runs (expert, status) VALUES ('match', 'finished') RETURNING id"
+            ).fetchone()[0]
+            first = [
+                {"expert": "expert-a", "match_rank": "1", "match_percent": 92,
+                 "expert_fit": "strong_fit", "extract_error": ""},
+                {"expert": "expert-a", "match_rank": "1", "match_percent": 92,
+                 "expert_fit": "strong_fit", "extract_error": ""},
+                {"expert": "expert-b", "match_rank": "2", "match_percent": 61,
+                 "expert_fit": "possible_fit", "extract_error": ""},
+                {"expert": "expert-apart", "match_rank": "apart", "match_percent": 40,
+                 "expert_fit": "not_fit", "extract_error": ""},
+            ]
+            second = [
+                {"expert": "expert-a", "match_rank": "1", "match_percent": 90,
+                 "expert_fit": "strong_fit", "extract_error": "validate: expert_fit is missing"},
+            ]
+            conn.execute("INSERT INTO jobs (run_id, row_index, status, output_rows, input_row) "
+                         "VALUES (%s, 2, 'done', %s, '{}')", (run_id, json.dumps(first)))
+            conn.execute("INSERT INTO jobs (run_id, row_index, status, output_rows, input_row) "
+                         "VALUES (%s, 3, 'done', %s, '{}')", (run_id, json.dumps(second)))
+
+        run_panel = next(panel for panel in all_panels(self.dashboards["run.json"])
+                         if panel["title"] == "Experts of this run")
+        run_rows = {row[0]: row[1:] for row in self.rows(
+            substituted_sql(run_panel["targets"][0]["rawSql"]).replace("WHERE run_id = 0", f"WHERE run_id = {run_id}")
+        )}
+        complaint_panel = next(panel for panel in all_panels(self.dashboards["complaint.json"])
+                               if panel["title"] == "Experts asked")
+        complaint_sql = substituted_sql(complaint_panel["targets"][0]["rawSql"])
+        complaint_sql = complaint_sql.replace("run_id = 0", f"run_id = {run_id}")
+        complaint_sql = complaint_sql.replace("row_index = 0", "row_index = 2")
+        asked = self.rows(complaint_sql)
+
+        self.assertEqual(run_rows["expert-a"], (2, 2, 0, 0, 1))
+        self.assertEqual(run_rows["expert-apart"], (1, 0, 0, 1, 0))
+        self.assertEqual(run_rows["expert-b"], (1, 0, 1, 0, 0))
+        self.assertEqual([row[1] for row in asked], ["expert-a", "expert-b", "expert-apart"])
+        self.assertEqual([row[0] for row in asked], ["1", "2", "apart"])
 
     def test_provider_table_runs_and_groups(self):
         run_id = self.add_run("strong_fit")

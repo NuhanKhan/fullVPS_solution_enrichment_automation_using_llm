@@ -6,6 +6,7 @@ from unittest.mock import patch
 
 from psycopg_pool import ConnectionPool
 
+from enrichment.config import MATCH_RUN_EXPERT
 from enrichment.db import apply_schema
 from enrichment.job_queue import add_jobs, claim_job, create_run, finish_job, finish_run
 from main import export_after_run, finish_resumed_run, parse_args, resume_existing_run
@@ -92,6 +93,22 @@ class TestResumeDispatch(unittest.TestCase):
         self.assertEqual(summary, {"run_id": 3})
         plain.assert_called_once()
         board_resume.assert_not_called()
+
+    def test_resume_of_a_match_run_takes_the_match_path(self):
+        run = {"id": 3, "expert": MATCH_RUN_EXPERT,
+               "settings": {"lookup_enabled": False, "prompt_change": "stop"}}
+
+        with patch("main.get_run", return_value=(run, None)), \
+                patch("main.resume_run") as plain, \
+                patch("main.resume_match_run", return_value=({"run_id": 3}, None)) as match:
+            summary, error = resume_existing_run("pool", "service", "mistral", "openrouter", 3, "x", 4, 2.5,
+                                                 "output", lock_connection="lock")
+
+        self.assertIsNone(error)
+        self.assertEqual(summary, {"run_id": 3})
+        plain.assert_not_called()
+        self.assertEqual(match.call_args.args, ("pool", "mistral", "openrouter", 3, "x", 4, 2.5))
+        self.assertEqual(match.call_args.kwargs, {"lock_connection": "lock"})
 
     def test_board_run_resumes_with_its_board_row(self):
         board_row = {"sheet_id": "board", "tab": "Week", "row_index": 2, "expert_label": "label"}
@@ -369,3 +386,84 @@ class TestRetryFailedOption(unittest.TestCase):
             run_main()
 
         self.assertEqual(raised.exception.code, 1)
+
+
+class TestMatchOption(unittest.TestCase):
+
+    SHEET_LINK = "https://docs.google.com/spreadsheets/d/match-sheet/edit"
+    BOARD_LINK = "https://docs.google.com/spreadsheets/d/board-sheet/edit"
+
+    def parse(self, argv: list[str]) -> SimpleNamespace:
+        with patch("sys.argv", ["main.py"] + argv):
+            return parse_args()
+
+    def test_match_needs_a_link(self):
+        with self.assertRaises(SystemExit):
+            self.parse(["--match"])
+
+    def test_match_and_expert_do_not_go_together(self):
+        self.assertEqual(self.parse(["--match", "--link", self.SHEET_LINK, "--max-cost", "5"]).match, True)
+        extra_args = [
+            ["--expert", EXPERT],
+            ["--board", self.BOARD_LINK],
+            ["--resume", "3"],
+            ["--retry-failed", "3"],
+            ["--export", "3"],
+        ]
+        for extra in extra_args:
+            with self.subTest(extra=extra), self.assertRaises(SystemExit):
+                self.parse(["--match", "--link", self.SHEET_LINK, "--max-cost", "5"] + extra)
+
+    def test_rows_is_not_a_match_option(self):
+        with self.assertRaises(SystemExit):
+            self.parse(["--match", "--link", self.SHEET_LINK, "--max-cost", "5", "--rows", "2"])
+
+    def test_paid_match_run_needs_a_limit(self):
+        with self.assertRaises(SystemExit):
+            self.parse(["--match", "--link", self.SHEET_LINK])
+
+        args = self.parse(["--match", "--link", self.SHEET_LINK, "--max-cost", "5"])
+        self.assertEqual(args.max_cost, 5.0)
+        dry = self.parse(["--match", "--link", self.SHEET_LINK, "--dry-run"])
+        self.assertTrue(dry.dry_run)
+
+    def test_every_option_reaches_the_match_run_and_it_is_exported(self):
+        argv = ["main.py", "--match", "--link", self.SHEET_LINK, "--input-tab", "In", "--output-tab", "Out",
+                "--start-row", "5", "--limit", "50", "--no-email-lookup", "--keep-old", "--max-cost", "2.5",
+                "--workers", "4"]
+        pool = SimpleNamespace(close=lambda: None)
+
+        with patch("sys.argv", argv), \
+                patch("main.get_db_pool", return_value=pool), \
+                patch("main.get_service", return_value="service"), \
+                patch("main.get_mistral_client", return_value="mistral"), \
+                patch("main.get_openrouter_client", return_value="openrouter"), \
+                patch("main.run_match_pipeline", return_value=({"run_id": 7, "jobs_left": 0}, None)) as match, \
+                patch("main.export_run", return_value=({"rows": 1, "csv_path": "x", "tab": "Out"}, None)) as export:
+            run_main()
+
+        self.assertEqual(match.call_args.args, (
+            pool, "service", "mistral", "openrouter", self.SHEET_LINK, "In", "Out", 5, 50, False, "keep", False,
+            2.5, 4,
+        ))
+        self.assertEqual(export.call_args.args[2], 7)
+
+    def test_match_dry_run_builds_no_client(self):
+        argv = ["main.py", "--match", "--link", self.SHEET_LINK, "--dry-run"]
+        pool = SimpleNamespace(close=lambda: None)
+
+        with patch("sys.argv", argv), \
+                patch("main.get_db_pool", return_value=pool), \
+                patch("main.get_service", return_value=object()), \
+                patch("main.get_mistral_client") as mistral, \
+                patch("main.get_openrouter_client") as openrouter, \
+                patch("main.run_match_pipeline", return_value=({"dry_run": True}, None)) as match:
+            run_main()
+
+        mistral.assert_not_called()
+        openrouter.assert_not_called()
+        match.assert_called_once()
+        self.assertEqual(match.call_args.args[4], self.SHEET_LINK)
+        self.assertIs(match.call_args.args[11], True)
+        self.assertIsNone(match.call_args.args[2])
+        self.assertIsNone(match.call_args.args[3])

@@ -44,7 +44,9 @@ def run_workers(pool: ConnectionPool, mistral_client: Mistral, openrouter_client
                 expert: str, run_id: int, workers: int, lookup_enabled: bool, redo_changed: bool,
                 max_cost: float | None, on_progress: Callable[[int, int], None] | None = None,
                 gate: CostGate | None = None,
-                lock_connection: psycopg.Connection | None = None) -> tuple[dict | None, str | None]:
+                lock_connection: psycopg.Connection | None = None,
+                make_row_worker: Callable[[], Callable[[dict, object], tuple[list[dict], float]]] | None = None
+                ) -> tuple[dict | None, str | None]:
     """Process the queued jobs of a run with `workers` threads.
 
     Each worker claims one job at a time, runs pipeline.process_row on its input row, and finishes the job.
@@ -60,6 +62,12 @@ def run_workers(pool: ConnectionPool, mistral_client: Mistral, openrouter_client
     is called after every finished job with (all done jobs of the run, total jobs) and is behind no lock
     of ours: the caller decides how often to write. On a resume the done count starts from the jobs that
     were already finished, not from this session's work.
+
+    make_row_worker, when given, is called once at the start of each worker thread and returns the
+    function that processes one row. A match run needs it because a requests.Session is not thread
+    safe, so every thread builds its own Jev session and engine. Without it, the row is processed by
+    pipeline.process_row as before. A factory that raises ends that thread before it claims a job, so
+    no job is lost: the jobs stay queued and the run ends stopped.
 
     Returns (summary, None) or (None, error) when the database fails or another process holds the run.
     """
@@ -107,9 +115,10 @@ def run_workers(pool: ConnectionPool, mistral_client: Mistral, openrouter_client
                     state["warnings"] += 1
                 return state["processed"], state["spent"]
 
-        def count_worker_error() -> int:
+        def count_worker_error(cost: float) -> int:
             with lock:
                 state["in_flight"] -= 1
+                state["spent"] += cost
                 state["processed"] += 1
                 state["failed"] += 1
                 return state["processed"]
@@ -121,7 +130,22 @@ def run_workers(pool: ConnectionPool, mistral_client: Mistral, openrouter_client
             if on_progress is not None:
                 on_progress(done, total_jobs)
 
+        def default_row_worker(input_row: dict, steps) -> tuple[list[dict], float]:
+            return pipeline.process_row(
+                pool, mistral_client, openrouter_client, prompts, expert,
+                input_row, lookup_enabled, redo_changed, steps=steps,
+            )
+
         def worker() -> None:
+            if make_row_worker is None:
+                row_worker = default_row_worker
+            else:
+                try:
+                    row_worker = make_row_worker()
+                except Exception:
+                    logging.exception(f"run {run_id}: the row worker could not be made, this worker stops")
+                    return
+
             while True:
                 if not reserve_job():
                     return
@@ -139,17 +163,15 @@ def run_workers(pool: ConnectionPool, mistral_client: Mistral, openrouter_client
                 row_index = job["row_index"]
                 recorder = StepRecorder(pool, job["run_id"], job["id"], job["attempt"])
                 try:
-                    output_rows, cost = pipeline.process_row(
-                        pool, mistral_client, openrouter_client, prompts, expert,
-                        job["input_row"], lookup_enabled, redo_changed, steps=recorder,
-                    )
+                    output_rows, cost = row_worker(job["input_row"], recorder)
                 # One buggy row must not stop the other workers.
                 except Exception:
                     logging.exception(f"row {row_index}: worker failed: {job['input_row']}")
-                    _, finish_error = finish_job(pool, job["id"], None, 0.0, "worker: row failed")
+                    _, finish_error = finish_job(pool, job["id"], None, recorder.spent, "worker: row failed")
                     if finish_error:
                         logging.error(f"row {row_index}: {finish_error}")
-                    processed = count_worker_error()
+                    processed = count_worker_error(recorder.spent)
+                    gate.add(recorder.spent)
                     with lock:
                         spent = state["spent"]
                     report_progress(processed, spent)
