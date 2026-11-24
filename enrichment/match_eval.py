@@ -1,3 +1,5 @@
+from collections.abc import Container
+
 RATE_NAMES = (
     "strong_found",
     "possible_found",
@@ -21,7 +23,7 @@ def empty_stats() -> dict:
     return stats
 
 
-def find_position(predictions: list[dict], expert: str, apart: tuple = (),
+def find_position(predictions: list[dict], expert: str, apart: Container = (),
                   skip_apart: bool = False) -> int | None:
     """Where the expert appears in a case's ranked predictions, best first, or None.
 
@@ -72,7 +74,7 @@ def add_prediction(stats: dict, judged_fit: str, predicted_fit: str, position: i
 
 
 def evaluate(cases: list[dict], predictions: dict[str, list[dict]],
-             unknown: dict[str, list[str]] | None = None, apart: tuple = ()) -> dict:
+             unknown: dict[str, list[str]] | None = None, apart: Container = ()) -> dict:
     """Score predictions against the judged answer key, overall and per expert.
 
     Only (case, expert) pairs that were judged count in a rate. A prediction for an expert who was

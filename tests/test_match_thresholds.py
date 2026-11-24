@@ -81,7 +81,7 @@ class TestThresholdTable(unittest.TestCase):
             "unknown": [],
         }}
 
-        with patch("enrichment.match_thresholds.MATCH_APART", ("expert-x",)):
+        with patch("enrichment.match_thresholds.MATCH_APART", {"expert-x": 0.5}):
             table = threshold_table([case(url)], entries, max_matches=1)
 
         row = next(row for row in table["rows"] if row["fit"] == 0.5 and row["strong"] == 0.5)

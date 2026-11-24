@@ -23,6 +23,7 @@ from enrichment.config import (
     JEV_MAX_MATCHES,
     JEV_MODEL,
     JEV_STRONG_THRESHOLD,
+    MATCH_FROM_READING,
     MATCH_RUN_EXPERT,
     NON_PDF_HOSTS,
     OPENROUTER_API_KEY,
@@ -196,6 +197,8 @@ def match_plan(pool: ConnectionPool, selected: list[dict], setup: dict, prompt_c
         for entry in extracts.get(url, []):
             saved[entry["expert"]] = entry
         for expert in experts_to_ask(predictions):
+            if expert in MATCH_FROM_READING:
+                continue
             prompts = setup["prompts_by_expert"][expert]
             entry = saved.get(expert)
             if entry is None or fit_is_missing(entry.get("extract") or {}, prompts["fit_field"]):
@@ -211,6 +214,8 @@ def match_plan(pool: ConnectionPool, selected: list[dict], setup: dict, prompt_c
     older_prompts = 0
     for entries in extracts.values():
         for entry in entries:
+            if entry["expert"] in MATCH_FROM_READING:
+                continue
             prompts = setup["prompts_by_expert"].get(entry["expert"])
             if prompts is None:
                 continue

@@ -176,7 +176,7 @@ class TestCompareEngines(unittest.TestCase):
                       "unknown": []}
         save_match(self.pool, jev)
 
-        with patch("enrichment.match_compare.MATCH_APART", (EXPERT_X,)):
+        with patch("enrichment.match_compare.MATCH_APART", {EXPERT_X: 0.5}):
             result, error = compare_engines(
                 self.pool, cases, self.deepseek_version, self.jev_version, PROFILES,
                 0.5, 0.5, JEV_MAX_MATCHES,
@@ -185,6 +185,26 @@ class TestCompareEngines(unittest.TestCase):
         self.assertIsNone(error)
         self.assertEqual(result["deepseek"]["overall"]["rank_first"]["count"], 1)
         self.assertEqual(result["jev"]["overall"]["rank_first"]["count"], 1)
+
+    def test_compare_uses_the_own_cutoff_of_an_apart_expert(self):
+        cases = sample(1)
+        url = cases[0]["url"]
+        save_match(self.pool, deepseek_entry(url, self.deepseek_version))
+        jev = jev_entry(url, self.jev_version)
+        jev["raw"] = {"scores": {EXPERT_X: [0.1, 0.1, 0.8], EXPERT_A: [0.1, 0.2, 0.7]},
+                      "unknown": []}
+        save_match(self.pool, jev)
+
+        for cutoff, expected in ((0.5, 2.0), (0.95, 1.0)):
+            with self.subTest(cutoff=cutoff), \
+                    patch("enrichment.match_compare.MATCH_APART", {EXPERT_X: cutoff}):
+                result, error = compare_engines(
+                    self.pool, cases, self.deepseek_version, self.jev_version, PROFILES,
+                    0.5, 0.5, JEV_MAX_MATCHES,
+                )
+
+                self.assertIsNone(error)
+                self.assertEqual(result["jev"]["overall"]["average_predictions"], expected)
 
     def test_compare_and_thresholds_call_nothing(self):
         cases = sample(2)

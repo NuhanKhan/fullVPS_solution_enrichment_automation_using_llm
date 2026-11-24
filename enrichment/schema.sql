@@ -60,6 +60,22 @@ CREATE TABLE IF NOT EXISTS readings (
     PRIMARY KEY (url, version)
 );
 
+-- The email answers of rows written from the reading, one per complaint and attorney. Such a row
+-- writes nothing to extracts, so a lookup would be paid again without a place of its own. The two
+-- names are the two parts of email_lookup.name_key, in two columns: joined into one text, a name
+-- with a space inside ("smith jr.") could not be taken apart again.
+CREATE TABLE IF NOT EXISTS reading_lookups (
+    url text NOT NULL,
+    first_name text NOT NULL,
+    last_name text NOT NULL,
+    search_query text,
+    email text,
+    email_source text,
+    email_check text,
+    created_at timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (url, first_name, last_name)
+);
+
 -- The pairs a check-unjudged run chose, stored before the first paid call. A stopped check
 -- continues with the same pairs even when the answer key grows meanwhile. The primary key is
 -- (url, expert, version), so one Jev version has one set of pairs.

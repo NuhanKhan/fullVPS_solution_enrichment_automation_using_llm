@@ -157,13 +157,15 @@ def lookup_email(client: OpenAI, messages: list[dict]) -> tuple[str | None, floa
 
 def fill_missing_emails(client: OpenAI, system: str, user_template: str, extract: dict,
                         lookup_enabled: bool, rule: dict | None = None, known: dict | None = None,
-                        steps=NO_STEPS) -> tuple[dict, float, list[str]]:
+                        steps=NO_STEPS, remembered_only: bool = False) -> tuple[dict, float, list[str]]:
     """Look up missing emails. Adds needs_email_search, search_query, email_source and email_check to every attorney.
 
     With lookup_enabled False no call is made, but every attorney is still marked, so the columns stay the same.
     An attorney with a search_query was already asked; it is skipped and its fields are kept as they are.
     With known, an attorney whose name was already looked up for another expert takes that answer
     without a call, and every lookup that did not fail is added to known, found or not.
+    With remembered_only, an attorney whose name has no usable key is marked but never asked,
+    because its answer could not be remembered and a second run would pay again.
 
     Returns (new extract, total lookup cost, list of lookup errors for the caller to log). A failed
     lookup leaves that attorney's email empty, it never drops the row. Each paid lookup records one
@@ -200,6 +202,9 @@ def fill_missing_emails(client: OpenAI, system: str, user_template: str, extract
             continue
 
         key = name_key(attorney)
+        if remembered_only and key is None:
+            attorneys.append(result)
+            continue
         if known is not None and key is not None and key in known:
             saved = known[key]
             result["search_query"] = saved["search_query"]

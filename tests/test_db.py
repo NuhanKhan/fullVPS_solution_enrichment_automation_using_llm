@@ -17,13 +17,13 @@ BAD_DB_TIMEOUT = 1  # seconds to wait before the pool gives up
 
 DROP_TABLES = (
     "DROP TABLE IF EXISTS smartlead_emails, smartlead_leads, smartlead_progress, "
-    "smartlead_campaigns, smartlead_categories, readings, match_checks, matches, job_steps, jobs, "
-    "runs, ocr_texts, extracts CASCADE"
+    "smartlead_campaigns, smartlead_categories, reading_lookups, readings, match_checks, matches, "
+    "job_steps, jobs, runs, ocr_texts, extracts CASCADE"
 )
 
 SCHEMA_TABLES = {
-    "extracts", "ocr_texts", "matches", "match_checks", "readings", "runs", "jobs", "job_steps",
-    "smartlead_campaigns", "smartlead_categories", "smartlead_leads",
+    "extracts", "ocr_texts", "matches", "match_checks", "reading_lookups", "readings", "runs",
+    "jobs", "job_steps", "smartlead_campaigns", "smartlead_categories", "smartlead_leads",
     "smartlead_emails", "smartlead_progress", "tool_costs",
 }
 
@@ -248,6 +248,16 @@ class TestApplySchema(unittest.TestCase):
             "tokens_reasoning", "seconds", "source", "created_at",
         ])
 
+    def test_reading_lookups_has_exactly_the_planned_columns(self):
+        apply_schema(self.pool)
+
+        columns = column_names(self.pool, "reading_lookups")
+
+        self.assertEqual(columns, [
+            "url", "first_name", "last_name", "search_query", "email", "email_source", "email_check",
+            "created_at",
+        ])
+
     def test_apply_schema_then_list_tables_names_the_planned_tables(self):
         apply_schema(self.pool)
 
@@ -255,9 +265,9 @@ class TestApplySchema(unittest.TestCase):
 
         self.assertIsNone(error)
         self.assertEqual(tables, [
-            "extracts", "job_steps", "jobs", "match_checks", "matches", "ocr_texts", "readings",
-            "runs", "smartlead_campaigns", "smartlead_categories", "smartlead_emails",
-            "smartlead_leads", "smartlead_progress", "tool_costs",
+            "extracts", "job_steps", "jobs", "match_checks", "matches", "ocr_texts",
+            "reading_lookups", "readings", "runs", "smartlead_campaigns", "smartlead_categories",
+            "smartlead_emails", "smartlead_leads", "smartlead_progress", "tool_costs",
         ])
 
 

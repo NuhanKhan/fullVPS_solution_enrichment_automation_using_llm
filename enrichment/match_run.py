@@ -247,7 +247,7 @@ def run_cases(pool: ConnectionPool, engine, sample: list[dict],
 def evaluate_both(sample: list[dict], ai_predictions: dict[str, list[dict]],
                   profiles: dict,
                   unknown: dict[str, list[str]] | None = None,
-                  apart: tuple = MATCH_APART) -> tuple[dict, dict]:
+                  apart: dict = MATCH_APART) -> tuple[dict, dict]:
     """Score the AI and the free baseline on exactly the same cases.
 
     An apart expert is skipped when a rank position is counted, for both lists.

@@ -2,18 +2,21 @@ import logging
 import time
 
 from enrichment.ask_experts import experts_to_ask
-from enrichment.config import COMPLAINT_LINK_COLUMN
-from enrichment.email_lookup import known_from_saved
+from enrichment.config import COMPLAINT_LINK_COLUMN, MATCH_FROM_READING
+from enrichment.email_lookup import fill_missing_emails, known_from_saved, name_key
 from enrichment.format_output import build_output_rows, format_value
 from enrichment.pipeline import get_text, process_row
 from enrichment.reader import read_case
+from enrichment.reading_extract import extract_from_reading
 from enrichment.steps import NO_STEPS, elapsed_ms, now_utc
 from enrichment.store import (
     load_extracts_of_url,
     load_match,
     load_reading,
+    load_reading_lookups,
     save_match,
     save_reading,
+    save_reading_lookups,
 )
 
 # The reading fields a row with no expert keeps.
@@ -147,6 +150,17 @@ def failure_rows(expert: str, row: dict, pdf_result: dict, extract_error: str | 
     return add_match_columns(rows, "", "", "", "", "")
 
 
+def add_attorney_side(rows: list[dict], attorneys: list[dict]) -> list[dict]:
+    """Write each row's attorney_side from the reading's attorney list, by position."""
+
+    for index, output_row in enumerate(rows):
+        if index < len(attorneys):
+            output_row["attorney_side"] = format_value(attorneys[index].get("side"))
+        else:
+            output_row["attorney_side"] = ""
+    return rows
+
+
 def reading_rows(row: dict, reading: dict, source: str | None, extract_error: str | None = None,
                  rank: str = RANK_NONE, percent="", matched: str = "") -> list[dict]:
     """One row per attorney of the reading, with the reading's case fields and no expert."""
@@ -159,11 +173,8 @@ def reading_rows(row: dict, reading: dict, source: str | None, extract_error: st
     rows = build_output_rows("", row, COMPLAINT_LINK_COLUMN, source_pdf_result(source), extract,
                              extract_error)
 
-    for index, output_row in enumerate(rows):
-        if index < len(attorneys):
-            output_row["attorney_side"] = format_value(attorneys[index].get("side"))
-        else:
-            output_row["attorney_side"] = ""
+    add_attorney_side(rows, attorneys)
+    for output_row in rows:
         add_match_columns([output_row], rank, "", percent, matched, reading.get("summary"))
     return rows
 
@@ -275,13 +286,68 @@ def match_complaint(pool, engine, url: str, reader_summary: str, row_index: int,
 
 
 def saved_lookups(pool, row_index: int, url: str) -> dict:
-    """The email answers already saved for this complaint, across every expert."""
+    """The email answers already saved for this complaint, across every expert and the reading rows.
+
+    An answer with an email wins over one without, whatever table it comes from.
+    """
 
     rows, error = load_extracts_of_url(pool, url)
     if error:
         logging.warning(f"row {row_index}: saved lookups not read, every lookup may run: {error}")
-        return {}
-    return known_from_saved(rows)
+        rows = []
+    known = known_from_saved(rows)
+
+    reading_known, error = load_reading_lookups(pool, url)
+    if error:
+        logging.warning(f"row {row_index}: saved reading lookups not read, every lookup may run: {error}")
+        return known
+    for key, saved in reading_known.items():
+        if key not in known or (saved["email"] and not known[key]["email"]):
+            known[key] = saved
+    return known
+
+
+def from_reading_rows(pool, openrouter_client, expert: str, prompts: dict | None, row: dict,
+                      reading: dict, source: str | None, lookup_enabled: bool, known: dict,
+                      steps) -> tuple[list[dict], float]:
+    """The rows of an expert in MATCH_FROM_READING: the reading's data, its own email lookups.
+
+    Nothing is read from or written to extracts. A lookup is remembered in reading_lookups, so an
+    attorney is asked once per complaint over every expert and run. A failed lookup is not saved;
+    an attorney without a usable name key is marked but never asked. Missing prompts give the rows
+    without a lookup. Returns (output rows, lookup dollars).
+    """
+
+    row_index = row["row_index"]
+    extract = extract_from_reading(reading)
+    expert_steps = ExpertSteps(steps, expert)
+    started = time.monotonic()
+    started_at = now_utc()
+    expert_steps.record("extract", "skipped", started_at, elapsed_ms(started), 0.0,
+                        "written from the reading")
+
+    cost = 0.0
+    if prompts is not None:
+        extract, cost, errors = fill_missing_emails(
+            openrouter_client, prompts["lookup_system"], prompts["lookup_user"], extract,
+            lookup_enabled, prompts["lookup_rule"], known=known, steps=expert_steps,
+            remembered_only=True,
+        )
+        for lookup_error in errors:
+            logging.error(f"row {row_index}: {lookup_error}")
+
+        remembered = []
+        for attorney in extract["attorneys"]:
+            key = name_key(attorney)
+            if attorney.get("search_query") and key is not None and key in known:
+                remembered.append(attorney)
+        _, error = save_reading_lookups(pool, row[COMPLAINT_LINK_COLUMN].strip(), remembered)
+        if error:
+            logging.warning(f"row {row_index}: reading lookup not kept: {error}")
+
+    rows = build_output_rows(expert, row, COMPLAINT_LINK_COLUMN, source_pdf_result(source), extract,
+                             None)
+    return add_attorney_side(rows, reading.get("attorneys") or []), cost
 
 
 def process_match_row(pool, mistral_client, openrouter_client, engine, reader, prompts_by_expert,
@@ -338,7 +404,13 @@ def process_match_row(pool, mistral_client, openrouter_client, engine, reader, p
     for expert in experts_to_ask(predictions):
         entry = chosen[expert]
         prompts = prompts_by_expert.get(expert)
-        if prompts is None:
+        if expert in MATCH_FROM_READING:
+            expert_rows, expert_cost = from_reading_rows(
+                pool, openrouter_client, expert, prompts, row, reading, source, lookup_enabled,
+                known, steps,
+            )
+            cost += expert_cost
+        elif prompts is None:
             error = f"prompt: no prompts loaded for expert {expert}"
             logging.error(f"row {row_index}: {error}")
             expert_rows = failure_rows(expert, row, source_pdf_result(source), error)

@@ -106,8 +106,20 @@ JEV_STRONG_THRESHOLD = 0.5
 # the full prompt. Not used in a run yet.
 MATCH_FULL_PROMPTS = 3
 # A broad expert fits most complaints, so it is left out of the ranked list and added after it.
-# It takes no place from a single expert and its own pair counts in no rank.
-MATCH_APART = ("medilex_medical",)
+# It takes no place from another expert and its own pair counts in no rank. Each one has its own
+# fit cut-off (p1 + p2): it is predicted at that cut-off whatever JEV_FIT_THRESHOLD says, and below
+# it appears nowhere. Two broad experts took 47 of the 124 best-3 places in the first match run
+# (2026-11-24), which pushed the narrower ones out.
+MATCH_APART = {
+    "medilex_medical": 0.3,
+    "raphael_sadiwa_life_care_planner": 0.7,
+    "simon_dardashti_pain_management": 0.9,
+}
+# An expert whose match-run rows are written from the neutral reading already paid for, not from its
+# own prompt. MEDILEX accepts almost every complaint, its prompt writes no fit label, and the reader
+# already has the same attorneys and case fields. Its prompt still runs in an expert run or on the
+# board.
+MATCH_FROM_READING = ("medilex_medical",)
 # Jev's own match limit. DeepSeek keeps MATCH_MAX_MATCHES, which is part of its version.
 JEV_MAX_MATCHES = 8
 DECISIONS_PRICE_PER_MILLION = 0.042

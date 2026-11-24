@@ -1,7 +1,14 @@
 import json
 import unittest
 
-from enrichment.config import JEV_MODEL, MATCH_APART, MATCH_MAX_MATCHES, MATCH_MODEL
+from enrichment.config import (
+    JEV_MODEL,
+    MATCH_APART,
+    MATCH_FROM_READING,
+    MATCH_MAX_MATCHES,
+    MATCH_MODEL,
+)
+from enrichment.expert_profiles import DEFAULT_PROFILES_PATH, load_profiles
 from enrichment.jev_match import (
     JevEngine,
     build_questions,
@@ -17,6 +24,9 @@ EXPERT_C = "expert-c"
 EXPERT_D = "expert-d"
 EXPERT_E = "expert-e"
 EXPERT_F = "expert-f"
+APART_M = "expert-apart-m"
+APART_R = "expert-apart-r"
+APART_S = "expert-apart-s"
 
 QUESTION = {
     "instructions": (
@@ -213,7 +223,7 @@ class TestPredictions(unittest.TestCase):
         }
 
     def test_thresholds(self):
-        predictions = predictions_from_scores(self.scores(), 0.5, 0.5, 8)
+        predictions = predictions_from_scores(self.scores(), 0.5, 0.5, 8, {})
 
         self.assertEqual([entry["expert"] for entry in predictions], [EXPERT_A, EXPERT_C, EXPERT_B])
         self.assertEqual([entry["fit"] for entry in predictions],
@@ -221,7 +231,7 @@ class TestPredictions(unittest.TestCase):
         self.assertEqual([entry["confidence"] for entry in predictions], [90, 80, 70])
         self.assertEqual([entry["reason"] for entry in predictions], ["", "", ""])
 
-        narrower = predictions_from_scores(self.scores(), 0.85, 0.65, 8)
+        narrower = predictions_from_scores(self.scores(), 0.85, 0.65, 8, {})
 
         self.assertEqual([entry["expert"] for entry in narrower], [EXPERT_A])
         self.assertEqual(narrower[0]["fit"], "strong_fit")
@@ -233,7 +243,7 @@ class TestPredictions(unittest.TestCase):
             EXPERT_C: [0.0, 0.1, 0.9],
         }
 
-        predictions = predictions_from_scores(scores, 0.5, 0.5, 2)
+        predictions = predictions_from_scores(scores, 0.5, 0.5, 2, {})
 
         self.assertEqual([entry["expert"] for entry in predictions], [EXPERT_C, EXPERT_A])
 
@@ -244,7 +254,7 @@ class TestPredictions(unittest.TestCase):
             EXPERT_C: [0.1, 0.1, 0.8],
         }
 
-        predictions = predictions_from_scores(scores, 0.5, 0.5, 2, (EXPERT_C,))
+        predictions = predictions_from_scores(scores, 0.5, 0.5, 2, {EXPERT_C: 0.5})
 
         self.assertEqual([entry["expert"] for entry in predictions],
                          [EXPERT_A, EXPERT_B, EXPERT_C])
@@ -256,7 +266,7 @@ class TestPredictions(unittest.TestCase):
             EXPERT_C: [0.1, 0.1, 0.8],
         }
 
-        predictions = predictions_from_scores(scores, 0.5, 0.5, 1, (EXPERT_C,))
+        predictions = predictions_from_scores(scores, 0.5, 0.5, 1, {EXPERT_C: 0.5})
 
         self.assertEqual([entry["expert"] for entry in predictions], [EXPERT_A, EXPERT_C])
         self.assertEqual(predictions[1]["fit"], "strong_fit")
@@ -269,7 +279,7 @@ class TestPredictions(unittest.TestCase):
             EXPERT_C: [0.6, 0.2, 0.2],
         }
 
-        predictions = predictions_from_scores(scores, 0.5, 0.5, 8, (EXPERT_C,))
+        predictions = predictions_from_scores(scores, 0.5, 0.5, 8, {EXPERT_C: 0.5})
 
         self.assertEqual([entry["expert"] for entry in predictions], [EXPERT_A])
 
@@ -280,7 +290,7 @@ class TestPredictions(unittest.TestCase):
             EXPERT_C: [0.2, 0.2, 0.6],
         }
 
-        predictions = predictions_from_scores(scores, 0.5, 0.5, 8, ())
+        predictions = predictions_from_scores(scores, 0.5, 0.5, 8, {})
 
         self.assertEqual([entry["expert"] for entry in predictions],
                          [EXPERT_A, EXPERT_C, EXPERT_B])
@@ -301,13 +311,136 @@ class TestPredictions(unittest.TestCase):
             EXPERT_B: [0.1, 0.1, 0.8],
         }
         apart_engine = JevEngine(
-            None, "key", JEV_MODEL, QUESTION, profiles(), 0.5, 0.5, 8, (EXPERT_B,),
+            None, "key", JEV_MODEL, QUESTION, profiles(), 0.5, 0.5, 8, {EXPERT_B: 0.5},
         )
 
         predictions = apart_engine.predictions({"raw": {"scores": scores}})
 
         self.assertEqual([entry["expert"] for entry in predictions], [EXPERT_A, EXPERT_B])
         self.assertEqual([entry["apart"] for entry in predictions], [False, True])
+
+
+class TestApartCutoffs(unittest.TestCase):
+    """An expert that stands apart has its own fit cut-off, whatever fit_threshold says."""
+
+    def test_an_apart_expert_is_predicted_at_its_cutoff_and_not_below_it(self):
+        examples = (
+            (APART_R, 0.7, [0.3, 0.15, 0.55], [0.31, 0.145, 0.545]),
+            (APART_S, 0.9, [0.1, 0.2, 0.7], [0.11, 0.195, 0.695]),
+        )
+        for expert, cutoff, at_cutoff, below in examples:
+            with self.subTest(expert=expert):
+                self.assertNotEqual(at_cutoff[1] + at_cutoff[2], cutoff)
+
+                found = predictions_from_scores(
+                    {expert: at_cutoff}, 0.3, 0.5, 8, {expert: cutoff},
+                )
+                missing = predictions_from_scores(
+                    {expert: below}, 0.3, 0.5, 8, {expert: cutoff},
+                )
+
+                self.assertEqual([entry["expert"] for entry in found], [expert])
+                self.assertTrue(found[0]["apart"])
+                self.assertEqual(missing, [])
+
+    def test_an_apart_expert_between_the_fit_threshold_and_its_cutoff_takes_no_place(self):
+        scores = {
+            EXPERT_A: [0.1, 0.2, 0.7],
+            APART_R: [0.5, 0.25, 0.25],
+        }
+
+        predictions = predictions_from_scores(scores, 0.3, 0.5, 8, {APART_R: 0.7})
+
+        self.assertEqual([entry["expert"] for entry in predictions], [EXPERT_A])
+
+    def test_the_best_three_are_the_same_whether_the_broad_experts_score_high_or_low(self):
+        ranked = {
+            EXPERT_A: [0.1, 0.1, 0.8],
+            EXPERT_B: [0.1, 0.2, 0.6],
+            EXPERT_C: [0.1, 0.3, 0.4],
+            EXPERT_D: [0.2, 0.3, 0.3],
+        }
+        high = {APART_M: [0.05, 0.15, 0.8], APART_R: [0.05, 0.15, 0.8],
+                APART_S: [0.05, 0.15, 0.8]}
+        low = {APART_M: [0.8, 0.15, 0.05], APART_R: [0.8, 0.15, 0.05],
+               APART_S: [0.8, 0.15, 0.05]}
+        apart = {APART_M: 0.3, APART_R: 0.7, APART_S: 0.9}
+
+        high_predictions = predictions_from_scores({**ranked, **high}, 0.3, 0.5, 3, apart)
+        low_predictions = predictions_from_scores({**ranked, **low}, 0.3, 0.5, 3, apart)
+
+        for predictions in (high_predictions, low_predictions):
+            ranked = [entry for entry in predictions if not entry["apart"]]
+            self.assertEqual([entry["expert"] for entry in ranked],
+                             [EXPERT_A, EXPERT_B, EXPERT_C])
+
+    def test_fit_threshold_does_not_change_an_apart_expert_and_a_ranked_one_follows_it(self):
+        scores = {
+            APART_M: [0.5, 0.25, 0.25],
+            EXPERT_A: [0.5, 0.25, 0.25],
+        }
+
+        loose = predictions_from_scores(scores, 0.3, 0.5, 8, {APART_M: 0.3})
+        tight = predictions_from_scores(scores, 0.9, 0.5, 8, {APART_M: 0.3})
+
+        self.assertEqual([(entry["expert"], entry["apart"]) for entry in loose],
+                         [(EXPERT_A, False), (APART_M, True)])
+        self.assertEqual([(entry["expert"], entry["apart"]) for entry in tight],
+                         [(APART_M, True)])
+
+    def test_the_apart_list_stays_sorted_by_key(self):
+        scores = {
+            APART_S: [0.1, 0.0, 0.9],
+            APART_M: [0.3, 0.1, 0.6],
+        }
+
+        predictions = predictions_from_scores(
+            scores, 0.3, 0.5, 8, {APART_S: 0.9, APART_M: 0.3},
+        )
+
+        self.assertEqual([entry["expert"] for entry in predictions], [APART_M, APART_S])
+        self.assertEqual([entry["apart"] for entry in predictions], [True, True])
+
+    def test_the_cutoffs_are_the_ones_the_user_chose(self):
+        self.assertEqual(MATCH_APART, {
+            "medilex_medical": 0.3,
+            "raphael_sadiwa_life_care_planner": 0.7,
+            "simon_dardashti_pain_management": 0.9,
+        })
+        self.assertEqual(MATCH_FROM_READING, ("medilex_medical",))
+
+    def test_every_apart_and_reading_expert_has_a_profile(self):
+        profiles, error = load_profiles(DEFAULT_PROFILES_PATH)
+
+        self.assertIsNone(error)
+        for expert in (*MATCH_APART, *MATCH_FROM_READING):
+            self.assertIn(expert, profiles, expert)
+
+    def test_a_stored_match_gives_the_new_list_without_a_call(self):
+        class NoSession:
+            def post(self, *args, **kwargs):
+                raise AssertionError("a stored match must not be asked again")
+
+        apart = {APART_R: 0.7}
+        entry = {
+            "raw": {
+                "scores": {APART_R: [0.3, 0.15, 0.55], EXPERT_A: [0.1, 0.2, 0.7]},
+                "unknown": [],
+            },
+        }
+        engine = JevEngine(
+            NoSession(), "key", JEV_MODEL, QUESTION, profiles(), 0.3, 0.5, 8, apart,
+        )
+
+        predictions = engine.predictions(entry)
+        old_cutoffs = JevEngine(
+            None, "key", JEV_MODEL, QUESTION, profiles(), 0.3, 0.5, 8, {APART_R: 0.95},
+        )
+
+        self.assertEqual([(item["expert"], item["apart"]) for item in predictions],
+                         [(EXPERT_A, False), (APART_R, True)])
+        self.assertEqual([item["expert"] for item in old_cutoffs.predictions(entry)], [EXPERT_A])
+        self.assertEqual(engine.version, old_cutoffs.version)
 
 
 class TestAskKeepsTheApartListOut(unittest.TestCase):
@@ -317,7 +450,7 @@ class TestAskKeepsTheApartListOut(unittest.TestCase):
             EXPERT_A: {"type": "score", "probabilities": {"0": 0.1, "1": 0.2, "2": 0.7}},
             EXPERT_B: {"type": "score", "probabilities": {"0": 0.0, "1": 0.1, "2": 0.9}},
         }
-        apart_engine = JevEngine(FakeSession(answers), "key", JEV_MODEL, QUESTION, profiles(), 0.5, 0.5, 8, (EXPERT_B,))
+        apart_engine = JevEngine(FakeSession(answers), "key", JEV_MODEL, QUESTION, profiles(), 0.5, 0.5, 8, {EXPERT_B: 0.5})
 
         matches, _cost, _meta, error = apart_engine.ask({"summary": "S"})
 

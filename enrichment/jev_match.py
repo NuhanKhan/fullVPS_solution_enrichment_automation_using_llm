@@ -135,22 +135,34 @@ def parse_scores(answers: dict, keys: object) -> tuple[dict | None, list[str], s
     return scores, unknown, None
 
 
+def reaches_cutoff(found: float, cutoff: float) -> bool:
+    """True when p1 + p2 reaches the cut-off, with the float addition noise rounded away."""
+
+    return round(found, 9) >= cutoff
+
+
 def predictions_from_scores(scores: dict, fit_threshold: float, strong_threshold: float,
-                            max_matches: int, apart: tuple = ()) -> list[dict]:
+                            max_matches: int, apart: dict) -> list[dict]:
     """Turn stored probabilities into a ranked match list at the chosen thresholds.
 
-    Predicted when p1 + p2 reaches fit_threshold; strong when p2 reaches strong_threshold.
-    Best first by p1 + 2 * p2, the same value by key, then cut at max_matches. Experts in apart
-    take no place and do not count in max_matches; those who reach the fit threshold are added
-    after the ranked list, sorted by key, with "apart": True.
+    An expert in apart is predicted when p1 + p2 reaches ITS cut-off, whatever fit_threshold says;
+    below it the expert appears nowhere. The others are predicted when p1 + p2 reaches
+    fit_threshold. Strong when p2 reaches strong_threshold. Best first by p1 + 2 * p2, the same
+    value by key, then cut at max_matches. Apart experts take no place and do not count in
+    max_matches; those predicted are added after the ranked list, sorted by key, with "apart": True.
     """
 
     ranked = []
     added_apart = []
     for expert, probabilities in scores.items():
         found = probabilities[1] + probabilities[2]
-        if found < fit_threshold:
+        cutoff = apart.get(expert)
+        if cutoff is None:
+            if found < fit_threshold:
+                continue
+        elif not reaches_cutoff(found, cutoff):
             continue
+
         fit = "strong_fit" if probabilities[2] >= strong_threshold else "possible_fit"
         entry = {
             "expert": expert,
@@ -158,7 +170,7 @@ def predictions_from_scores(scores: dict, fit_threshold: float, strong_threshold
             "confidence": round(100 * found),
             "reason": "",
         }
-        if expert in apart:
+        if cutoff is not None:
             added_apart.append({**entry, "apart": True})
             continue
         ranked.append((probabilities[1] + 2 * probabilities[2], expert, fit, found))
@@ -200,7 +212,7 @@ class JevEngine:
 
     def __init__(self, session, api_key: str, model: str, question: dict, profiles: dict,
                  fit_threshold: float, strong_threshold: float, max_matches: int,
-                 apart: tuple = MATCH_APART, summary_mode: str = "expert",
+                 apart: dict = MATCH_APART, summary_mode: str = "expert",
                  reader_version: str | None = None):
         self.session = session
         self.api_key = api_key

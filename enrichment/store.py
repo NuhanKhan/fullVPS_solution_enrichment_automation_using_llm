@@ -4,6 +4,8 @@ import psycopg
 from psycopg.types.json import Jsonb
 from psycopg_pool import ConnectionPool, PoolTimeout
 
+from enrichment.email_lookup import name_key
+
 LOAD_EXTRACT_SQL = (
     "UPDATE extracts SET used_at = now() WHERE expert = %s AND url = %s "
     "RETURNING url, expert, prompt_version, source, cost, email_lookup, extract"
@@ -75,6 +77,21 @@ SAVE_READING_SQL = (
     "tokens_in = EXCLUDED.tokens_in, tokens_out = EXCLUDED.tokens_out, "
     "tokens_reasoning = EXCLUDED.tokens_reasoning, seconds = EXCLUDED.seconds, "
     "source = EXCLUDED.source"
+)
+
+SAVE_READING_LOOKUP_SQL = (
+    "INSERT INTO reading_lookups "
+    "(url, first_name, last_name, search_query, email, email_source, email_check) "
+    "VALUES (%s, %s, %s, %s, %s, %s, %s) "
+    "ON CONFLICT (url, first_name, last_name) DO UPDATE SET "
+    "search_query = EXCLUDED.search_query, email = EXCLUDED.email, "
+    "email_source = EXCLUDED.email_source, email_check = EXCLUDED.email_check "
+    "WHERE reading_lookups.email IS NULL OR reading_lookups.email = ''"
+)
+
+LOAD_READING_LOOKUPS_SQL = (
+    "SELECT first_name, last_name, search_query, email, email_source, email_check "
+    "FROM reading_lookups WHERE url = %s ORDER BY first_name, last_name"
 )
 
 LOAD_ATTORNEYS_SQL = "SELECT url, expert, extract FROM extracts ORDER BY url, expert"
@@ -296,6 +313,63 @@ def save_reading(pool: ConnectionPool, entry: dict) -> tuple[bool | None, str | 
     except psycopg.Error as exc:
         return None, f"db: save reading: {exc}"
     return True, None
+
+
+def save_reading_lookups(pool: ConnectionPool, url: str,
+                         attorneys: list[dict]) -> tuple[bool | None, str | None]:
+    """Remember the reading rows' email answers, one per attorney that was asked.
+
+    Every attorney with a search_query and a usable name key is saved, found or not. A row already
+    there with an email is never replaced by one without. Returns (True, None) or (None, "db: ...").
+    """
+
+    values = []
+    for attorney in attorneys:
+        key = name_key(attorney)
+        if key is None or not attorney.get("search_query"):
+            continue
+        values.append((
+            url.strip(),
+            key[0],
+            key[1],
+            attorney.get("search_query") or "",
+            attorney.get("email") or "",
+            attorney.get("email_source") or "",
+            attorney.get("email_check") or "",
+        ))
+
+    if not values:
+        return True, None
+
+    try:
+        with pool.connection() as conn, conn.cursor() as cursor:
+            cursor.executemany(SAVE_READING_LOOKUP_SQL, values)
+    except (psycopg.Error, PoolTimeout) as exc:
+        return None, f"db: save reading lookups: {exc}"
+    return True, None
+
+
+def load_reading_lookups(pool: ConnectionPool, url: str) -> tuple[dict | None, str | None]:
+    """The reading rows' email answers for one complaint, in the shape known_from_saved gives.
+
+    Returns ({name key: saved fields}, None) on a hit or a miss, (None, "db: ...") on an error.
+    """
+
+    try:
+        with pool.connection() as conn:
+            rows = conn.execute(LOAD_READING_LOOKUPS_SQL, (url.strip(),)).fetchall()
+    except (psycopg.Error, PoolTimeout) as exc:
+        return None, f"db: load reading lookups: {exc}"
+
+    known = {}
+    for row in rows:
+        known[(row[0], row[1])] = {
+            "email": row[3] or "",
+            "search_query": row[2] or "",
+            "email_source": row[4] or "",
+            "email_check": row[5] or "",
+        }
+    return known, None
 
 
 def load_attorney_rows(pool: ConnectionPool) -> tuple[list[tuple] | None, str | None]:

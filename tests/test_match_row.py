@@ -6,12 +6,17 @@ from unittest.mock import patch
 
 from psycopg_pool import ConnectionPool
 
-from enrichment.config import JEV_MODEL, MATCH_FULL_PROMPTS, READER_MAX_TOKENS
+from enrichment.config import (
+    JEV_MODEL,
+    MATCH_FROM_READING,
+    MATCH_FULL_PROMPTS,
+    READER_MAX_TOKENS,
+)
 from enrichment.db import apply_schema
 from enrichment.expert_profiles import DEFAULT_PROFILES_PATH, load_profiles
 from enrichment.export import build_table
 from enrichment.format_output import MATCH_COLUMNS, default_columns
-from enrichment.jev_match import JevEngine, load_jev_question
+from enrichment.jev_match import JevEngine, load_jev_question, predictions_from_scores
 from enrichment.job_queue import add_jobs, claim_job, create_run, finish_job, run_output
 from enrichment.match_row import (
     TextOnce,
@@ -19,16 +24,22 @@ from enrichment.match_row import (
     process_match_row,
     reading_rows,
 )
+from enrichment.pipeline import process_row, row_failed
 from enrichment.reader import load_reader_prompt, reader_version
 from enrichment.steps import NoSteps, StepRecorder, now_utc
-from enrichment.store import save_extract, save_match, save_reading
+from enrichment.store import (
+    save_extract,
+    save_match,
+    save_reading,
+    save_reading_lookups,
+)
 
 TEST_DATABASE_URL = os.getenv("TEST_DATABASE_URL")
 
 TEST_DB_POOL_SIZE = 3
 
 DROP_TABLES = (
-    "DROP TABLE IF EXISTS readings, tool_costs, match_checks, matches, job_steps, jobs, runs, "
+    "DROP TABLE IF EXISTS reading_lookups, readings, tool_costs, match_checks, matches, job_steps, jobs, runs, "
     "ocr_texts, extracts CASCADE"
 )
 
@@ -40,6 +51,7 @@ EXPERT_B = "expert-b"
 EXPERT_C = "expert-c"
 EXPERT_D = "expert-d"
 APART_EXPERT = "expert-apart"
+MEDILEX = "medilex_medical"
 
 READ_COST = 0.003
 MATCH_COST = 0.002
@@ -67,6 +79,7 @@ READING = {
 }
 
 READING_WITHOUT_ATTORNEYS = {**READING, "attorneys": []}
+READING_WITH_CLAIMS = {**READING, "claims": ["medical malpractice", " wrongful death "]}
 
 EXTRACT_REPLY = {
     "attorneys": [
@@ -93,11 +106,16 @@ ONELINER_RULES = {
 }
 
 LOOKUP_RULE = {"field": "expert_fit", "values": ["strong_fit", "possible_fit"]}
+ALL_NAMED = {"all_named": True}
 
 PREDICTIONS = [
     {"expert": EXPERT_A, "fit": "strong_fit", "confidence": 92, "reason": "", "apart": False},
     {"expert": EXPERT_B, "fit": "possible_fit", "confidence": 81, "reason": "", "apart": False},
 ]
+
+MEDILEX_PREDICTION = {
+    "expert": MEDILEX, "fit": "possible_fit", "confidence": 50, "reason": "", "apart": True,
+}
 
 SCORES = {
     EXPERT_A: [0.1, 0.2, 0.7],
@@ -113,7 +131,7 @@ def prompts_for(expert: str) -> dict:
         "expert_version": "pv1",
         "lookup_system": "look up the email",
         "lookup_user": "{{first_name}} {{last_name}} {{firm}} {{address}} {{phone}}",
-        "lookup_rule": LOOKUP_RULE,
+        "lookup_rule": ALL_NAMED if expert == MEDILEX else LOOKUP_RULE,
         "fit_field": "expert_fit",
         "oneliner_rules": ONELINER_RULES,
     }
@@ -121,7 +139,7 @@ def prompts_for(expert: str) -> dict:
 
 PROMPTS_BY_EXPERT = {
     expert: prompts_for(expert)
-    for expert in (EXPERT_A, EXPERT_B, EXPERT_C, EXPERT_D, APART_EXPERT)
+    for expert in (EXPERT_A, EXPERT_B, EXPERT_C, EXPERT_D, APART_EXPERT, MEDILEX)
 }
 
 
@@ -320,16 +338,16 @@ class MatchRowTestCase(unittest.TestCase):
         return FakeOpenRouter(**kwargs)
 
     def process(self, engine=None, prompts=None, openrouter=None, lookup_enabled=True, steps=None,
-                redo_changed=False):
+                redo_changed=False, reader=None):
         if engine is None:
             engine = FakeEngine()
         if openrouter is None:
             openrouter = self.client()
         if steps is None:
             steps = NoSteps()
-        return process_match_row(self.pool, self.mistral, openrouter, engine, READER,
-                                 prompts or PROMPTS_BY_EXPERT, self.row(), lookup_enabled,
-                                 redo_changed, steps=steps)
+        return process_match_row(self.pool, self.mistral, openrouter, engine, reader or READER,
+                                 PROMPTS_BY_EXPERT if prompts is None else prompts, self.row(),
+                                 lookup_enabled, redo_changed, steps=steps)
 
     def rows_of(self, sql: str, params: tuple = ()) -> list:
         with self.pool.connection() as conn:
@@ -601,6 +619,17 @@ class TestProcessMatchRow(MatchRowTestCase):
         self.assertEqual(output_rows[0]["claim_amount"], "500000")
         self.assertEqual(output_rows[0]["summary"], SECRET_SUMMARY)
 
+    def test_only_an_apart_expert_below_its_cutoff_means_nobody_fits(self):
+        scores = {APART_EXPERT: [0.5, 0.25, 0.25]}
+        predictions = predictions_from_scores(scores, 0.3, 0.5, 8, {APART_EXPERT: 0.7})
+        self.assertEqual(predictions, [])
+
+        output_rows, _cost = self.process(engine=FakeEngine(predictions=predictions, scores=scores))
+
+        self.assertEqual([row["expert"] for row in output_rows], ["", ""])
+        self.assertEqual({row["match_rank"] for row in output_rows}, {"none"})
+        self.assertEqual({row["match_percent"] for row in output_rows}, {50})
+
     def test_nobody_fits_without_attorneys_gives_one_row(self):
         openrouter = self.client(reading_reply=READING_WITHOUT_ATTORNEYS)
 
@@ -784,6 +813,509 @@ class TestProcessMatchRow(MatchRowTestCase):
         self.assertEqual(self.rows_of("SELECT count(*) FROM tool_costs")[0][0], 0)
 
 
+class TestReadingExpertRows(MatchRowTestCase):
+    """An expert in MATCH_FROM_READING is written from the neutral reading, not from its prompt."""
+
+    def reading_predictions(self) -> list[dict]:
+        return [dict(MEDILEX_PREDICTION)]
+
+    def test_the_reading_is_the_only_expert_that_is_asked(self):
+        self.assertIn(MEDILEX, MATCH_FROM_READING)
+
+    def test_reading_rows_are_one_per_attorney_with_the_reading_fields(self):
+        openrouter = self.client(reading_reply=READING_WITH_CLAIMS)
+
+        output_rows, cost = self.process(
+            engine=FakeEngine(predictions=self.reading_predictions()),
+            openrouter=openrouter, lookup_enabled=False,
+        )
+
+        self.assertEqual(len(output_rows), 2)
+        self.assertEqual([row["expert"] for row in output_rows], [MEDILEX, MEDILEX])
+        self.assertEqual([row["match_rank"] for row in output_rows], ["apart", "apart"])
+        self.assertEqual([row["match_percent"] for row in output_rows], [50, 50])
+        self.assertEqual([row["match_fit"] for row in output_rows], ["possible_fit", "possible_fit"])
+        self.assertEqual([row["attorney_side"] for row in output_rows], ["plaintiff", "defendant"])
+        self.assertEqual([row["attorney_first_name"] for row in output_rows], ["Ana", "Dee"])
+        self.assertEqual(output_rows[0]["plaintiff_firm"], "Ruiz LLP")
+        self.assertEqual(output_rows[0]["case_name_short"], "A v B")
+        self.assertEqual(output_rows[0]["claim_amount"], "500000")
+        self.assertEqual(output_rows[0]["summary"], SECRET_SUMMARY)
+        self.assertEqual(output_rows[0]["nature_of_suit"], "medical malpractice; wrongful death")
+        self.assertEqual(output_rows[0]["outreach_one_liner"], "")
+        self.assertEqual(output_rows[0]["extract_warning"], "")
+        self.assertEqual(output_rows[0]["expert_fit"], "")
+        self.assertEqual(output_rows[0]["confidence_score"], "")
+        self.assertEqual(openrouter.completions.reader_calls, 1)
+        self.assertEqual(openrouter.completions.extract_calls, 0)
+        self.assertEqual(self.text_calls, [URL])
+        self.assertAlmostEqual(cost, READ_COST + MATCH_COST)
+        self.assertFalse(row_failed(output_rows))
+
+    def test_other_chosen_experts_still_run(self):
+        predictions = [
+            {"expert": EXPERT_A, "fit": "strong_fit", "confidence": 92, "reason": "", "apart": False},
+            dict(MEDILEX_PREDICTION),
+        ]
+        openrouter = self.client()
+
+        output_rows, _cost = self.process(
+            engine=FakeEngine(predictions=predictions), openrouter=openrouter, lookup_enabled=False,
+        )
+
+        self.assertEqual(openrouter.completions.extract_calls, 1)
+        self.assertIn("EXPERT expert-a", openrouter.completions.extract_prompts[0])
+        self.assertEqual([row["expert"] for row in output_rows], [EXPERT_A, MEDILEX, MEDILEX])
+        self.assertEqual([row["match_rank"] for row in output_rows], [1, "apart", "apart"])
+
+    def test_missing_prompts_still_write_the_rows_without_a_lookup(self):
+        openrouter = self.client()
+
+        output_rows, _cost = self.process(
+            engine=FakeEngine(predictions=self.reading_predictions()), prompts={},
+            openrouter=openrouter, lookup_enabled=True,
+        )
+
+        self.assertEqual(len(output_rows), 2)
+        self.assertEqual(output_rows[0]["expert"], MEDILEX)
+        self.assertEqual(output_rows[0]["attorney_email"], "ana@example-firm.test")
+        self.assertEqual(output_rows[1]["attorney_email"], "")
+        self.assertEqual(openrouter.completions.extract_calls, 0)
+        self.assertEqual(openrouter.completions.lookup_calls, 0)
+        self.assertFalse(row_failed(output_rows))
+
+    def test_one_extract_step_says_written_from_the_reading(self):
+        steps = RecordedSteps()
+
+        self.process(engine=FakeEngine(predictions=self.reading_predictions()),
+                     lookup_enabled=False, steps=steps)
+
+        extract_steps = steps.of("extract")
+        self.assertEqual(len(extract_steps), 1)
+        self.assertEqual((extract_steps[0]["status"], extract_steps[0]["cost"]), ("skipped", 0.0))
+        self.assertEqual(extract_steps[0]["detail"], f"{MEDILEX}: written from the reading")
+        self.assertEqual(steps.of("cache"), [])
+
+    def test_a_saved_answer_of_the_expert_stays_the_same_and_is_not_used(self):
+        saved_extract = {
+            "attorneys": [{"first_name": "Saved", "last_name": "Person",
+                           "email": "saved@example.test", "phone": "", "address": ""}],
+            "case_name_short": "Saved v Saved",
+            "plaintiff_firm": "Saved Firm",
+            "expert_fit": "strong_fit",
+        }
+        save_extract(self.pool, {
+            "url": URL, "expert": MEDILEX, "prompt_version": "pv1", "source": "native",
+            "cost": 0.01, "email_lookup": True, "extract": saved_extract,
+        })
+        save_reading(self.pool, reading_entry())
+        save_match(self.pool, match_entry([dict(MEDILEX_PREDICTION)]))
+        openrouter = self.client()
+
+        output_rows, cost = self.process(
+            engine=FakeEngine(predictions=self.reading_predictions()), openrouter=openrouter,
+            lookup_enabled=False, redo_changed=True,
+        )
+
+        stored = self.rows_of("SELECT extract FROM extracts")[0][0]
+        self.assertEqual(stored, saved_extract)
+        self.assertEqual(output_rows[0]["plaintiff_firm"], "Ruiz LLP")
+        self.assertEqual(output_rows[0]["attorney_last_name"], "Ruiz")
+        self.assertEqual(openrouter.completions.extract_calls, 0)
+        self.assertAlmostEqual(cost, 0.0)
+
+    def test_a_reading_without_attorneys_gives_one_row(self):
+        openrouter = self.client(reading_reply=READING_WITHOUT_ATTORNEYS)
+
+        output_rows, _cost = self.process(
+            engine=FakeEngine(predictions=self.reading_predictions()), openrouter=openrouter,
+            lookup_enabled=False,
+        )
+
+        self.assertEqual(len(output_rows), 1)
+        self.assertEqual(output_rows[0]["expert"], MEDILEX)
+        self.assertEqual(output_rows[0]["match_rank"], "apart")
+        self.assertEqual(output_rows[0]["attorney_first_name"], "")
+
+    def test_the_blank_one_liner_is_not_a_warning_and_other_experts_are_untouched(self):
+        predictions = [
+            {"expert": EXPERT_A, "fit": "strong_fit", "confidence": 92, "reason": "", "apart": False},
+            dict(MEDILEX_PREDICTION),
+        ]
+
+        output_rows, _cost = self.process(
+            engine=FakeEngine(predictions=predictions), lookup_enabled=False,
+        )
+
+        medilex_rows = [row for row in output_rows if row["expert"] == MEDILEX]
+        expert_a_row = next(row for row in output_rows if row["expert"] == EXPERT_A)
+        for row in medilex_rows:
+            self.assertEqual(row["outreach_one_liner"], "")
+            self.assertEqual(row["extract_warning"], "")
+        self.assertEqual(expert_a_row["outreach_one_liner"], "An opening line.")
+        self.assertEqual(expert_a_row["extract_warning"], "")
+
+    def test_the_rows_of_a_scan_say_that_ocr_was_used(self):
+        for source, expected in (("ocr", "TRUE"), ("native", "FALSE")):
+            with self.subTest(source=source):
+                save_reading(self.pool, {**reading_entry(), "source": source})
+
+                output_rows, _cost = self.process(
+                    engine=FakeEngine(predictions=self.reading_predictions()), lookup_enabled=False,
+                )
+
+                self.assertEqual([row["ocr_used"] for row in output_rows], [expected, expected])
+
+    def test_an_expert_run_still_asks_the_reading_experts_prompt(self):
+        openrouter = self.client()
+
+        output_rows, cost = process_row(
+            self.pool, self.mistral, openrouter, PROMPTS_BY_EXPERT[MEDILEX], MEDILEX, self.row(),
+            False, False, text_source=lambda: {
+                "text": "COMPLAINT TEXT", "source": "native", "error": None, "cost": 0.0,
+            },
+        )
+
+        self.assertEqual(openrouter.completions.extract_calls, 1)
+        self.assertIn(f"EXPERT {MEDILEX}", openrouter.completions.extract_prompts[0])
+        self.assertEqual(output_rows[0]["expert"], MEDILEX)
+        self.assertAlmostEqual(cost, EXTRACT_COST)
+
+
+class TestReadingExpertLookups(MatchRowTestCase):
+    """The lookups of the reading rows are remembered in reading_lookups, once per attorney and url."""
+
+    def predictions(self) -> list[dict]:
+        return [dict(MEDILEX_PREDICTION)]
+
+    def reading_lookup_rows(self) -> list:
+        return self.rows_of(
+            "SELECT url, last_name, email, search_query FROM reading_lookups ORDER BY url, last_name"
+        )
+
+    def dee(self, name_last: str = "Okafor", email=None) -> dict:
+        return {"first_name": "Dee", "last_name": name_last, "email": email,
+                "phone": None, "address": None, "firm": "Okafor Law", "side": "defendant"}
+
+    def test_first_run_looks_up_and_the_second_run_does_not(self):
+        openrouter = self.client()
+
+        first_rows, first_cost = self.process(
+            engine=FakeEngine(predictions=self.predictions()), openrouter=openrouter,
+        )
+        calls_after_first = len(openrouter.completions.requests)
+        second_rows, second_cost = self.process(
+            engine=FakeEngine(predictions=self.predictions()), openrouter=openrouter,
+        )
+
+        self.assertEqual(openrouter.completions.lookup_calls, 1)
+        self.assertEqual(len(self.reading_lookup_rows()), 1)
+        self.assertEqual(second_rows, first_rows)
+        self.assertAlmostEqual(first_cost, READ_COST + MATCH_COST + LOOKUP_COST)
+        self.assertAlmostEqual(second_cost, 0.0)
+        self.assertEqual(len(openrouter.completions.requests), calls_after_first)
+
+    def test_a_last_name_with_a_suffix_is_paid_once(self):
+        reading = {**READING, "attorneys": [self.dee(name_last="Okafor Jr.")]}
+        save_reading(self.pool, reading_entry(reading=reading))
+        openrouter = self.client()
+
+        first_rows, _cost = self.process(
+            engine=FakeEngine(predictions=self.predictions()), openrouter=openrouter,
+        )
+        second_rows, second_cost = self.process(
+            engine=FakeEngine(predictions=self.predictions()), openrouter=openrouter,
+        )
+
+        self.assertEqual(openrouter.completions.lookup_calls, 1)
+        self.assertEqual(second_rows, first_rows)
+        self.assertAlmostEqual(second_cost, 0.0)
+
+    def test_reading_again_with_another_version_pays_no_lookup_again(self):
+        openrouter = self.client()
+
+        self.process(engine=FakeEngine(predictions=self.predictions()), openrouter=openrouter)
+        lookups_after_first = openrouter.completions.lookup_calls
+        other_reader = {**READER, "version": "another-reader-version"}
+
+        _rows, cost = self.process(
+            engine=FakeEngine(predictions=self.predictions()), openrouter=openrouter,
+            reader=other_reader,
+        )
+
+        self.assertEqual(openrouter.completions.lookup_calls, lookups_after_first)
+        self.assertEqual(openrouter.completions.reader_calls, 2)
+        self.assertAlmostEqual(cost, READ_COST)
+
+    def test_a_lookup_saved_for_another_expert_is_used_here(self):
+        saved = {
+            "attorneys": [{
+                **self.dee(), "needs_email_search": True, "search_query": "asked of another expert",
+                "email_source": "lookup", "email_check": "domain matches firm",
+            }],
+        }
+        save_extract(self.pool, {
+            "url": URL, "expert": EXPERT_C, "prompt_version": "pv1", "source": "native",
+            "cost": 0.0, "email_lookup": True, "extract": saved,
+        })
+        save_reading(self.pool, reading_entry())
+        openrouter = self.client()
+
+        output_rows, _cost = self.process(
+            engine=FakeEngine(predictions=self.predictions()), openrouter=openrouter,
+        )
+
+        self.assertEqual(openrouter.completions.lookup_calls, 0)
+        dee = next(row for row in output_rows if row["attorney_last_name"] == "Okafor")
+        self.assertEqual(dee["attorney_email"], saved["attorneys"][0].get("email") or "")
+
+    def test_the_lookup_saved_here_is_used_by_another_expert_in_the_next_run(self):
+        self.process(engine=FakeEngine(predictions=self.predictions()), openrouter=self.client())
+        with self.pool.connection() as conn:
+            conn.execute("TRUNCATE matches")
+        openrouter = self.client(default_extract={
+            **EXTRACT_REPLY,
+            "attorneys": [{"first_name": "Dee", "last_name": "Okafor", "email": None,
+                           "phone": "", "address": ""}],
+        })
+
+        output_rows, cost = self.process(
+            engine=FakeEngine(predictions=[PREDICTIONS[0]]), openrouter=openrouter,
+        )
+
+        self.assertEqual(openrouter.completions.lookup_calls, 0)
+        self.assertEqual(output_rows[0]["expert"], EXPERT_A)
+        self.assertEqual(output_rows[0]["attorney_email"], "bo@ruizlaw.com")
+        self.assertAlmostEqual(cost, MATCH_COST + EXTRACT_COST)
+
+    def test_found_beats_not_found_from_the_reading_table(self):
+        save_reading_lookups(self.pool, URL, [{
+            **self.dee(), "search_query": "asked here", "email_source": "", "email_check": "",
+        }])
+        saved = {
+            "attorneys": [{
+                **self.dee(email="dee@ruizlaw.com"), "needs_email_search": True,
+                "search_query": "asked of another expert", "email_source": "lookup",
+                "email_check": "domain matches firm",
+            }],
+        }
+        save_extract(self.pool, {
+            "url": URL, "expert": EXPERT_C, "prompt_version": "pv1", "source": "native",
+            "cost": 0.0, "email_lookup": True, "extract": saved,
+        })
+        save_reading(self.pool, reading_entry())
+        openrouter = self.client()
+
+        output_rows, _cost = self.process(
+            engine=FakeEngine(predictions=self.predictions()), openrouter=openrouter,
+        )
+
+        self.assertEqual(openrouter.completions.lookup_calls, 0)
+        dee = next(row for row in output_rows if row["attorney_last_name"] == "Okafor")
+        self.assertEqual(dee["attorney_email"], "dee@ruizlaw.com")
+
+    def test_found_beats_not_found_in_the_extracts(self):
+        save_reading_lookups(self.pool, URL, [{
+            **self.dee(email="dee@ruizlaw.com"), "search_query": "asked here",
+            "email_source": "lookup", "email_check": "domain matches firm",
+        }])
+        saved = {
+            "attorneys": [{
+                **self.dee(), "needs_email_search": True, "search_query": "asked of another expert",
+                "email_source": "", "email_check": "",
+            }],
+        }
+        save_extract(self.pool, {
+            "url": URL, "expert": EXPERT_C, "prompt_version": "pv1", "source": "native",
+            "cost": 0.0, "email_lookup": True, "extract": saved,
+        })
+        save_reading(self.pool, reading_entry())
+        openrouter = self.client()
+
+        output_rows, _cost = self.process(
+            engine=FakeEngine(predictions=self.predictions()), openrouter=openrouter,
+        )
+
+        self.assertEqual(openrouter.completions.lookup_calls, 0)
+        dee = next(row for row in output_rows if row["attorney_last_name"] == "Okafor")
+        self.assertEqual(dee["attorney_email"], "dee@ruizlaw.com")
+
+    def test_the_lookup_step_names_the_expert_and_no_person(self):
+        steps = RecordedSteps()
+
+        self.process(engine=FakeEngine(predictions=self.predictions()), steps=steps)
+
+        lookups = steps.of("email_lookup")
+        self.assertEqual(len(lookups), 1)
+        self.assertAlmostEqual(lookups[0]["cost"], LOOKUP_COST)
+        self.assertTrue(lookups[0]["detail"].startswith(f"{MEDILEX}: found"), lookups[0]["detail"])
+        for text in ("dee", "okafor", "bo@"):
+            self.assertNotIn(text, lookups[0]["detail"].lower())
+
+    def test_one_table_that_cannot_be_read_does_not_hide_the_other(self):
+        person = {
+            **self.dee(email="dee@ruizlaw.com"), "needs_email_search": True,
+            "search_query": "asked before", "email_source": "lookup",
+            "email_check": "domain matches firm",
+        }
+        save_reading(self.pool, reading_entry())
+        for broken in ("load_extracts_of_url", "load_reading_lookups"):
+            with self.subTest(broken=broken):
+                if broken == "load_extracts_of_url":
+                    save_reading_lookups(self.pool, URL, [person])
+                else:
+                    save_extract(self.pool, {
+                        "url": URL, "expert": EXPERT_C, "prompt_version": "pv1", "source": "native",
+                        "cost": 0.0, "email_lookup": True, "extract": {"attorneys": [person]},
+                    })
+                openrouter = self.client()
+
+                with patch(f"enrichment.match_row.{broken}", return_value=(None, "db: boom")):
+                    output_rows, _cost = self.process(
+                        engine=FakeEngine(predictions=self.predictions()), openrouter=openrouter,
+                    )
+
+                self.assertEqual(openrouter.completions.lookup_calls, 0)
+                dee = next(row for row in output_rows if row["attorney_last_name"] == "Okafor")
+                self.assertEqual(dee["attorney_email"], "dee@ruizlaw.com")
+
+    def test_not_found_is_remembered(self):
+        openrouter = self.client(lookup_reply={"emails": []})
+
+        self.process(engine=FakeEngine(predictions=self.predictions()), openrouter=openrouter)
+        self.process(engine=FakeEngine(predictions=self.predictions()), openrouter=openrouter)
+
+        self.assertEqual(openrouter.completions.lookup_calls, 1)
+        stored = self.reading_lookup_rows()
+        self.assertEqual(len(stored), 1)
+        self.assertEqual(stored[0][2], "")
+
+    def test_a_failed_lookup_is_not_remembered_and_leaves_the_row_done(self):
+        openrouter = self.client(lookup_content="I could not find it.")
+
+        output_rows, cost = self.process(
+            engine=FakeEngine(predictions=self.predictions()), openrouter=openrouter,
+        )
+        self.process(engine=FakeEngine(predictions=self.predictions()), openrouter=openrouter)
+
+        self.assertEqual(openrouter.completions.lookup_calls, 2)
+        self.assertEqual(self.reading_lookup_rows(), [])
+        self.assertFalse(row_failed(output_rows))
+        self.assertAlmostEqual(cost, READ_COST + MATCH_COST + LOOKUP_COST)
+
+    def test_a_last_name_that_is_an_initial_is_not_looked_up(self):
+        reading = {**READING, "attorneys": [self.dee(name_last="O")]}
+        save_reading(self.pool, reading_entry(reading=reading))
+        openrouter = self.client()
+
+        output_rows, _cost = self.process(
+            engine=FakeEngine(predictions=self.predictions()), openrouter=openrouter,
+        )
+
+        self.assertEqual(openrouter.completions.lookup_calls, 0)
+        self.assertEqual(self.reading_lookup_rows(), [])
+        self.assertEqual(output_rows[0]["needs_email_search"], "TRUE")
+        self.assertEqual(output_rows[0]["search_query"], "")
+
+    def test_lookup_off_fills_the_columns_without_a_call(self):
+        openrouter = self.client()
+
+        output_rows, _cost = self.process(
+            engine=FakeEngine(predictions=self.predictions()), openrouter=openrouter,
+            lookup_enabled=False,
+        )
+
+        self.assertEqual(openrouter.completions.lookup_calls, 0)
+        dee = next(row for row in output_rows if row["attorney_last_name"] == "Okafor")
+        self.assertEqual(dee["needs_email_search"], "TRUE")
+        self.assertEqual(dee["search_query"], "")
+        self.assertEqual(dee["email_source"], "")
+        self.assertEqual(dee["email_check"], "")
+
+    def test_a_database_error_while_saving_is_not_a_failed_row(self):
+        openrouter = self.client()
+
+        with patch("enrichment.match_row.save_reading_lookups", return_value=(None, "db: boom")):
+            output_rows, _cost = self.process(
+                engine=FakeEngine(predictions=self.predictions()), openrouter=openrouter,
+            )
+
+        self.assertFalse(row_failed(output_rows))
+
+    def test_a_database_error_while_loading_is_not_a_failed_row(self):
+        with patch("enrichment.match_row.load_reading_lookups", return_value=(None, "db: boom")):
+            output_rows, _cost = self.process(engine=FakeEngine(predictions=self.predictions()))
+
+        self.assertFalse(row_failed(output_rows))
+
+
+class TestWholeReadingRows(MatchRowTestCase):
+    """Two complaints, one run and one rerun, with only the HTTP calls replaced."""
+
+    RANKED = "ariel_cohen_emergency_medicine"
+
+    def setUp(self):
+        super().setUp()
+        self.profiles, error = load_profiles(DEFAULT_PROFILES_PATH)
+        self.assertIsNone(error)
+        question, error = load_jev_question()
+        self.assertIsNone(error)
+        self.engine = JevEngine(
+            None, "key", JEV_MODEL, question, self.profiles, 0.3, 0.5, 8,
+            summary_mode="reader", reader_version=READER["version"],
+        )
+        self.prompts = {expert: prompts_for(expert) for expert in (self.RANKED, MEDILEX)}
+
+    def answers(self) -> dict:
+        answers = {}
+        for expert in self.profiles:
+            if expert == MEDILEX:
+                probabilities = {"0": 0.3, "1": 0.2, "2": 0.5}
+            elif expert == self.RANKED:
+                probabilities = {"0": 0.1, "1": 0.2, "2": 0.7}
+            else:
+                probabilities = {"0": 0.8, "1": 0.15, "2": 0.05}
+            answers[expert] = {"type": "score", "probabilities": probabilities}
+        return answers
+
+    def run_one(self, openrouter, url: str, row_index: int):
+        def fake_ask(*args, **kwargs):
+            return self.answers(), MATCH_COST, {"provider": "TypeSafe"}, None
+
+        with patch("enrichment.jev_match.ask_decisions", side_effect=fake_ask):
+            return process_match_row(
+                self.pool, self.mistral, openrouter, self.engine, READER, self.prompts,
+                {"row_index": row_index, LINK: url}, True, False, steps=NoSteps(),
+            )
+
+    def test_two_complaints_a_run_and_a_rerun_count_every_call_and_dollar(self):
+        openrouter = self.client()
+        urls = (URL, "https://example.com/second.pdf")
+        first_cost = 0.0
+        for index, url in enumerate(urls):
+            _rows, cost = self.run_one(openrouter, url, index + 1)
+            first_cost += cost
+
+        calls_after_first = len(openrouter.completions.requests)
+        reader_calls = openrouter.completions.reader_calls
+        extract_calls = openrouter.completions.extract_calls
+        lookup_calls = openrouter.completions.lookup_calls
+        second_cost = 0.0
+        for index, url in enumerate(urls):
+            _rows, cost = self.run_one(openrouter, url, index + 1)
+            second_cost += cost
+
+        per_complaint = READ_COST + MATCH_COST + EXTRACT_COST + LOOKUP_COST
+        self.assertEqual((reader_calls, extract_calls, lookup_calls), (2, 2, 2))
+        self.assertAlmostEqual(first_cost, 2 * per_complaint)
+        self.assertAlmostEqual(second_cost, 0.0)
+        self.assertEqual(len(openrouter.completions.requests), calls_after_first)
+        self.assertEqual(len(self.rows_of("SELECT url FROM readings")), 2)
+        self.assertEqual(len(self.rows_of("SELECT url FROM matches")), 2)
+        self.assertEqual(len(self.rows_of("SELECT url FROM extracts")), 2)
+        self.assertEqual(len(self.rows_of("SELECT url FROM reading_lookups")), 2)
+
+
 @unittest.skipUnless(TEST_DATABASE_URL, "TEST_DATABASE_URL is not set")
 class TestWholeMatchRow(MatchRowTestCase):
     """The whole row with real store, reader and engine, and only the outside calls replaced."""
@@ -818,7 +1350,7 @@ class TestWholeMatchRow(MatchRowTestCase):
             if high and expert in self.HIGH_EXPERTS:
                 answers[expert] = {"type": "score", "probabilities": {"0": 0.1, "1": 0.2, "2": 0.7}}
             else:
-                answers[expert] = {"type": "score", "probabilities": {"0": 0.7, "1": 0.2, "2": 0.1}}
+                answers[expert] = {"type": "score", "probabilities": {"0": 0.8, "1": 0.15, "2": 0.05}}
         return answers
 
     def run_row(self, answers: dict, steps=None):
@@ -839,12 +1371,12 @@ class TestWholeMatchRow(MatchRowTestCase):
         self.assertEqual(self.match_states, [{"complaint_summary": SECRET_SUMMARY}])
         experts = [row["expert"] for row in output_rows]
         self.assertEqual(experts, [self.HIGH_EXPERTS[0], self.HIGH_EXPERTS[1],
-                                   self.HIGH_EXPERTS[2], "medilex_medical"])
-        self.assertEqual([row["match_rank"] for row in output_rows], [1, 2, 3, "apart"])
+                                   self.HIGH_EXPERTS[2], "medilex_medical", "medilex_medical"])
+        self.assertEqual([row["match_rank"] for row in output_rows], [1, 2, 3, "apart", "apart"])
         self.assertGreater(cost, 0.0)
         self.assertEqual(len(self.rows_of("SELECT url FROM readings")), 1)
         self.assertEqual(len(self.rows_of("SELECT url FROM matches")), 1)
-        self.assertEqual(len(self.rows_of("SELECT url FROM extracts")), 4)
+        self.assertEqual(len(self.rows_of("SELECT url FROM extracts")), 3)
 
     def claimed_job(self) -> tuple[int, dict]:
         run_id, error = create_run(self.pool, "sheet-id", "input", None, "match", {})
@@ -861,10 +1393,13 @@ class TestWholeMatchRow(MatchRowTestCase):
         _output_rows, cost = self.run_row(self.answers(high=True),
                                           StepRecorder(self.pool, run_id, job["id"], 1))
 
-        recorded = self.rows_of("SELECT step, cost FROM job_steps ORDER BY id")
+        recorded = self.rows_of("SELECT step, cost, detail FROM job_steps ORDER BY id")
         names = [row[0] for row in recorded]
         self.assertEqual(names[:2], ["read", "match"])
         self.assertEqual(names.count("extract"), 4)
+        skipped = [row for row in recorded if row[0] == "extract" and float(row[1]) == 0.0]
+        self.assertEqual(len(skipped), 1)
+        self.assertEqual(skipped[0][2], "medilex_medical: written from the reading")
         self.assertAlmostEqual(float(sum(row[1] for row in recorded)), cost)
 
     def test_saved_match_gives_the_same_rows_for_free(self):
@@ -882,7 +1417,7 @@ class TestWholeMatchRow(MatchRowTestCase):
 
         self.assertEqual(second_cost, 0.0)
         self.assertEqual(second_rows, first_rows)
-        self.assertEqual(second_rows[0]["match_percent"], 30)
+        self.assertEqual(second_rows[0]["match_percent"], 20)
 
     def test_whole_row_without_matches_uses_the_readings_attorneys(self):
         output_rows, _cost = self.run_row(self.answers(high=False))

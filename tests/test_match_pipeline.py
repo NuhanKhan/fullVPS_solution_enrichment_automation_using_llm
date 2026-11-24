@@ -51,7 +51,7 @@ TEST_DATABASE_URL = os.getenv("TEST_DATABASE_URL")
 TEST_DB_POOL_SIZE = 6
 
 DROP_TABLES = (
-    "DROP TABLE IF EXISTS readings, tool_costs, match_checks, matches, job_steps, jobs, runs, "
+    "DROP TABLE IF EXISTS reading_lookups, readings, tool_costs, match_checks, matches, job_steps, jobs, runs, "
     "ocr_texts, extracts CASCADE"
 )
 
@@ -67,6 +67,7 @@ FORMSITE_URL = "https://example.formsite.com/f/1"
 
 EXPERT_A = "ariel_cohen_emergency_medicine"
 EXPERT_B = "crista_lopes_ai_software_ip"
+MEDILEX = "medilex_medical"
 
 READ_COST = 0.01
 EXTRACT_COST = 0.01
@@ -242,12 +243,15 @@ class MatchPipelineTestCase(unittest.TestCase):
         self.assertTrue(saved)
 
     def save_match(self, url: str, high: list[str]) -> None:
+        self.save_match_scores(url, scores_for(high, self.profiles))
+
+    def save_match_scores(self, url: str, scores: dict) -> None:
         saved, error = save_match(self.pool, {
             "url": url,
             "version": self.setup["jev_version"],
             "matches": [],
             "dropped": {},
-            "raw": {"scores": scores_for(high, self.profiles), "unknown": []},
+            "raw": {"scores": scores, "unknown": []},
         })
         self.assertIsNone(error)
         self.assertTrue(saved)
@@ -481,6 +485,48 @@ class TestPlan(MatchPipelineTestCase):
         self.assertIsNone(error_off)
         self.assertEqual(owed["lookups owed"], 1)
         self.assertEqual(off["lookups owed"], 0)
+
+    def test_reading_expert_rows_are_neither_saved_nor_to_buy(self):
+        selected = [row(URL_A)]
+        self.save_reading(URL_A)
+        scores = {expert: list(LOW_SCORES) for expert in self.profiles}
+        scores[MEDILEX] = [0.3, 0.2, 0.5]
+        self.save_match_scores(URL_A, scores)
+
+        plan, error = match_plan(self.pool, selected, self.setup)
+
+        self.assertIsNone(error)
+        self.assertEqual((plan["answers saved"], plan["answers to buy"]), (0, 0))
+        self.assertAlmostEqual(match_estimate(plan), 0.0)
+
+    def test_reading_expert_plus_one_to_buy_counts_only_the_other_expert(self):
+        selected = [row(URL_A)]
+        self.save_reading(URL_A)
+        scores = {expert: list(LOW_SCORES) for expert in self.profiles}
+        scores[MEDILEX] = [0.3, 0.2, 0.5]
+        scores[EXPERT_A] = list(HIGH_SCORES)
+        self.save_match_scores(URL_A, scores)
+
+        plan, error = match_plan(self.pool, selected, self.setup)
+
+        self.assertIsNone(error)
+        self.assertEqual((plan["answers saved"], plan["answers to buy"]), (0, 1))
+        self.assertAlmostEqual(match_estimate(plan), ESTIMATED_LLM_COST_PER_ROW)
+
+    def test_a_saved_old_answer_of_the_reading_expert_is_not_counted(self):
+        selected = [row(URL_A)]
+        self.save_reading(URL_A)
+        scores = {expert: list(LOW_SCORES) for expert in self.profiles}
+        scores[MEDILEX] = [0.3, 0.2, 0.5]
+        self.save_match_scores(URL_A, scores)
+        self.save_answer(URL_A, MEDILEX, prompt_version="an older prompt")
+
+        plan, error = match_plan(self.pool, selected, self.setup)
+
+        self.assertIsNone(error)
+        self.assertEqual((plan["answers saved"], plan["answers to buy"]), (0, 0))
+        self.assertEqual(plan["answers with an older prompt"], 0)
+        self.assertAlmostEqual(match_estimate(plan), 0.0)
 
     def test_plan_counts_a_formsite_link_as_no_pdf(self):
         selected = [row(FORMSITE_URL), row(URL_A)]

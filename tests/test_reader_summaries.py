@@ -301,7 +301,7 @@ class TestCompareSummaries(CompareTestCase):
         self.assertLess(result["band_agreement"]["same"], result["band_agreement"]["total"])
 
     def test_apart_experts_take_no_place_on_either_summary(self):
-        with patch("enrichment.compare_summaries.MATCH_APART", (EXPERT_B,)):
+        with patch("enrichment.compare_summaries.MATCH_APART", {EXPERT_B: 0.5}):
             result, error = compare_summaries(self.pool, self.sample, "expert-1", "reader-1", "reading-1", 0.3, 0.5, 1)
 
         self.assertIsNone(error)

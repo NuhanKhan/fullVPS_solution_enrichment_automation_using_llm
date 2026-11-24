@@ -483,7 +483,9 @@ class TestRunAiEval(unittest.TestCase):
             name = "apart"
             estimated_cost = 0.0
             version = "version-apart"
-            apart = ("expert-x",)
+
+            def __init__(self):
+                self.apart = {"expert-x": 0.5}
 
             def ask(self, case):
                 return ([
@@ -545,7 +547,7 @@ class TestEvaluateBoth(unittest.TestCase):
             ],
         }
 
-        ai_result, baseline_result = evaluate_both(cases, predictions, profiles, apart=("expert-x",))
+        ai_result, baseline_result = evaluate_both(cases, predictions, profiles, apart={"expert-x": 0.5})
 
         self.assertEqual(ai_result["overall"]["rank_first"]["count"], 1)
         self.assertEqual(baseline_result["overall"]["rank_first"]["count"], 1)
