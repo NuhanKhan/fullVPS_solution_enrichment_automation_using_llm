@@ -320,7 +320,7 @@
             "type": "postgres",
             "uid": "enrichment"
           },
-          "rawSql": "SELECT run_id, expert, board_label, board_row, jobs_done, jobs_failed, jobs_total, percent_done, rows_per_minute, jobs_cost, steps_cost, created_at FROM v_runs WHERE state = 'running' ORDER BY live DESC, created_at",
+          "rawSql": "SELECT run_id, expert, coalesce(board_label, '-') AS board_label, coalesce(board_row::text, '-') AS board_row, jobs_done, jobs_failed, jobs_total, percent_done, coalesce(rows_per_minute, 0) AS rows_per_minute, jobs_cost, steps_cost, created_at FROM v_runs WHERE state = 'running' ORDER BY live DESC, created_at",
           "rawQuery": true,
           "editorMode": "code"
         }
@@ -477,7 +477,7 @@
             "type": "postgres",
             "uid": "enrichment"
           },
-          "rawSql": "SELECT run_id, job_id, row_index, expert, attempts, seconds, complaint_link FROM v_jobs WHERE in_progress ORDER BY seconds DESC",
+          "rawSql": "SELECT run_id, job_id, row_index, expert, attempts, seconds, coalesce(complaint_link, '-') AS complaint_link FROM v_jobs WHERE in_progress ORDER BY seconds DESC",
           "rawQuery": true,
           "editorMode": "code"
         }
@@ -571,7 +571,7 @@
             "type": "postgres",
             "uid": "enrichment"
           },
-          "rawSql": "SELECT run_id, expert, board_label, board_row, jobs_done, jobs_failed, jobs_total, percent_done, jobs_cost, steps_cost, created_at FROM v_runs WHERE state = 'interrupted' ORDER BY created_at",
+          "rawSql": "SELECT run_id, expert, coalesce(board_label, '-') AS board_label, coalesce(board_row::text, '-') AS board_row, jobs_done, jobs_failed, jobs_total, percent_done, jobs_cost, steps_cost, created_at FROM v_runs WHERE state = 'interrupted' ORDER BY created_at",
           "rawQuery": true,
           "editorMode": "code"
         }

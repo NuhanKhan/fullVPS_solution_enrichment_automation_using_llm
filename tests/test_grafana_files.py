@@ -11,6 +11,7 @@ import psycopg
 from psycopg_pool import ConnectionPool
 
 from enrichment.db import apply_schema
+from enrichment.run_lock import acquire_run_lock, release_run_lock
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 GRAFANA_DIR = REPO_ROOT / "grafana"
@@ -373,6 +374,27 @@ class TestDashboardDefaultsOnData(unittest.TestCase):
         self.add_step(run_id, "extract", cost=0.01, duration_ms=10 * 60 * 1000, minutes_ago=30)
 
         self.assertEqual(self.rows(self.now_panel("Last paid call")), [("20 minutes ago",)])
+
+    def test_tables_with_words_for_empty_have_no_empty_cells(self):
+        # Grafana writes a table's "no value" words into every empty cell as well
+        with self.pool.connection() as conn:
+            for _ in range(2):
+                run_id = conn.execute("INSERT INTO runs (expert, status) VALUES ('expert-a', 'running') "
+                                      "RETURNING id").fetchone()[0]
+                conn.execute("INSERT INTO jobs (run_id, row_index, status, input_row, started_at) "
+                             "VALUES (%s, 2, 'working', '{}', now())", (run_id,))
+        lock, error = acquire_run_lock(TEST_DATABASE_URL, run_id)
+        self.assertIsNone(error)
+        self.addCleanup(release_run_lock, lock)
+
+        for panel in all_panels(self.dashboards["now.json"]):
+            if not panel.get("fieldConfig", {}).get("defaults", {}).get("noValue"):
+                continue
+            with self.subTest(panel=panel["title"]):
+                rows = self.rows(substituted_sql(panel["targets"][0]["rawSql"]))
+                self.assertEqual(len(rows), 1)
+                self.assertNotIn(None, rows[0])
+                self.assertNotIn("", rows[0])
 
     def test_links_that_are_no_pdf_are_not_shown_as_failures(self):
         run_id = self.add_run("strong_fit")
