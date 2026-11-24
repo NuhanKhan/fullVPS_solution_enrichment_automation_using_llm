@@ -6,13 +6,12 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from openai import OpenAI
 from psycopg_pool import ConnectionPool
 
-from enrichment.config import ESTIMATED_COST_PER_MATCH, MATCH_MISSES_PATH
+from enrichment.config import MATCH_MISSES_PATTERN
 from enrichment.match_baseline import MIN_SCORE, TOP, predict
 from enrichment.match_eval import evaluate, format_report
-from enrichment.matchmaker import empty_dropped, match_case
+from enrichment.matchmaker import empty_dropped
 from enrichment.runner import CostGate
 from enrichment.store import load_match, save_match
 
@@ -32,6 +31,7 @@ def add_dropped(total: dict, dropped: dict) -> dict:
 
 
 def dry_run_counts(pool: ConnectionPool, sample: list[dict], version: str,
+                   estimate_per_case: float,
                    short_experts: dict | None = None) -> tuple[dict | None, str | None]:
     """Count the cases, the stored answers and the estimate. Nothing is called."""
 
@@ -49,7 +49,7 @@ def dry_run_counts(pool: ConnectionPool, sample: list[dict], version: str,
         "cases": len(sample),
         "stored": stored,
         "to_ask": to_ask,
-        "estimate": to_ask * ESTIMATED_COST_PER_MATCH,
+        "estimate": to_ask * estimate_per_case,
         "short_experts": short_experts or {},
     }, None
 
@@ -69,7 +69,7 @@ def reserve(gate: CostGate, state: dict, lock: threading.Lock) -> bool:
 
 
 def store_entry(case: dict, version: str, matches: list[dict], dropped: dict, cost: float,
-                meta: dict, seconds: float) -> dict:
+                meta: dict, seconds: float, raw: dict | None) -> dict:
     return {
         "url": case["url"],
         "version": version,
@@ -81,15 +81,18 @@ def store_entry(case: dict, version: str, matches: list[dict], dropped: dict, co
         "tokens_out": meta.get("tokens_out", 0),
         "tokens_reasoning": meta.get("tokens_reasoning", 0),
         "seconds": seconds,
+        "raw": raw,
     }
 
 
-def run_cases(pool: ConnectionPool, client: OpenAI, prompts: dict, profiles: dict, sample: list[dict],
-              version: str, workers: int, max_cost: float | None) -> tuple[dict | None, str | None]:
+def run_cases(pool: ConnectionPool, engine, sample: list[dict],
+              workers: int, max_cost: float | None) -> tuple[dict | None, str | None]:
     """Ask every case not already stored, with worker threads and a shared cost limit.
 
-    A finished answer is stored at once, so a stopped run continues for free. A failed call is not
-    stored. Returns (stats, None) or (None, error) when the database stops the run.
+    The engine supplies the version, the paid call, and how to read predictions and unknown
+    experts back from a stored entry. A finished answer is stored at once, so a stopped run
+    continues for free. A failed call is not stored. Returns (stats, None) or (None, error)
+    when the database stops the run.
     """
 
     gate = CostGate(max_cost)
@@ -106,6 +109,7 @@ def run_cases(pool: ConnectionPool, client: OpenAI, prompts: dict, profiles: dic
         "spent": 0.0,
         "seconds": 0.0,
         "predictions": {},
+        "unknown": {},
         "dropped": empty_dropped(),
         "errors": [],
     }
@@ -125,7 +129,7 @@ def run_cases(pool: ConnectionPool, client: OpenAI, prompts: dict, profiles: dic
                 return
 
             case = sample[index]
-            entry, error = load_match(pool, case["url"], version)
+            entry, error = load_match(pool, case["url"], engine.version)
             if error:
                 with lock:
                     state["failures"] += 1
@@ -137,14 +141,15 @@ def run_cases(pool: ConnectionPool, client: OpenAI, prompts: dict, profiles: dic
             if entry is not None:
                 with lock:
                     state["stored"] += 1
-                    state["predictions"][case["url"]] = entry["matches"] or []
+                    state["predictions"][case["url"]] = engine.predictions(entry)
+                    state["unknown"][case["url"]] = engine.unknown(entry)
                     state["processed"] += 1
                     state["in_flight"] -= 1
                     add_dropped(state["dropped"], entry["dropped"] or empty_dropped())
                 continue
 
             started = time.monotonic()
-            matches, cost, meta, error = match_case(client, prompts, profiles, case["summary"])
+            matches, cost, meta, error = engine.ask(case)
             seconds = time.monotonic() - started
 
             if error:
@@ -160,13 +165,15 @@ def run_cases(pool: ConnectionPool, client: OpenAI, prompts: dict, profiles: dic
                 continue
 
             dropped = meta.get("dropped") or empty_dropped()
+            raw = meta.get("raw")
             _saved, save_error = save_match(
-                pool, store_entry(case, version, matches, dropped, cost, meta, seconds)
+                pool, store_entry(case, engine.version, matches, dropped, cost, meta, seconds, raw)
             )
 
             with lock:
                 state["asked"] += 1
-                state["predictions"][case["url"]] = matches
+                state["predictions"][case["url"]] = engine.predictions({"matches": matches, "raw": raw})
+                state["unknown"][case["url"]] = engine.unknown({"matches": matches, "raw": raw})
                 state["processed"] += 1
                 state["in_flight"] -= 1
                 state["spent"] += cost
@@ -198,18 +205,23 @@ def run_cases(pool: ConnectionPool, client: OpenAI, prompts: dict, profiles: dic
         "stopped_early": state["next"] < cases,
         "errors": state["errors"],
         "predictions": state["predictions"],
+        "unknown": state["unknown"],
     }
     return stats, None
 
 
 def evaluate_both(sample: list[dict], ai_predictions: dict[str, list[dict]],
-                  profiles: dict) -> tuple[dict, dict]:
+                  profiles: dict,
+                  unknown: dict[str, list[str]] | None = None) -> tuple[dict, dict]:
     """Score the AI and the free baseline on exactly the same cases."""
 
     baseline_predictions = {
         case["url"]: predict(case, profiles, MIN_SCORE, TOP) for case in sample
     }
-    return evaluate(sample, ai_predictions), evaluate(sample, baseline_predictions)
+    return (
+        evaluate(sample, ai_predictions, unknown),
+        evaluate(sample, baseline_predictions),
+    )
 
 
 def wrong_pair(judged_fit: str, predicted_fit: str | None) -> bool:
@@ -224,8 +236,12 @@ def wrong_pair(judged_fit: str, predicted_fit: str | None) -> bool:
     return False
 
 
-def write_misses(path: str, sample: list[dict], ai_predictions: dict[str, list[dict]]) -> tuple[int | None, str | None]:
-    """Write one line per judged pair that went wrong. Returns (lines, None) or (None, error)."""
+def write_misses(path: str, sample: list[dict], ai_predictions: dict[str, list[dict]],
+                 unknown: dict[str, list[str]] | None = None) -> tuple[int | None, str | None]:
+    """Write one line per judged pair that went wrong. Returns (lines, None) or (None, error).
+
+    An expert the engine could not score for a case is unknown, not wrong.
+    """
 
     rows = []
     for case in sample:
@@ -233,7 +249,11 @@ def write_misses(path: str, sample: list[dict], ai_predictions: dict[str, list[d
         predicted = ai_predictions.get(case["url"], [])
         positions = {entry["expert"]: (position, entry) for position, entry in enumerate(predicted)}
 
+        unscored = (unknown or {}).get(case["url"], [])
+
         for expert, judged_fit in judged.items():
+            if expert in unscored:
+                continue
             if expert in positions:
                 position, entry = positions[expert]
                 predicted_fit = entry.get("fit", "")
@@ -314,23 +334,26 @@ def format_run_report(ai_result: dict, baseline_result: dict, stats: dict) -> st
     return "\n".join(lines)
 
 
-def run_ai_eval(pool: ConnectionPool, client: OpenAI | None, prompts: dict, profiles: dict,
-                sample: list[dict], version: str, workers: int, max_cost: float | None,
+def run_ai_eval(pool: ConnectionPool, engine, profiles: dict,
+                sample: list[dict], workers: int, max_cost: float | None,
                 dry_run: bool = False, short_experts: dict | None = None,
                 misses_path: str | None = None) -> tuple[dict | None, str | None]:
-    """Dry run or full AI evaluation. Returns (result, None) or (None, error)."""
+    """Dry run or full evaluation with one engine. Returns (result, None) or (None, error)."""
 
     if dry_run:
-        return dry_run_counts(pool, sample, version, short_experts)
+        return dry_run_counts(pool, sample, engine.version, engine.estimated_cost, short_experts)
 
-    stats, error = run_cases(pool, client, prompts, profiles, sample, version, workers, max_cost)
+    stats, error = run_cases(pool, engine, sample, workers, max_cost)
     if error:
         return None, error
 
     # A case that failed or was never asked is unknown, not wrong, so it is in no rate
     answered = [case for case in sample if case["url"] in stats["predictions"]]
-    ai_result, baseline_result = evaluate_both(answered, stats["predictions"], profiles)
-    misses, error = write_misses(misses_path or MATCH_MISSES_PATH, answered, stats["predictions"])
+    ai_result, baseline_result = evaluate_both(
+        answered, stats["predictions"], profiles, stats["unknown"],
+    )
+    path = misses_path or MATCH_MISSES_PATTERN.format(engine=engine.name)
+    misses, error = write_misses(path, answered, stats["predictions"], stats["unknown"])
     if error:
         return None, error
 

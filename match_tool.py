@@ -3,19 +3,36 @@ import logging
 import sys
 
 from enrichment.answer_key import load_answer_key
+from enrichment.config import (
+    JEV_FIT_THRESHOLD,
+    JEV_MODEL,
+    JEV_STRONG_THRESHOLD,
+    MATCH_MAX_MATCHES,
+    OPENROUTER_API_KEY,
+)
 from enrichment.db import get_db_pool
+from enrichment.decisions import get_decisions_session
 from enrichment.expert_profiles import DEFAULT_PROFILES_PATH, load_profiles
+from enrichment.jev_match import JevEngine, jev_version, load_jev_question
 from enrichment.llm import get_openrouter_client
 from enrichment.match_baseline import MIN_SCORE, TOP, predict
+from enrichment.match_compare import compare_engines
 from enrichment.match_eval import evaluate, format_report
 from enrichment.match_run import run_ai_eval
 from enrichment.match_sample import sample_cases
-from enrichment.matchmaker import load_match_prompts, match_version
+from enrichment.match_thresholds import (
+    format_threshold_table,
+    load_jev_entries,
+    threshold_table,
+)
+from enrichment.matchmaker import DeepSeekEngine, load_match_prompts, match_version
+
+ENGINES = ("deepseek", "jev")
 
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="Validate expert profiles, score the free baseline, or run the AI matchmaker test."
+        description="Validate expert profiles, score the baseline, or test and compare the matchmakers."
     )
     commands = parser.add_subparsers(dest="command", required=True)
 
@@ -25,13 +42,25 @@ def parse_args() -> argparse.Namespace:
     run_eval = commands.add_parser("eval", help="run the word-overlap baseline on the extract answer key")
     run_eval.add_argument("--path", default=DEFAULT_PROFILES_PATH)
 
-    ai_eval = commands.add_parser("ai-eval", help="run the AI matchmaker and the baseline on the same sample")
+    ai_eval = commands.add_parser("ai-eval", help="run one engine and the baseline on the same sample")
     ai_eval.add_argument("--path", default=DEFAULT_PROFILES_PATH)
+    ai_eval.add_argument("--engine", choices=ENGINES, default="deepseek")
     ai_eval.add_argument("--per-expert", type=int, default=10)
     ai_eval.add_argument("--seed", type=int, default=1)
     ai_eval.add_argument("--max-cost", type=float, default=None)
     ai_eval.add_argument("--workers", type=int, default=5)
     ai_eval.add_argument("--dry-run", action="store_true")
+
+    compare = commands.add_parser("compare", help="compare both engines on the cases both answered")
+    compare.add_argument("--path", default=DEFAULT_PROFILES_PATH)
+    compare.add_argument("--per-expert", type=int, default=10)
+    compare.add_argument("--seed", type=int, default=1)
+
+    thresholds = commands.add_parser("thresholds", help="score Jev at every threshold on both halves")
+    thresholds.add_argument("--path", default=DEFAULT_PROFILES_PATH)
+    thresholds.add_argument("--per-expert", type=int, default=10)
+    thresholds.add_argument("--seed", type=int, default=1)
+
     args = parser.parse_args()
     if args.command == "ai-eval" and not args.dry_run and args.max_cost is None:
         parser.error("ai-eval makes paid calls: give --max-cost, or --dry-run")
@@ -45,6 +74,26 @@ def check_profiles(path: str) -> tuple[dict | None, int]:
         return None, 1
     logging.info(f"{len(profiles)} valid profiles from {path}")
     return profiles, 0
+
+
+def build_engine(args: argparse.Namespace, profiles: dict) -> tuple[object | None, str | None]:
+    """Build the chosen engine. A dry run builds no client and no session."""
+
+    if args.engine == "deepseek":
+        prompts, error = load_match_prompts()
+        if error:
+            return None, error
+        client = None if args.dry_run else get_openrouter_client()
+        return DeepSeekEngine(client, prompts, profiles), None
+
+    question, error = load_jev_question()
+    if error:
+        return None, error
+    session = None if args.dry_run else get_decisions_session()
+    return JevEngine(
+        session, OPENROUTER_API_KEY, JEV_MODEL, question, profiles,
+        JEV_FIT_THRESHOLD, JEV_STRONG_THRESHOLD, MATCH_MAX_MATCHES,
+    ), None
 
 
 def run_eval(path: str) -> int:
@@ -71,7 +120,7 @@ def run_ai_eval_command(args: argparse.Namespace) -> int:
     if status:
         return status
 
-    prompts, error = load_match_prompts()
+    engine, error = build_engine(args, profiles)
     if error:
         logging.error(error)
         return 1
@@ -84,10 +133,8 @@ def run_ai_eval_command(args: argparse.Namespace) -> int:
             return 1
 
         sample, short = sample_cases(cases, args.per_expert, args.seed)
-        version = match_version(prompts, profiles)
-        client = None if args.dry_run else get_openrouter_client()
         result, error = run_ai_eval(
-            pool, client, prompts, profiles, sample, version,
+            pool, engine, profiles, sample,
             workers=args.workers, max_cost=args.max_cost, dry_run=args.dry_run,
             short_experts=short,
         )
@@ -100,8 +147,8 @@ def run_ai_eval_command(args: argparse.Namespace) -> int:
 
     if result["dry_run"]:
         logging.info(
-            f"cases {result['cases']}, stored {result['stored']}, to ask {result['to_ask']}, "
-            f"estimate ${result['estimate']:.4f}"
+            f"{args.engine}: cases {result['cases']}, stored {result['stored']}, "
+            f"to ask {result['to_ask']}, estimate ${result['estimate']:.4f}"
         )
         for expert in sorted(result["short_experts"]):
             counts = result["short_experts"][expert]
@@ -109,6 +156,76 @@ def run_ai_eval_command(args: argparse.Namespace) -> int:
                 f"short: {expert} strong {counts['strong_fit']}, "
                 f"possible {counts['possible_fit']}, not_fit {counts['not_fit']}"
             )
+    return 0
+
+
+def run_compare_command(args: argparse.Namespace) -> int:
+    profiles, status = check_profiles(args.path)
+    if status:
+        return status
+
+    prompts, error = load_match_prompts()
+    if error:
+        logging.error(error)
+        return 1
+    question, error = load_jev_question()
+    if error:
+        logging.error(error)
+        return 1
+
+    pool = get_db_pool()
+    try:
+        cases, error = load_answer_key(pool)
+        if error:
+            logging.error(error)
+            return 1
+
+        sample, _short = sample_cases(cases, args.per_expert, args.seed)
+        result, error = compare_engines(
+            pool, sample,
+            match_version(prompts, profiles),
+            jev_version(profiles, question, JEV_MODEL),
+            profiles, JEV_FIT_THRESHOLD, JEV_STRONG_THRESHOLD, MATCH_MAX_MATCHES,
+        )
+    finally:
+        pool.close()
+
+    if error:
+        logging.error(error)
+        return 1
+
+    logging.info(result["report"])
+    logging.info(f"cases both engines answered: {result['cases']}")
+    return 0
+
+
+def run_thresholds_command(args: argparse.Namespace) -> int:
+    profiles, status = check_profiles(args.path)
+    if status:
+        return status
+
+    question, error = load_jev_question()
+    if error:
+        logging.error(error)
+        return 1
+
+    pool = get_db_pool()
+    try:
+        cases, error = load_answer_key(pool)
+        if error:
+            logging.error(error)
+            return 1
+
+        sample, _short = sample_cases(cases, args.per_expert, args.seed)
+        entries, error = load_jev_entries(pool, sample, jev_version(profiles, question, JEV_MODEL))
+    finally:
+        pool.close()
+
+    if error:
+        logging.error(error)
+        return 1
+
+    logging.info(format_threshold_table(threshold_table(sample, entries, MATCH_MAX_MATCHES)))
     return 0
 
 
@@ -121,6 +238,10 @@ def main():
         sys.exit(status)
     if args.command == "eval":
         sys.exit(run_eval(args.path))
+    if args.command == "compare":
+        sys.exit(run_compare_command(args))
+    if args.command == "thresholds":
+        sys.exit(run_thresholds_command(args))
     sys.exit(run_ai_eval_command(args))
 
 

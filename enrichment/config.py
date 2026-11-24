@@ -57,9 +57,31 @@ MATCH_MODEL = EXTRACT_MODEL
 MATCH_MAX_TOKENS = 8000
 MATCH_MAX_MATCHES = 8
 ESTIMATED_COST_PER_MATCH = 0.002
-MATCH_MISSES_PATH = "output/match_misses.csv"
+MATCH_MISSES_PATTERN = "output/match_misses_{engine}.csv"
 LLM_TIMEOUT = 180
 LLM_MAX_RETRIES = 0  # one attempt per paid call, a retry can double the bill
+
+# Jev is a decision model: one score question per expert, a probability per level. It is reached
+# through its own alpha endpoint, not the chat call. The model is pinned, never the alias. The
+# provider rule allows only the no-retention endpoint, and the price is per million input tokens
+# with no charge for output. The thresholds only turn stored probabilities into predictions, so
+# changing one costs nothing.
+DECISIONS_URL = "https://openrouter.ai/api/alpha/decisions"
+JEV_MODEL = "typesafe/jev-1.14"
+JEV_PROVIDER = {
+    "only": ["typesafe/zdr"],
+    "zdr": True,
+    "data_collection": "deny",
+    "allow_fallbacks": False,
+}
+JEV_PROVIDER_NAMES = ("TypeSafe",)
+JEV_TIMEOUT = 60
+JEV_FIT_THRESHOLD = 0.5
+JEV_STRONG_THRESHOLD = 0.5
+DECISIONS_PRICE_PER_MILLION = 0.042
+# Not measured: about 14,000 input tokens (41 questions) at the list price. The two engines keep
+# separate estimates.
+ESTIMATED_COST_PER_JEV_MATCH = 0.0006
 
 # The user chooses which providers may answer, and a change needs a look at their location and
 # data policy first. A request is only sent to these endpoints, in the US, that keep nothing

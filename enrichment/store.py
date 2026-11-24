@@ -31,17 +31,17 @@ SAVE_OCR_TEXT_SQL = (
 
 LOAD_MATCH_SQL = (
     "SELECT url, version, matches, dropped, cost, provider, tokens_in, tokens_out, "
-    "tokens_reasoning, seconds FROM matches WHERE url = %s AND version = %s"
+    "tokens_reasoning, seconds, raw FROM matches WHERE url = %s AND version = %s"
 )
 
 SAVE_MATCH_SQL = (
     "INSERT INTO matches (url, version, matches, dropped, cost, provider, tokens_in, tokens_out, "
-    "tokens_reasoning, seconds) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s) "
+    "tokens_reasoning, seconds, raw) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) "
     "ON CONFLICT (url, version) DO UPDATE SET "
     "matches = EXCLUDED.matches, dropped = EXCLUDED.dropped, cost = EXCLUDED.cost, "
     "provider = EXCLUDED.provider, tokens_in = EXCLUDED.tokens_in, "
     "tokens_out = EXCLUDED.tokens_out, tokens_reasoning = EXCLUDED.tokens_reasoning, "
-    "seconds = EXCLUDED.seconds"
+    "seconds = EXCLUDED.seconds, raw = EXCLUDED.raw"
 )
 
 
@@ -130,6 +130,7 @@ def match_entry(row: tuple) -> dict:
         "tokens_out": int(row[7] or 0),
         "tokens_reasoning": int(row[8] or 0),
         "seconds": float(row[9]) if row[9] is not None else 0.0,
+        "raw": row[10],
     }
 
 
@@ -162,6 +163,7 @@ def save_match(pool: ConnectionPool, entry: dict) -> tuple[bool | None, str | No
         entry.get("tokens_out", 0),
         entry.get("tokens_reasoning", 0),
         entry.get("seconds", 0.0),
+        Jsonb(entry["raw"]) if entry.get("raw") is not None else None,
     )
 
     try:

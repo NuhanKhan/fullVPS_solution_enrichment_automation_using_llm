@@ -21,6 +21,10 @@ MATCHES = [
     {"expert": "expert-a", "fit": "strong_fit", "confidence": 90, "reason": "It fits."},
 ]
 DROPPED = {"unknown_expert": 1, "bad_fit": 0, "repeated": 2}
+RAW = {
+    "scores": {"expert-a": [0.1, 0.2, 0.7], "expert-c": [0.2, 0.3, 0.5]},
+    "unknown": ["expert-b"],
+}
 
 
 def match_entry(**overrides) -> dict:
@@ -35,6 +39,7 @@ def match_entry(**overrides) -> dict:
         "tokens_out": 50,
         "tokens_reasoning": 10,
         "seconds": 1.5,
+        "raw": None,
     }
     entry.update(overrides)
     return entry
@@ -78,6 +83,44 @@ class TestMatchStore(unittest.TestCase):
         self.assertEqual(entry["tokens_out"], 50)
         self.assertEqual(entry["tokens_reasoning"], 10)
         self.assertAlmostEqual(entry["seconds"], 1.5)
+        self.assertIsNone(entry["raw"])
+
+    def test_raw_is_stored_and_loaded(self):
+        save_match(self.pool, match_entry(raw=RAW))
+
+        entry, error = load_match(self.pool, URL, VERSION)
+
+        self.assertIsNone(error)
+        self.assertEqual(entry["raw"], RAW)
+
+    def test_schema_can_be_applied_to_the_old_table(self):
+        with self.pool.connection() as conn:
+            conn.execute("DROP TABLE matches")
+            conn.execute(
+                "CREATE TABLE matches ("
+                "url text NOT NULL, version text NOT NULL, matches jsonb, dropped jsonb, "
+                "cost numeric, provider text, tokens_in int, tokens_out int, "
+                "tokens_reasoning int, seconds numeric, "
+                "created_at timestamptz NOT NULL DEFAULT now(), "
+                "PRIMARY KEY (url, version))"
+            )
+            conn.execute(
+                "INSERT INTO matches (url, version, matches, dropped) VALUES (%s, %s, %s, %s)",
+                (URL, VERSION, "[]", "{}"),
+            )
+
+        applied, error = apply_schema(self.pool)
+
+        self.assertIsNone(error)
+        self.assertTrue(applied)
+        with self.pool.connection() as conn:
+            columns = [row[0] for row in conn.execute(
+                "SELECT column_name FROM information_schema.columns "
+                "WHERE table_name = 'matches' ORDER BY ordinal_position"
+            ).fetchall()]
+            row = conn.execute("SELECT url, raw FROM matches").fetchone()
+        self.assertIn("raw", columns)
+        self.assertEqual(row, (URL, None))
 
     def test_saving_again_replaces_the_entry(self):
         save_match(self.pool, match_entry())

@@ -38,6 +38,10 @@ CREATE TABLE IF NOT EXISTS matches (
     PRIMARY KEY (url, version)
 );
 
+-- Jev stores every level probability in raw, so a threshold change costs nothing and the
+-- evaluation can always be made from raw. A row written before this column has null here.
+ALTER TABLE matches ADD COLUMN IF NOT EXISTS raw jsonb;
+
 CREATE TABLE IF NOT EXISTS runs (
     id bigserial PRIMARY KEY,
     sheet_id text,
