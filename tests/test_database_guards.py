@@ -8,6 +8,8 @@ import ast
 import unittest
 from pathlib import Path
 
+from enrichment import config
+
 TESTS_DIR = Path(__file__).resolve().parent
 
 
@@ -52,3 +54,14 @@ class TestDatabaseGuards(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestTestsCannotReachAnythingReal(unittest.TestCase):
+
+    def test_no_test_can_open_the_real_database_or_pay(self):
+        # A test that forgot to replace get_db_pool read the development database on 2026-11-24
+        self.assertEqual(config.DATABASE_URL, "postgresql://nobody:nothing@127.0.0.1:1/nothing")
+        for key in (config.OPENROUTER_API_KEY, config.MISTRAL_API_KEY):
+            self.assertTrue(key.startswith("test-"), "a real key is loaded in the tests")
+        self.assertFalse(config.SMARTLEAD_API_KEY)
+

@@ -13,7 +13,7 @@ from enrichment.match_baseline import MIN_SCORE, TOP, predict
 from enrichment.match_eval import evaluate, format_report
 from enrichment.matchmaker import empty_dropped
 from enrichment.runner import CostGate
-from enrichment.store import load_match, record_tool_cost, save_match
+from enrichment.store import load_match, load_reading, record_tool_cost, save_match
 
 MISSES_HEADER = ("case", "expert", "judged_fit", "predicted_fit", "position", "reason", "summary")
 
@@ -22,6 +22,39 @@ def case_id(url: str) -> str:
     """A short id for a complaint, so a log or a CSV line never needs the url itself."""
 
     return hashlib.sha256(url.encode()).hexdigest()[:12]
+
+
+def load_readings(pool: ConnectionPool, cases: list[dict],
+                  version: str) -> tuple[dict | None, str | None]:
+    """The stored reading of every case, by url. A case without one is simply absent."""
+
+    readings = {}
+    for case in cases:
+        entry, error = load_reading(pool, case["url"], version)
+        if error:
+            return None, error
+        if entry is not None:
+            readings[case["url"]] = entry.get("reading") or {}
+    return readings, None
+
+
+def reader_cases(cases: list[dict], readings: dict) -> list[dict]:
+    """Cases with a stored reading, each carrying the reading's summary. The rest are left out.
+
+    Only the summary travels with the case; the reading's attorneys and case data stay in the
+    store. A reading with no usable summary is not sent either.
+    """
+
+    result = []
+    for case in cases:
+        reading = readings.get(case["url"])
+        if not isinstance(reading, dict):
+            continue
+        summary = reading.get("summary")
+        if not isinstance(summary, str) or not summary.strip():
+            continue
+        result.append({**case, "reader_summary": summary})
+    return result
 
 
 def add_dropped(total: dict, dropped: dict) -> dict:

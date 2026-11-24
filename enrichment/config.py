@@ -50,6 +50,14 @@ EXTRACT_MODEL = "deepseek/deepseek-v4.1-flash"
 # 40,000 leaves headroom and stops a runaway: one complaint spent about 72,000 reasoning tokens
 # twice and still answered nothing. Reasoning tokens count toward this limit.
 EXTRACT_MAX_TOKENS = 40000
+# One neutral reading per complaint for the matchmaker: a summary, the attorneys and the case
+# data, written by a call that knows no expert. About 11,000 tokens in, roughly $0.003 a case.
+# The version is a fingerprint of the prompt and the model, so a changed prompt reads again.
+READER_PROMPT_PATH = "prompts/reader.txt"
+READER_MODEL = EXTRACT_MODEL
+READER_MAX_TOKENS = 16000
+READER_SUMMARY_MIN_CHARS = 200
+ESTIMATED_COST_PER_READING = 0.0035
 EMAIL_LOOKUP_MODEL = "perplexity/sonar"
 # The matchmaker reads one summary and ranks the experts. It uses the same allowed providers as
 # the expert prompts, one attempt, and a small output limit because it returns a short list.
@@ -87,8 +95,11 @@ JEV_PROVIDER = {
 }
 JEV_PROVIDER_NAMES = ("TypeSafe",)
 JEV_TIMEOUT = 60
-JEV_FIT_THRESHOLD = 0.5
+JEV_FIT_THRESHOLD = 0.3
 JEV_STRONG_THRESHOLD = 0.5
+# The user's choice (2026-11-24): the first three ranked experts, then every apart expert, get
+# the full prompt. Not used in a run yet.
+MATCH_FULL_PROMPTS = 3
 # A broad expert fits most complaints, so it is left out of the ranked list and added after it.
 # It takes no place from a single expert and its own pair counts in no rank.
 MATCH_APART = ("medilex_medical",)

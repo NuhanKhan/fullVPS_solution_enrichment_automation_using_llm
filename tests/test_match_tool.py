@@ -11,6 +11,8 @@ from match_tool import (
     run_check_report_command,
     run_check_unjudged_command,
     run_compare_command,
+    run_compare_summaries_command,
+    run_read_command,
     run_thresholds_command,
 )
 
@@ -253,6 +255,91 @@ class TestJevEngineIsBuiltFromTheSettings(unittest.TestCase):
         self.assertIsNone(error)
         self.assertEqual((engine.api_key, engine.model), ("key-1", "typesafe/test"))
         self.assertEqual((engine.fit_threshold, engine.strong_threshold, engine.max_matches), (0.21, 0.83, 4))
+
+
+class TestReadAndCompareSummariesCommands(unittest.TestCase):
+
+    def parse(self, *arguments: str):
+        with patch.object(sys, "argv", ["match_tool.py", *arguments]):
+            return parse_args()
+
+    def test_paid_read_needs_a_limit(self):
+        with patch("sys.stderr"), self.assertRaises(SystemExit) as raised:
+            self.parse("read")
+
+        self.assertNotEqual(raised.exception.code, 0)
+
+    def test_read_dry_run_needs_no_limit(self):
+        self.assertTrue(self.parse("read", "--dry-run").dry_run)
+
+    def test_read_options_are_read(self):
+        args = self.parse(
+            "read", "--per-expert", "3", "--seed", "7", "--limit", "9",
+            "--max-cost", "1.5", "--workers", "2",
+        )
+
+        self.assertEqual((args.per_expert, args.seed, args.limit), (3, 7, 9))
+        self.assertEqual((args.max_cost, args.workers), (1.5, 2))
+
+    def test_compare_summaries_options_are_read(self):
+        args = self.parse("compare-summaries", "--per-expert", "3", "--seed", "7")
+
+        self.assertEqual((args.command, args.per_expert, args.seed), ("compare-summaries", 3, 7))
+
+    def test_reader_summary_needs_the_jev_engine(self):
+        with patch("sys.stderr"), self.assertRaises(SystemExit) as raised:
+            self.parse("ai-eval", "--dry-run", "--engine", "deepseek", "--summary", "reader")
+
+        self.assertNotEqual(raised.exception.code, 0)
+
+    def test_reader_summary_is_read(self):
+        args = self.parse("ai-eval", "--dry-run", "--engine", "jev", "--summary", "reader")
+
+        self.assertEqual(args.summary, "reader")
+
+    def test_summary_defaults_to_expert(self):
+        self.assertEqual(self.parse("ai-eval", "--dry-run").summary, "expert")
+
+    def test_read_dry_run_builds_no_client(self):
+        args = SimpleNamespace(path="profiles.json", dry_run=True)
+        with patch("match_tool.check_profiles", return_value=(PROFILES, 0)), \
+                patch("match_tool.get_db_pool"), \
+                patch("match_tool.get_mistral_client") as mistral, \
+                patch("match_tool.get_openrouter_client") as openrouter, \
+                patch("match_tool.run_read", return_value=0) as run:
+            status = run_read_command(args)
+
+        self.assertEqual(status, 0)
+        mistral.assert_not_called()
+        openrouter.assert_not_called()
+        self.assertIsNone(run.call_args.args[1])
+        self.assertIsNone(run.call_args.args[2])
+
+    def test_read_run_gets_both_clients(self):
+        args = SimpleNamespace(path="p", dry_run=False)
+        with patch("match_tool.check_profiles", return_value=(PROFILES, 0)), \
+                patch("match_tool.get_db_pool", return_value=SimpleNamespace(close=lambda: None)) as pool, \
+                patch("match_tool.get_mistral_client", return_value="mistral"), \
+                patch("match_tool.get_openrouter_client", return_value="openrouter"), \
+                patch("match_tool.run_read", return_value=0) as run:
+            self.assertEqual(run_read_command(args), 0)
+
+        self.assertEqual(run.call_args.args,
+                         (pool.return_value, "mistral", "openrouter", PROFILES, args))
+
+    def test_compare_summaries_builds_no_client(self):
+        args = SimpleNamespace(path="p", per_expert=10, seed=1)
+        with patch("match_tool.check_profiles", return_value=(PROFILES, 0)), \
+                patch("match_tool.get_db_pool"), \
+                patch("match_tool.get_openrouter_client") as client, \
+                patch("match_tool.get_decisions_session") as session, \
+                patch("match_tool.run_compare_summaries", return_value=0) as run:
+            status = run_compare_summaries_command(args)
+
+        self.assertEqual(status, 0)
+        client.assert_not_called()
+        session.assert_not_called()
+        self.assertEqual(run.call_args.args[1], PROFILES)
 
 
 if __name__ == "__main__":

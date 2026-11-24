@@ -15,12 +15,12 @@ BAD_DB_TIMEOUT = 1  # seconds to wait before the pool gives up
 
 DROP_TABLES = (
     "DROP TABLE IF EXISTS smartlead_emails, smartlead_leads, smartlead_progress, "
-    "smartlead_campaigns, smartlead_categories, match_checks, matches, job_steps, jobs, runs, "
-    "ocr_texts, extracts CASCADE"
+    "smartlead_campaigns, smartlead_categories, readings, match_checks, matches, job_steps, jobs, "
+    "runs, ocr_texts, extracts CASCADE"
 )
 
 SCHEMA_TABLES = {
-    "extracts", "ocr_texts", "matches", "match_checks", "runs", "jobs", "job_steps",
+    "extracts", "ocr_texts", "matches", "match_checks", "readings", "runs", "jobs", "job_steps",
     "smartlead_campaigns", "smartlead_categories", "smartlead_leads",
     "smartlead_emails", "smartlead_progress", "tool_costs",
 }
@@ -189,6 +189,16 @@ class TestApplySchema(unittest.TestCase):
             "tokens_in", "tokens_out", "tokens_reasoning", "seconds", "created_at", "raw",
         ])
 
+    def test_readings_has_exactly_the_planned_columns(self):
+        apply_schema(self.pool)
+
+        columns = column_names(self.pool, "readings")
+
+        self.assertEqual(columns, [
+            "url", "version", "reading", "cost", "provider", "tokens_in", "tokens_out",
+            "tokens_reasoning", "seconds", "source", "created_at",
+        ])
+
     def test_apply_schema_then_list_tables_names_the_planned_tables(self):
         apply_schema(self.pool)
 
@@ -196,8 +206,8 @@ class TestApplySchema(unittest.TestCase):
 
         self.assertIsNone(error)
         self.assertEqual(tables, [
-            "extracts", "job_steps", "jobs", "match_checks", "matches", "ocr_texts", "runs",
-            "smartlead_campaigns", "smartlead_categories", "smartlead_emails",
+            "extracts", "job_steps", "jobs", "match_checks", "matches", "ocr_texts", "readings",
+            "runs", "smartlead_campaigns", "smartlead_categories", "smartlead_emails",
             "smartlead_leads", "smartlead_progress", "tool_costs",
         ])
 

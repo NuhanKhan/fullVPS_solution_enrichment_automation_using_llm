@@ -62,6 +62,23 @@ SAVE_MATCH_SQL = (
     "seconds = EXCLUDED.seconds, raw = EXCLUDED.raw"
 )
 
+LOAD_READING_SQL = (
+    "SELECT url, version, reading, cost, provider, tokens_in, tokens_out, "
+    "tokens_reasoning, seconds, source FROM readings WHERE url = %s AND version = %s"
+)
+
+SAVE_READING_SQL = (
+    "INSERT INTO readings (url, version, reading, cost, provider, tokens_in, tokens_out, "
+    "tokens_reasoning, seconds, source) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s) "
+    "ON CONFLICT (url, version) DO UPDATE SET "
+    "reading = EXCLUDED.reading, cost = EXCLUDED.cost, provider = EXCLUDED.provider, "
+    "tokens_in = EXCLUDED.tokens_in, tokens_out = EXCLUDED.tokens_out, "
+    "tokens_reasoning = EXCLUDED.tokens_reasoning, seconds = EXCLUDED.seconds, "
+    "source = EXCLUDED.source"
+)
+
+LOAD_ATTORNEYS_SQL = "SELECT url, expert, extract FROM extracts ORDER BY url, expert"
+
 
 def extract_entry(row: tuple) -> dict:
     """Row from extracts in the same shape the JSON cache used."""
@@ -190,6 +207,73 @@ def save_match(pool: ConnectionPool, entry: dict) -> tuple[bool | None, str | No
     except psycopg.Error as exc:
         return None, f"db: save match: {exc}"
     return True, None
+
+
+def reading_entry(row: tuple) -> dict:
+    """Row from readings in the shape the read command and the summaries report use."""
+
+    return {
+        "url": row[0],
+        "version": row[1],
+        "reading": row[2],
+        "cost": float(row[3]) if row[3] is not None else 0.0,
+        "provider": row[4] or "",
+        "tokens_in": int(row[5] or 0),
+        "tokens_out": int(row[6] or 0),
+        "tokens_reasoning": int(row[7] or 0),
+        "seconds": float(row[8]) if row[8] is not None else 0.0,
+        "source": row[9],
+    }
+
+
+def load_reading(pool: ConnectionPool, url: str, version: str) -> tuple[dict | None, str | None]:
+    """Returns (entry, None) on a hit, (None, None) on a miss, (None, "db: ...") on an error."""
+
+    try:
+        with pool.connection() as conn:
+            row = conn.execute(LOAD_READING_SQL, (url.strip(), version)).fetchone()
+    except psycopg.Error as exc:
+        return None, f"db: load reading: {exc}"
+
+    if row is None:
+        return None, None
+
+    return reading_entry(row), None
+
+
+def save_reading(pool: ConnectionPool, entry: dict) -> tuple[bool | None, str | None]:
+    """Insert or replace the reading for (url, version). Returns (True, None) or (None, "db: ...")."""
+
+    values = (
+        entry["url"].strip(),
+        entry["version"],
+        Jsonb(entry["reading"]),
+        entry.get("cost", 0.0),
+        entry.get("provider", ""),
+        entry.get("tokens_in", 0),
+        entry.get("tokens_out", 0),
+        entry.get("tokens_reasoning", 0),
+        entry.get("seconds", 0.0),
+        entry.get("source"),
+    )
+
+    try:
+        with pool.connection() as conn:
+            conn.execute(SAVE_READING_SQL, values)
+    except psycopg.Error as exc:
+        return None, f"db: save reading: {exc}"
+    return True, None
+
+
+def load_attorney_rows(pool: ConnectionPool) -> tuple[list[tuple] | None, str | None]:
+    """Every saved extract as (url, expert, extract), for a free comparison. Nothing is marked used."""
+
+    try:
+        with pool.connection() as conn:
+            rows = conn.execute(LOAD_ATTORNEYS_SQL).fetchall()
+    except psycopg.Error as exc:
+        return None, f"db: load attorney rows: {exc}"
+    return rows, None
 
 
 def load_ocr_text(pool: ConnectionPool, url: str) -> tuple[dict | None, str | None]:
