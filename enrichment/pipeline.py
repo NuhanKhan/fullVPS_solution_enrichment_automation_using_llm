@@ -30,6 +30,7 @@ from enrichment.export import (
 )
 from enrichment.extract import extract_case
 from enrichment.firm_contacts import fill_from_complaint, share_firm_contacts
+from enrichment.fit_field import fit_is_missing, required_fit_field
 from enrichment.format_output import build_output_rows
 from enrichment.job_queue import (
     add_jobs,
@@ -118,11 +119,12 @@ def row_error(output_rows: list[dict]) -> str | None:
     return None
 
 
-def job_failure(job: dict) -> str | None:
+def job_failure(job: dict, fit_field: str | None = None) -> str | None:
     """The error that makes a finished job a failed row, or None for a good or unfinished job.
 
     An error from before task 017 sits in the first output row instead of jobs.error, so both are read.
-    A job that only carries a warning is not failed.
+    A job that only carries a warning is not failed. A row whose reply has no fit label is a failed
+    row even though it was saved without an error before task 024.
     """
 
     if job.get("status") != "done":
@@ -133,10 +135,12 @@ def job_failure(job: dict) -> str | None:
     if not failure and output_rows:
         first = output_rows[0]
         failure = first.get("download_error") or first.get("extract_error")
+        if not failure and fit_is_missing(first, fit_field):
+            failure = f"validate: {fit_field} is missing"
     return failure or None
 
 
-def is_retryable(job: dict, hosts: tuple) -> bool:
+def is_retryable(job: dict, hosts: tuple, fit_field: str | None = None) -> bool:
     """True when a finished job failed for a reason another attempt can pass.
 
     A job that only carries a warning is not retried, a job that was never finished is not touched,
@@ -144,7 +148,7 @@ def is_retryable(job: dict, hosts: tuple) -> bool:
     up RETRY_MAX_ATTEMPTS is left alone so one bad complaint cannot be paid for for ever.
     """
 
-    if job_failure(job) is None:
+    if job_failure(job, fit_field) is None:
         return False
     if job.get("attempts", 0) >= RETRY_MAX_ATTEMPTS:
         return False
@@ -187,6 +191,7 @@ def load_prompts(expert: str) -> tuple[dict | None, str | None]:
     if error:
         return (None, error)
     prompts["lookup_rule"] = rule_for_expert(rules, expert)
+    prompts["fit_field"] = required_fit_field(prompts["expert"], prompts["lookup_rule"])
     if expert not in rules and "strong_fit" not in prompts["expert"]:
         logging.warning(f"no email lookups will run: the prompt of {expert} has no strong_fit "
                         f"and no rule in {EMAIL_LOOKUP_RULES_PATH}")
@@ -303,15 +308,22 @@ def process_row(pool: ConnectionPool, mistral_client: Mistral, openrouter_client
     duration = elapsed_ms(started)
     if error:
         logging.warning(f"row {row_index}: could not read the cache, processing again: {error}")
+    fit_field = prompts["fit_field"]
     if cached:
-        changed = row_status(cached, prompts["expert_version"], lookup_enabled,
-                             prompts["lookup_rule"]) == "prompt changed"
-        if not changed or not redo_changed:
+        status = row_status(cached, prompts["expert_version"], lookup_enabled,
+                            prompts["lookup_rule"], fit_field=fit_field)
+        changed = status == "prompt changed"
+        missing_fit = status == "new"
+        if not missing_fit and (not changed or not redo_changed):
             steps.record("cache", "ok", started_at, duration, 0.0, "saved answer used")
             return use_cached(pool, openrouter_client, prompts, expert, row, cached, lookup_enabled,
                               steps=steps)
-        steps.record("cache", "skipped", started_at, duration, 0.0, "prompt changed")
-        logging.info(f"row {row_index}: prompt changed since {cached.get('prompt_version')}, extracting again")
+        if missing_fit:
+            steps.record("cache", "skipped", started_at, duration, 0.0, f"saved answer has no {fit_field}")
+            logging.info(f"row {row_index}: saved answer has no {fit_field}, extracting again")
+        else:
+            steps.record("cache", "skipped", started_at, duration, 0.0, "prompt changed")
+            logging.info(f"row {row_index}: prompt changed since {cached.get('prompt_version')}, extracting again")
     else:
         steps.record("cache", "skipped", started_at, duration, 0.0, "no saved answer")
 
@@ -325,7 +337,7 @@ def process_row(pool: ConnectionPool, mistral_client: Mistral, openrouter_client
     started = time.monotonic()
     started_at = now_utc()
     extract, extract_cost, extract_meta, error = extract_case(openrouter_client, prompts["expert"],
-                                                              pdf_result["text"], row_index)
+                                                              pdf_result["text"], row_index, fit_field)
     duration = elapsed_ms(started)
     cost += extract_cost
     if error:
@@ -351,14 +363,15 @@ def process_row(pool: ConnectionPool, mistral_client: Mistral, openrouter_client
 
 def plan_rows(pool: ConnectionPool, selected: list[dict], expert: str, current_version: str,
               lookup_enabled: bool, rule: dict | None = None,
-              non_pdf_hosts: tuple = ()) -> list[str]:
+              non_pdf_hosts: tuple = (), fit_field: str | None = None) -> list[str]:
     """What the run would do with each selected row, read from the store only. Free."""
 
     statuses = []
     for row in selected:
         url = row[COMPLAINT_LINK_COLUMN].strip()
         cached, _ = peek_extract(pool, expert, url)
-        statuses.append(row_status(cached, current_version, lookup_enabled, rule, url, non_pdf_hosts))
+        statuses.append(row_status(cached, current_version, lookup_enabled, rule, url, non_pdf_hosts,
+                                   fit_field))
     return statuses
 
 
@@ -425,6 +438,11 @@ def retry_plan(pool: ConnectionPool, run_id: int,
     if run["status"] != "finished":
         return (None, f"retry: run {run_id} is {run['status']}, continue it with --resume {run_id}")
 
+    prompts, error = load_prompts(run["expert"])
+    if error:
+        return (None, error)
+    fit_field = prompts["fit_field"]
+
     jobs, error = run_jobs_for_retry(pool, run_id)
     if error:
         return (None, error)
@@ -435,10 +453,10 @@ def retry_plan(pool: ConnectionPool, run_id: int,
     estimate = 0.0
     largest = None
     for job in jobs:
-        failure = job_failure(job)
+        failure = job_failure(job, fit_field)
         if failure is None:
             continue
-        if is_retryable(job, hosts):
+        if is_retryable(job, hosts, fit_field):
             kind = error_kind(failure)
             kinds[kind] = kinds.get(kind, 0) + 1
             retryable.append(job)
@@ -644,7 +662,7 @@ def run_pipeline(pool: ConnectionPool, service: Resource, mistral_client: Mistra
     logging.info(f"{len(selected)} rows to process from {input_tab}, expert {expert}, email lookup {lookup_state}")
 
     counts = count_statuses(plan_rows(pool, selected, expert, prompts["expert_version"], lookup_enabled,
-                                      prompts["lookup_rule"], NON_PDF_HOSTS))
+                                      prompts["lookup_rule"], NON_PDF_HOSTS, prompts["fit_field"]))
     estimate = estimate_cost(counts, prompt_change, ESTIMATED_COST_PER_ROW)
     logging.info(plan_message(counts, prompts["expert_version"], prompt_change, estimate))
     stop_error = prompt_change_error(counts, prompt_change)

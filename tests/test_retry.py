@@ -100,6 +100,22 @@ def good_row(row_index: int, url: str) -> list[dict]:
     return build_output_rows(EXPERT, input_row, LINK, pdf_result, extract, None)
 
 
+def missing_fit_row(row_index: int, url: str) -> list[dict]:
+    input_row = {"row_index": row_index, LINK: url}
+    pdf_result = {"text": "complaint text", "source": "native", "error": None}
+    extract = {"attorneys": []}
+    return build_output_rows(EXPERT, input_row, LINK, pdf_result, extract, None)
+
+
+# The expert prompt asks for expert_fit in its JSON structure, so a finished row without it
+# is a failed row. The shared PROMPTS fixture asks for no structure at all.
+FIT_PROMPTS = {
+    **PROMPTS,
+    "expert": 'Return EXACTLY this JSON structure:\n{"attorneys": [], "expert_fit": null}\n{{pdf_text}}',
+    "fit_field": "expert_fit",
+}
+
+
 def make_job(status: str = "done", output_rows: list[dict] | None = None,
              error: str | None = None, url: str = "https://example.com/a.pdf") -> dict:
     return {
@@ -138,6 +154,16 @@ class TestIsRetryable(unittest.TestCase):
 
         self.assertFalse(is_retryable(good, ()))
         self.assertFalse(is_retryable(warning, ()))
+
+    def test_finished_row_without_fit_is_retryable(self):
+        job = make_job(output_rows=missing_fit_row(2, "https://example.com/a.pdf"))
+
+        self.assertTrue(is_retryable(job, (), "expert_fit"))
+
+    def test_finished_row_of_an_expert_without_fit_field_is_not(self):
+        job = make_job(output_rows=missing_fit_row(2, "https://example.com/a.pdf"))
+
+        self.assertFalse(is_retryable(job, (), None))
 
     def test_formsite_row_is_never_retryable(self):
         job = make_job(
@@ -384,6 +410,25 @@ class TestRetryRun(RetryBase):
         self.assertEqual(openrouter.calls, 1)
         self.assertEqual(summary["processed"], 1)
         self.assertEqual([job[1] for job in self.job_rows(run_id)], ["done", "done", "done"])
+
+    def test_retry_fixes_the_row_and_exports(self):
+        run_id = self.make_finished_run([
+            (missing_fit_row(2, "https://example.com/2.pdf"), None, COST_PER_CALL),
+        ])
+        service = self.make_service(run_id)
+        self.export_original(service, run_id)
+
+        with patch("enrichment.pipeline.load_prompts", return_value=(FIT_PROMPTS, None)):
+            summary, error = self.retry(service, run_id)
+
+        self.assertIsNone(error)
+        self.assertEqual(summary["processed"], 1)
+        job = self.job_rows(run_id)[0]
+        self.assertEqual(job[1], "done")
+        self.assertIsNone(job[4])
+        self.assertEqual(job[2][0]["expert_fit"], "not_fit")
+        table = self.tab(service, f"Output run {run_id}")
+        self.assertEqual(table[1][table[0].index("expert_fit")], "not_fit")
 
     def test_good_rows_keep_output_cost_and_time(self):
         run_id = self.make_finished_run([
@@ -816,6 +861,19 @@ class TestRetryPlanEstimate(RetryBase):
 
         self.assertIsNone(error)
         self.assertEqual(jobs[0]["native_text"], "2 pages, 1,000 chars")
+
+    def test_row_without_fit_tried_three_times_is_left_out(self):
+        run_id = self.make_finished_run([
+            (missing_fit_row(2, "https://example.com/2.pdf"), None, 0.0),
+        ])
+        self.set_attempts(run_id, 2, RETRY_MAX_ATTEMPTS)
+
+        with patch("enrichment.pipeline.load_prompts", return_value=(FIT_PROMPTS, None)):
+            plan, error = retry_plan(self.pool, run_id)
+
+        self.assertIsNone(error)
+        self.assertEqual(plan["jobs"], [])
+        self.assertEqual(plan["left_out"], 1)
 
     def test_left_out_rows_are_counted_in_the_dry_run(self):
         run_id = self.make_finished_run([

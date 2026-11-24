@@ -7,6 +7,7 @@ from enrichment.config import (
     RETRY_MAX_ATTEMPTS,
 )
 from enrichment.email_lookup import needs_lookup
+from enrichment.fit_field import fit_is_missing
 from enrichment.lookup_rules import DEFAULT_RULE
 
 STATUSES = ("new", "cached", "prompt changed", "lookup owed", "no pdf")
@@ -118,16 +119,20 @@ def is_non_pdf_link(url: str, hosts: tuple) -> bool:
 
 
 def row_status(cached: dict | None, current_version: str, lookup_enabled: bool, rule: dict | None,
-               url: str = "", non_pdf_hosts: tuple = ()) -> str:
+               url: str = "", non_pdf_hosts: tuple = (), fit_field: str | None = None) -> str:
     """What a run would do with one row: one of STATUSES.
 
     An entry without a prompt_version cannot be trusted to match the prompt, so it counts as changed.
+    A saved answer without the fit label its prompt asks for does not count as saved, so the row is
+    "new" and is extracted again, even when --keep-old would otherwise use the old answer.
     A new row on a host that holds no PDF is "no pdf": it still runs, fails at strip: for free, and costs nothing.
     """
 
     if cached is None:
         if is_non_pdf_link(url, non_pdf_hosts):
             return "no pdf"
+        return "new"
+    if fit_is_missing(cached.get("extract") or {}, fit_field):
         return "new"
     if cached.get("prompt_version") != current_version:
         return "prompt changed"

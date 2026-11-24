@@ -19,6 +19,7 @@ from enrichment.board_runner import (
     run_board,
 )
 from enrichment.db import apply_schema
+from enrichment.pipeline import run_pipeline
 from enrichment.store import save_extract
 
 TEST_DATABASE_URL = os.getenv("TEST_DATABASE_URL")
@@ -54,6 +55,7 @@ PROMPTS = {
     "lookup_system": "look up the email",
     "lookup_user": "{{first_name}} {{last_name}} {{firm}} {{address}} {{phone}}",
     "lookup_rule": {"field": "expert_fit", "values": ["strong_fit", "possible_fit"]},
+    "fit_field": "expert_fit",
     "oneliner_rules": {
         "openers": ["I came across", "I stumbled upon"],
         "tail": "and wanted to connect about expert review.",
@@ -456,7 +458,8 @@ class TestRunBoard(unittest.TestCase):
         with self.pool.connection() as conn:
             return conn.execute("SELECT status FROM runs WHERE id = %s", (run_id,)).fetchone()[0]
 
-    def seed_cached(self, url: str, prompt_version: str = "an-older-prompt") -> None:
+    def seed_cached(self, url: str, prompt_version: str = "an-older-prompt",
+                    fit: str | None = "not_fit") -> None:
         entry = {
             "url": url,
             "expert": EXPERT,
@@ -464,7 +467,7 @@ class TestRunBoard(unittest.TestCase):
             "source": "native",
             "cost": 0.0,
             "email_lookup": True,
-            "extract": {"attorneys": [], "expert_fit": "not_fit"},
+            "extract": {"attorneys": [], "expert_fit": fit},
         }
         saved, error = save_extract(self.pool, entry)
         self.assertIsNone(error)
@@ -717,6 +720,43 @@ class TestRunBoard(unittest.TestCase):
         with self.pool.connection() as conn:
             versions = conn.execute("SELECT prompt_version FROM extracts ORDER BY url").fetchall()
         self.assertEqual([row[0] for row in versions], ["an-older-prompt", "an-older-prompt"])
+
+    def test_saved_answers_without_fit_never_hold_a_file_back(self):
+        board_service = self.make_board([self.file_link("file-0")])
+        file_service = self.make_file_service("file-0", rows=1)
+        self.seed_cached("https://example.com/file-0/0.pdf", fit=None)
+        openrouter = FakeOpenRouter()
+
+        summary, error = self.run_the_board(board_service, [file_service], openrouter=openrouter)
+
+        self.assertIsNone(error)
+        self.assertEqual(summary["done"], 1)
+        self.assertEqual(openrouter.calls, 1)
+
+    def test_board_dry_run_counts_a_saved_answer_without_fit_as_new(self):
+        board_service = self.make_board([self.file_link("file-0")])
+        file_service = self.make_file_service("file-0", rows=1)
+        self.seed_cached("https://example.com/file-0/0.pdf", prompt_version="v1", fit=None)
+
+        summary, error = self.run_the_board(board_service, [file_service], dry_run=True)
+
+        self.assertIsNone(error)
+        self.assertEqual(summary["new"], 1)
+        self.assertEqual(summary["cached"], 0)
+
+    def test_single_run_dry_run_counts_a_saved_answer_without_fit_as_new(self):
+        file_service = self.make_file_service("file-0", rows=1)
+        self.seed_cached("https://example.com/file-0/0.pdf", prompt_version="v1", fit=None)
+
+        with patch("enrichment.pipeline.load_prompts", return_value=(PROMPTS, None)):
+            summary, error = run_pipeline(
+                self.pool, file_service, None, FakeOpenRouter(), self.file_link("file-0"), EXPERT, None, None,
+                2, None, False, "stop", True, None, 1,
+            )
+
+        self.assertIsNone(error)
+        self.assertEqual(summary["new"], 1)
+        self.assertEqual(summary["cached"], 0)
 
     def test_run_settings_store_the_board_prompt_change_mode(self):
         board_service = self.make_board([self.file_link("file-0")])

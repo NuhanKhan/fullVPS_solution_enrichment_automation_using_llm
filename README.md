@@ -329,6 +329,8 @@ Finished rows are cached in `.cache/`, keyed by expert and PDF link, so no docum
 
 A row cached during an earlier run is still owed a lookup when lookup is on and an attorney under today's rule has never been tried (blank `search_query`); the next run pays only for that lookup. An attorney that was already tried is never asked again, even when nothing was found.
 
+An answer without the fit label its prompt asks for is a failed row, not a saved one. The label is `expert_fit` when the prompt's JSON structure asks for it, otherwise the field named by the expert's lookup rule (`morhaim_status` for Morhaim); a prompt that asks for no fit label is unchanged. A fresh reply without it fails with `validate: expert_fit is missing` (the real field name), is not cached, and pays for no email lookup. An old saved answer without it counts as new, so the row is extracted again and the old entry is replaced, and `--retry-failed` treats a finished row without it as a failed row.
+
 Text from scanned (OCR) documents is kept too, in `.cache/ocr/`, keyed by PDF link only. Any expert and any prompt version reuses it, so a document is never OCR'd twice. Text-layer documents are simply downloaded again, which is free.
 
 To force a row to be processed again, delete its file from `.cache/`. The cache holds client case data and is not committed.
