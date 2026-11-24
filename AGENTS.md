@@ -141,7 +141,7 @@ Do not relearn them.
 - One attempt per paid call. No retries on OCR or LLM calls (`LLM_MAX_RETRIES = 0`). A retry can double the bill. One exception (user decision 2026-11-24): an OCR call that Mistral refuses with HTTP 503 (overloaded) may be repeated after a pause.
 - Never pay for the same document twice: check the store before OCR or an LLM call.
 - One attorney object per email address. First and last name are null unless stated in the document. Never infer a name from an email prefix.
-- Every row gets an outreach one-liner, including not-fit cases. No blanks.
+- Every row gets an outreach one-liner, including not-fit cases. No blanks. One exception (user decision 2026-11-24): rows written from the neutral reading, without an expert prompt, have none.
 - When merging email lookup results back into a row, copy all existing fields and only overwrite the email. Hand-picking fields drops the scoring columns.
 - Google Sheets allows about 60 reads and 60 writes a minute. Read a tab once, write in as few calls as possible.
 - Prompt output field names must match what `format_output.py` reads. Test this. All rows blank in a column means a mapping bug; some rows blank means source data.
