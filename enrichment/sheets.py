@@ -241,6 +241,36 @@ def chunk_rows(rows: list[list], size: int) -> list[list[list]]:
         batches.append(rows[start:start + size])
     return batches
 
+def grow_tab(service: Resource, sheet_id: str, tab: str, rows_needed: int) -> tuple[bool | None, str | None]:
+    """Give a tab at least rows_needed rows. Never makes it smaller. Returns (True if changed, None) or (None, error)."""
+
+    try:
+        request = service.spreadsheets().get(
+            spreadsheetId=sheet_id, fields="sheets.properties(title,sheetId,gridProperties.rowCount)",
+        )
+        meta = execute(request, repeat_safe=True)
+        for sheet in meta.get("sheets", []):
+            properties = sheet["properties"]
+            if properties["title"] != tab:
+                continue
+            if properties.get("gridProperties", {}).get("rowCount", 0) >= rows_needed:
+                return (False, None)
+            change = {
+                "properties": {"sheetId": properties["sheetId"], "gridProperties": {"rowCount": rows_needed}},
+                "fields": "gridProperties.rowCount",
+            }
+            request = service.spreadsheets().batchUpdate(
+                spreadsheetId=sheet_id, body={"requests": [{"updateSheetProperties": change}]},
+            )
+            execute(request, repeat_safe=True)
+            return (True, None)
+    except GOOGLE_ERRORS as e:
+        logging.error(f"Error growing tab {tab} to {rows_needed} rows: {e}")
+        return (None, str(e))
+
+    return (None, f"tab {tab!r} not found")
+
+
 def write_table(service: Resource, sheet_id: str, tab: str, header: list[str],
                 rows: list[list]) -> tuple[int | None, str | None]:
     """Write header and rows to a tab in as few update calls as possible.
@@ -258,6 +288,12 @@ def write_table(service: Resource, sheet_id: str, tab: str, header: list[str],
     # The header takes one row of the first part, so leave room for it there
     rows_per_part = max(1, SHEETS_MAX_CELLS_PER_WRITE // len(header))
     first_part_rows = max(1, rows_per_part - 1)
+
+    # A write grows the tab only when it starts inside it, so a later part would be refused
+    if len(rows) > first_part_rows:
+        _grown, error = grow_tab(service, sheet_id, tab, len(rows) + 1)
+        if error:
+            return (None, f"export: {error}")
 
     written_cells = 0
     start_row = 1

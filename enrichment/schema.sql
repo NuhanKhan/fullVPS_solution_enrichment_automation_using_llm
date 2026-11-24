@@ -154,7 +154,8 @@ JOIN v_run_live l ON l.run_id = j.run_id;
 
 -- One row per run. The job counts come from v_jobs, so v_runs and v_jobs cannot disagree on
 -- failures. state tells a live run from one whose process died while its status still says
--- running. Rows working in an interrupted run are not in progress (see v_jobs.in_progress).
+-- running. A resumed run is live while its status still says stopped, so it counts as running.
+-- Rows working in an interrupted run are not in progress (see v_jobs.in_progress).
 CREATE OR REPLACE VIEW v_runs AS
 WITH job_counts AS (
     SELECT
@@ -179,7 +180,7 @@ SELECT
     r.status,
     l.live,
     CASE
-        WHEN r.status = 'running' AND l.live THEN 'running'
+        WHEN l.live AND r.status <> 'finished' THEN 'running'
         WHEN r.status = 'running' THEN 'interrupted'
         ELSE r.status
     END AS state,

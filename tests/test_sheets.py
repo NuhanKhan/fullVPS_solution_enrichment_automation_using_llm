@@ -257,7 +257,8 @@ class FakeSpreadsheets:
     def get(self, spreadsheetId: str, fields: str) -> FakeRequest:
         sheets = []
         for index, title in enumerate(self.tabs):
-            sheets.append({"properties": {"title": title, "sheetId": index}})
+            sheets.append({"properties": {"title": title, "sheetId": index,
+                                          "gridProperties": {"rowCount": 1000}}})
         return FakeRequest({"sheets": sheets})
 
     def batchUpdate(self, spreadsheetId: str, body: dict) -> FakeRequest:
@@ -275,6 +276,57 @@ class FakeService:
 
     def spreadsheets(self) -> FakeSpreadsheets:
         return FakeSpreadsheets(self.calls, self.tabs, self.error)
+
+
+class FakeLimitedValues:
+
+    def __init__(self, service: "FakeLimitedService"):
+        self.service = service
+
+    def update(self, spreadsheetId: str, range: str, valueInputOption: str, body: dict) -> FakeRequest:
+        start_row = int(range.split("!A")[1])
+        if start_row > self.service.grid_rows:
+            raise HttpError(FakeResponse(), b'{"error": {"message": "exceeds grid limits"}}')
+        # Like Google: a write that starts inside the grid grows it as far as it reaches
+        self.service.grid_rows = max(self.service.grid_rows, start_row + len(body["values"]) - 1)
+        self.service.written.extend(body["values"])
+        return FakeRequest()
+
+
+class FakeLimitedSpreadsheets:
+
+    def __init__(self, service: "FakeLimitedService"):
+        self.service = service
+
+    def values(self) -> FakeLimitedValues:
+        return FakeLimitedValues(self.service)
+
+    def get(self, spreadsheetId: str, fields: str) -> FakeRequest:
+        properties = {"title": "Output", "sheetId": 7}
+        if "gridProperties" in fields:
+            properties["gridProperties"] = {"rowCount": self.service.grid_rows, "columnCount": 26}
+        return FakeRequest({"sheets": [
+            {"properties": {"title": "Final", "sheetId": 1, "gridProperties": {"rowCount": 99999}}},
+            {"properties": properties},
+        ]})
+
+    def batchUpdate(self, spreadsheetId: str, body: dict) -> FakeRequest:
+        change = body["requests"][0]["updateSheetProperties"]
+        self.service.grid_changes.append(change)
+        self.service.grid_rows = change["properties"]["gridProperties"]["rowCount"]
+        return FakeRequest()
+
+
+class FakeLimitedService:
+    """A Sheets service whose Output tab has a limited number of rows, like a real new tab."""
+
+    def __init__(self, grid_rows: int):
+        self.grid_rows = grid_rows
+        self.grid_changes = []
+        self.written = []
+
+    def spreadsheets(self) -> FakeLimitedSpreadsheets:
+        return FakeLimitedSpreadsheets(self)
 
 
 TABLE_HEADER = ["row_index", "expert"]
@@ -324,6 +376,31 @@ class TestWriteTable(unittest.TestCase):
 
         self.assertEqual(written_values, [TABLE_HEADER] + rows)
         self.assertEqual(written, (len(rows) + 1) * len(TABLE_HEADER))
+
+    def test_table_in_parts_grows_the_tab_first(self):
+        service = FakeLimitedService(grid_rows=4)
+        rows = [[index, "ariel"] for index in range(2, 32)]
+
+        with patch("enrichment.sheets.SHEETS_MAX_CELLS_PER_WRITE", 20):
+            _, error = write_table(service, "sheet-id", "Output", TABLE_HEADER, rows)
+
+        self.assertIsNone(error)
+        self.assertEqual(service.written, [TABLE_HEADER] + rows)
+        self.assertEqual(service.grid_changes, [{
+            "properties": {"sheetId": 7, "gridProperties": {"rowCount": 31}},
+            "fields": "gridProperties.rowCount",
+        }])
+
+    def test_tab_that_is_big_enough_is_not_changed(self):
+        service = FakeLimitedService(grid_rows=500)
+        rows = [[index, "ariel"] for index in range(2, 32)]
+
+        with patch("enrichment.sheets.SHEETS_MAX_CELLS_PER_WRITE", 20):
+            _, error = write_table(service, "sheet-id", "Output", TABLE_HEADER, rows)
+
+        self.assertIsNone(error)
+        self.assertEqual(service.grid_changes, [])
+        self.assertEqual(service.grid_rows, 500)
 
     def test_write_table_quotes_a_tab_name_with_spaces(self):
         service = FakeService(tabs=["Output run 12"])
@@ -613,7 +690,8 @@ class FakeTableService:
         return self
 
     def get(self, spreadsheetId: str, fields: str) -> FakeRequest:
-        return FakeRequest({"sheets": [{"properties": {"title": "Final", "sheetId": 1}}]})
+        return FakeRequest({"sheets": [{"properties": {"title": "Final", "sheetId": 1,
+                                                       "gridProperties": {"rowCount": 1000}}}]})
 
     def values(self) -> "FakeTableService":
         return self

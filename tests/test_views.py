@@ -226,6 +226,28 @@ class TestRunView(ViewTestCase):
         self.assertEqual(row["status"], "running")
         self.assertEqual(row["state"], "interrupted")
 
+    def test_resumed_run_is_running_while_it_holds_its_lock(self):
+        # --resume continues a run that stopped at its cost limit; its status says stopped until the end
+        run_id = self.add_run(status="stopped", finished_at=datetime.now(UTC) - timedelta(minutes=1))
+        lock, error = acquire_run_lock(TEST_DATABASE_URL, run_id)
+        self.assertIsNone(error)
+        self.addCleanup(release_run_lock, lock)
+
+        self.assertEqual(self.run_row(run_id)["state"], "running")
+
+    def test_stopped_run_without_its_lock_stays_stopped(self):
+        run_id = self.add_run(status="stopped", finished_at=datetime.now(UTC))
+
+        self.assertEqual(self.run_row(run_id)["state"], "stopped")
+
+    def test_finished_run_that_is_exported_again_stays_finished(self):
+        run_id = self.add_run(status="finished", finished_at=datetime.now(UTC))
+        lock, error = acquire_run_lock(TEST_DATABASE_URL, run_id)
+        self.assertIsNone(error)
+        self.addCleanup(release_run_lock, lock)
+
+        self.assertEqual(self.run_row(run_id)["state"], "finished")
+
     def test_finished_run_is_never_interrupted(self):
         run_id = self.add_run(status="finished", finished_at=datetime.now(UTC))
 
