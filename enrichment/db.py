@@ -1,6 +1,7 @@
 from pathlib import Path
 
 import psycopg
+from psycopg import sql
 from psycopg_pool import ConnectionPool, PoolTimeout
 
 from enrichment.config import DATABASE_URL, DB_POOL_SIZE
@@ -20,6 +21,15 @@ def get_db_pool() -> ConnectionPool:
     return pool
 
 
+# The schema drops and creates the views, which drops every grant on them. Without putting the
+# grants back, Grafana stops working until db_tool.py grafana-reader is run (2026-11-24).
+VIEW_GRANTS_SQL = (
+    "SELECT table_name, grantee FROM information_schema.role_table_grants "
+    "WHERE table_schema = 'public' AND privilege_type = 'SELECT' AND grantee NOT IN (current_user, 'PUBLIC') "
+    "AND table_name IN (SELECT viewname FROM pg_views WHERE schemaname = 'public')"
+)
+
+
 def apply_schema(pool: ConnectionPool) -> tuple[bool | None, str | None]:
     try:
         schema_sql = SCHEMA_PATH.read_text(encoding="utf-8")
@@ -28,7 +38,10 @@ def apply_schema(pool: ConnectionPool) -> tuple[bool | None, str | None]:
 
     try:
         with pool.connection() as conn:
+            grants = conn.execute(VIEW_GRANTS_SQL).fetchall()
             conn.execute(schema_sql)
+            for view, role in grants:
+                conn.execute(sql.SQL("GRANT SELECT ON {} TO {}").format(sql.Identifier(view), sql.Identifier(role)))
     except (psycopg.Error, PoolTimeout) as exc:
         return None, f"db: apply schema: {exc}"
     return True, None

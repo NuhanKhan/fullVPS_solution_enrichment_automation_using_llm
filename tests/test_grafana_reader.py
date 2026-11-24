@@ -138,6 +138,37 @@ class TestGrafanaReader(unittest.TestCase):
                     conn.execute(f"SELECT * FROM {table}").fetchall()
                 conn.rollback()
 
+    def test_reader_keeps_its_views_when_the_schema_is_applied_again(self):
+        # Applying the schema drops and creates the views, which drops every grant on them
+        created, error = ensure_reader(self.pool, TEST_ROLE, FIRST_PASSWORD)
+        self.assertIsNone(error)
+        self.assertTrue(created)
+
+        applied, error = apply_schema(self.pool)
+
+        self.assertIsNone(error)
+        self.assertTrue(applied)
+        with psycopg.connect(self.reader_url()) as conn:
+            for view in VIEWS:
+                with self.subTest(view=view):
+                    conn.execute(sql.SQL("SELECT count(*) FROM {}").format(sql.Identifier(view)))
+        for table in TABLES + ["v_run_live"]:
+            with self.subTest(table=table), psycopg.connect(self.reader_url()) as conn, \
+                    self.assertRaises(InsufficientPrivilege):
+                conn.execute(sql.SQL("SELECT count(*) FROM {}").format(sql.Identifier(table)))
+
+    def test_role_that_could_read_only_one_view_gets_only_that_one_back(self):
+        ensure_reader(self.pool, TEST_ROLE, FIRST_PASSWORD)
+        with self.pool.connection() as conn:
+            conn.execute(sql.SQL("REVOKE SELECT ON v_jobs, v_steps FROM {}").format(sql.Identifier(TEST_ROLE)))
+
+        apply_schema(self.pool)
+
+        with psycopg.connect(self.reader_url()) as conn:
+            conn.execute("SELECT count(*) FROM v_runs")
+        with psycopg.connect(self.reader_url()) as conn, self.assertRaises(InsufficientPrivilege):
+            conn.execute("SELECT count(*) FROM v_jobs")
+
     def test_grafana_reader_cannot_read_matches(self):
         with self.pool.connection() as conn:
             conn.execute(
