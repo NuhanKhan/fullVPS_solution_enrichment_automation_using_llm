@@ -55,11 +55,14 @@ def add_prediction(stats: dict, judged_fit: str, predicted_fit: str, position: i
         stats["rank_first_three"]["count"] += 1
 
 
-def evaluate(cases: list[dict], predictions: dict[str, list[dict]]) -> dict:
+def evaluate(cases: list[dict], predictions: dict[str, list[dict]],
+             unknown: dict[str, list[str]] | None = None) -> dict:
     """Score predictions against the judged answer key, overall and per expert.
 
     Only (case, expert) pairs that were judged count in a rate. A prediction for an expert who was
-    never judged for that case is reported separately as unchecked.
+    never judged for that case is reported separately as unchecked. An expert listed in unknown for
+    a case could not be scored by the engine, so that judged pair counts in no rate either. Old
+    callers pass no unknown and get exactly the old numbers.
     """
 
     per_expert: dict[str, dict] = {}
@@ -67,8 +70,11 @@ def evaluate(cases: list[dict], predictions: dict[str, list[dict]]) -> dict:
     for case in cases:
         judged = case.get("judged") or {}
         predicted = predictions.get(case["url"], [])
+        unscored = set((unknown or {}).get(case["url"], []))
 
         for expert, fit in judged.items():
+            if expert in unscored:
+                continue
             stats = per_expert.setdefault(expert, empty_stats())
             position = find_position(predicted, expert)
 

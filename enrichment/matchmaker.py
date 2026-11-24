@@ -3,6 +3,7 @@ import math
 from openai import OpenAI
 
 from enrichment.config import (
+    ESTIMATED_COST_PER_MATCH,
     EXTRACT_PROVIDER,
     EXTRACT_PROVIDER_NAMES,
     MATCH_MAX_MATCHES,
@@ -172,3 +173,26 @@ def match_case(client: OpenAI, prompts: dict, profiles: dict, summary: str) -> t
         return None, cost, meta, error
 
     return matches, cost, meta, None
+
+
+class DeepSeekEngine:
+    """The chat matchmaker behind the same interface as the Jev engine."""
+
+    def __init__(self, client, prompts: dict, profiles: dict):
+        self.client = client
+        self.prompts = prompts
+        self.profiles = profiles
+        self.name = "deepseek"
+        self.estimated_cost = ESTIMATED_COST_PER_MATCH
+        self.version = match_version(prompts, profiles)
+
+    def ask(self, case: dict) -> tuple[list[dict] | None, float, dict, str | None]:
+        """Ask which experts fit one case. Only the summary is sent."""
+
+        return match_case(self.client, self.prompts, self.profiles, case["summary"])
+
+    def predictions(self, entry: dict) -> list[dict]:
+        return entry.get("matches") or []
+
+    def unknown(self, entry: dict) -> list[str]:
+        return []

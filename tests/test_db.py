@@ -185,7 +185,7 @@ class TestApplySchema(unittest.TestCase):
 
         self.assertEqual(columns, [
             "url", "version", "matches", "dropped", "cost", "provider",
-            "tokens_in", "tokens_out", "tokens_reasoning", "seconds", "created_at",
+            "tokens_in", "tokens_out", "tokens_reasoning", "seconds", "created_at", "raw",
         ])
 
     def test_apply_schema_then_list_tables_names_the_planned_tables(self):

@@ -216,6 +216,36 @@ class TestEvaluate(unittest.TestCase):
         self.assertEqual(overall["strong_exact"]["total"], 0)
         self.assertEqual(overall["unchecked_predictions"], 1)
 
+    def test_unknown_expert_counts_in_no_rate(self):
+        cases = [case(URL_A, {EXPERT_A: "strong_fit", EXPERT_B: "possible_fit"})]
+        predictions = {URL_A: [prediction(EXPERT_A, "strong_fit")]}
+
+        result = evaluate(cases, predictions, {URL_A: [EXPERT_B]})
+        overall = result["overall"]
+
+        self.assertEqual(overall["possible_found"]["total"], 0)
+        self.assertEqual(overall["possible_found"]["count"], 0)
+        self.assertEqual(overall["strong_found"]["total"], 1)
+        self.assertEqual(overall["strong_found"]["count"], 1)
+        self.assertEqual(overall["right_matches"]["total"], 1)
+
+    def test_old_calls_give_the_old_numbers(self):
+        cases = [
+            case(URL_A, {EXPERT_A: "strong_fit", EXPERT_B: "not_fit"}),
+            case(URL_B, {EXPERT_A: "possible_fit", EXPERT_B: "strong_fit"}),
+        ]
+        predictions = {
+            URL_A: [prediction(EXPERT_B, "possible_fit"), prediction(EXPERT_A, "strong_fit")],
+            URL_B: [prediction(EXPERT_X, "possible_fit")],
+        }
+
+        old = evaluate(cases, predictions)
+        with_empty_unknown = evaluate(cases, predictions, {})
+
+        self.assertEqual(old, with_empty_unknown)
+        self.assertEqual(old["overall"]["possible_found"]["total"], 1)
+        self.assertEqual(old["overall"]["possible_found"]["count"], 0)
+
     def test_existing_numbers_do_not_change(self):
         cases = [
             case(URL_A, {EXPERT_A: "strong_fit", EXPERT_B: "not_fit"}),
