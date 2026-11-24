@@ -75,6 +75,85 @@ ALTER TABLE job_steps ADD COLUMN IF NOT EXISTS tokens_in int NOT NULL DEFAULT 0;
 ALTER TABLE job_steps ADD COLUMN IF NOT EXISTS tokens_out int NOT NULL DEFAULT 0;
 ALTER TABLE job_steps ADD COLUMN IF NOT EXISTS tokens_reasoning int NOT NULL DEFAULT 0;
 
+-- The read-only copy of Smartlead's own history. Nothing here is ever sent back to Smartlead.
+CREATE TABLE IF NOT EXISTS smartlead_campaigns (
+    id bigint PRIMARY KEY,
+    name text,
+    status text,
+    client_id bigint,
+    parent_campaign_id bigint,
+    created_at timestamptz,
+    track_settings jsonb,
+    copied_at timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS smartlead_categories (
+    id bigint PRIMARY KEY,
+    name text,
+    sentiment text,
+    copied_at timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS smartlead_leads (
+    map_id bigint PRIMARY KEY,
+    campaign_id bigint,
+    lead_id bigint,
+    email text,
+    first_name text,
+    last_name text,
+    phone_number text,
+    company_name text,
+    website text,
+    location text,
+    status text,
+    category text,
+    is_unsubscribed boolean,
+    unsubscribed_clients jsonb,
+    last_sequence int,
+    open_count int,
+    reply_count int,
+    created_at timestamptz,
+    custom_fields jsonb,
+    copied_at timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS smartlead_emails (
+    stats_id text PRIMARY KEY,
+    campaign_id bigint,
+    lead_email text,
+    lead_name text,
+    lead_category text,
+    sequence_number int,
+    variant_id int,
+    subject text,
+    body text,
+    sent_time timestamptz,
+    open_time timestamptz,
+    click_time timestamptz,
+    reply_time timestamptz,
+    is_unsubscribed boolean,
+    is_bounced boolean,
+    sender_bounce boolean,
+    ignore_reply boolean,
+    copied_at timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS smartlead_progress (
+    campaign_id bigint PRIMARY KEY,
+    leads_copied int,
+    leads_done_at timestamptz,
+    emails_offset int DEFAULT 0,
+    emails_total int,
+    emails_stored int,
+    emails_done_at timestamptz,
+    error text
+);
+
+CREATE INDEX IF NOT EXISTS smartlead_leads_email_idx ON smartlead_leads (email);
+CREATE INDEX IF NOT EXISTS smartlead_leads_campaign_id_idx ON smartlead_leads (campaign_id);
+CREATE INDEX IF NOT EXISTS smartlead_emails_lead_email_idx ON smartlead_emails (lead_email);
+CREATE INDEX IF NOT EXISTS smartlead_emails_campaign_id_idx ON smartlead_emails (campaign_id);
+
 -- Read-only views for Grafana. No attorney name, email, phone or address is reachable here,
 -- and no view hands out output_rows or input_row as a whole.
 -- The views are dropped before creation because a new column (live, state, in_progress) cannot

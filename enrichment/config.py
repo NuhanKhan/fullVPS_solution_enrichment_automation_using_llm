@@ -26,6 +26,10 @@ if not DATABASE_URL:
 # and that command fails loudly while it is empty. The pipeline itself never needs it.
 GRAFANA_DB_PASSWORD = os.getenv("GRAFANA_DB_PASSWORD", "")
 
+# Smartlead is read only and only smartlead_tool.py needs it, so a machine without the key still
+# imports config for the pipeline. The copy command fails loudly while it is empty.
+SMARTLEAD_API_KEY = os.getenv("SMARTLEAD_API_KEY", "")
+
 # ---------- Settings ----------
 
 DOWNLOAD_TIMEOUT = 30
@@ -112,6 +116,20 @@ BOARD_STATUS_ERROR = "ERROR"
 GRAFANA_READER_ROLE = "grafana_reader"
 GRAFANA_READER_CONNECTION_LIMIT = 5
 GRAFANA_READER_STATEMENT_TIMEOUT = "15s"
+
+# Smartlead history copy. The account allows 60 requests a minute and 1,000 an hour; these leave
+# headroom. Pacing counts every attempt, including a request that was retried.
+SMARTLEAD_BASE_URL = "https://server.smartlead.ai/api/v1"
+SMARTLEAD_PER_MINUTE = 50
+SMARTLEAD_PER_HOUR = 900
+SMARTLEAD_EXPORT_TIMEOUT = 180  # a 10 MB leads export took 9 s on a quiet morning
+SMARTLEAD_PAGE_TIMEOUT = 120
+SMARTLEAD_CSV_FIELD_LIMIT = 10_000_000  # a single CSV field over 131,072 bytes is otherwise a csv.Error
+SMARTLEAD_MAX_TRIES = 3  # one request and at most two retries
+SMARTLEAD_RETRY_WAIT = 61  # seconds; the account window is 60 s
+SMARTLEAD_RETRY_STATUSES = (429, 500, 502, 503, 504)
+SMARTLEAD_EMAIL_PAGE = 1000  # the largest limit the statistics endpoint allows
+SMARTLEAD_MAX_FAILURES_IN_A_ROW = 3
 
 # Local paths
 OUTPUT_DIR = "output"
