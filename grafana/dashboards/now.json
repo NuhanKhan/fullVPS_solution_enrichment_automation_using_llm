@@ -20,14 +20,14 @@
     {
       "id": 1,
       "type": "stat",
-      "title": "Spent today (USD)",
+      "title": "Spent today (UTC)",
       "datasource": {
         "type": "postgres",
         "uid": "enrichment"
       },
       "gridPos": {
         "h": 4,
-        "w": 6,
+        "w": 5,
         "x": 0,
         "y": 0
       },
@@ -47,7 +47,16 @@
       "fieldConfig": {
         "defaults": {
           "unit": "currencyUSD",
-          "decimals": 4
+          "decimals": 4,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          }
         },
         "overrides": []
       },
@@ -64,20 +73,21 @@
         "justifyMode": "auto",
         "textMode": "auto",
         "wideLayout": true
-      }
+      },
+      "description": "US dollars since midnight UTC."
     },
     {
       "id": 2,
       "type": "stat",
-      "title": "Spent in the last hour (USD)",
+      "title": "Last 60 min (falls)",
       "datasource": {
         "type": "postgres",
         "uid": "enrichment"
       },
       "gridPos": {
         "h": 4,
-        "w": 6,
-        "x": 6,
+        "w": 5,
+        "x": 5,
         "y": 0
       },
       "targets": [
@@ -88,7 +98,7 @@
             "type": "postgres",
             "uid": "enrichment"
           },
-          "rawSql": "SELECT coalesce(sum(cost), 0) AS cost FROM v_steps WHERE started_at >= now() - interval '1 hour'",
+          "rawSql": "SELECT coalesce(sum(cost), 0) AS cost FROM v_steps WHERE started_at >= now() - interval '60 minutes'",
           "rawQuery": true,
           "editorMode": "code"
         }
@@ -96,7 +106,16 @@
       "fieldConfig": {
         "defaults": {
           "unit": "currencyUSD",
-          "decimals": 4
+          "decimals": 4,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          }
         },
         "overrides": []
       },
@@ -113,20 +132,21 @@
         "justifyMode": "auto",
         "textMode": "auto",
         "wideLayout": true
-      }
+      },
+      "description": "Only the last 60 minutes count, so older costs drop out and the number falls while nothing runs."
     },
     {
-      "id": 3,
+      "id": 9,
       "type": "stat",
-      "title": "Failed steps in the last hour",
+      "title": "Last paid call",
       "datasource": {
         "type": "postgres",
         "uid": "enrichment"
       },
       "gridPos": {
         "h": 4,
-        "w": 6,
-        "x": 12,
+        "w": 5,
+        "x": 10,
         "y": 0
       },
       "targets": [
@@ -137,7 +157,54 @@
             "type": "postgres",
             "uid": "enrichment"
           },
-          "rawSql": "SELECT count(*) AS failures FROM v_steps WHERE status = 'failed' AND started_at >= now() - interval '1 hour'",
+          "rawSql": "SELECT CASE WHEN last IS NULL THEN 'never' WHEN now() - last < interval '1 minute' THEN 'just now' WHEN now() - last < interval '2 minutes' THEN '1 minute ago' WHEN now() - last < interval '1 hour' THEN floor(date_part('epoch', now() - last) / 60)::int || ' minutes ago' WHEN now() - last < interval '2 hours' THEN '1 hour ago' WHEN now() - last < interval '2 days' THEN floor(date_part('epoch', now() - last) / 3600)::int || ' hours ago' ELSE floor(date_part('epoch', now() - last) / 86400)::int || ' days ago' END AS last_paid_call FROM (SELECT max(started_at + make_interval(secs => duration_ms / 1000.0)) AS last FROM v_steps WHERE cost > 0) paid",
+          "rawQuery": true,
+          "editorMode": "code"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "/.*/",
+          "values": false
+        },
+        "colorMode": "none",
+        "graphMode": "none",
+        "justifyMode": "auto",
+        "textMode": "auto",
+        "wideLayout": true
+      },
+      "description": "When the last call that cost money ended. While nothing runs, this only grows older."
+    },
+    {
+      "id": 3,
+      "type": "stat",
+      "title": "Failed, last 60 min",
+      "datasource": {
+        "type": "postgres",
+        "uid": "enrichment"
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 5,
+        "x": 15,
+        "y": 0
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "format": "table",
+          "datasource": {
+            "type": "postgres",
+            "uid": "enrichment"
+          },
+          "rawSql": "SELECT count(*) AS failures FROM v_steps WHERE status = 'failed' AND started_at >= now() - interval '60 minutes' AND detail NOT LIKE 'strip:%'",
           "rawQuery": true,
           "editorMode": "code"
         }
@@ -178,7 +245,8 @@
         "justifyMode": "auto",
         "textMode": "auto",
         "wideLayout": true
-      }
+      },
+      "description": "Links that hold no PDF (formsite) are free and not counted."
     },
     {
       "id": 4,
@@ -190,8 +258,8 @@
       },
       "gridPos": {
         "h": 4,
-        "w": 6,
-        "x": 18,
+        "w": 4,
+        "x": 20,
         "y": 0
       },
       "targets": [

@@ -234,6 +234,34 @@ class TestDashboardDefaults(unittest.TestCase):
             if panel["type"] == "timeseries":
                 self.assertEqual(panel["fieldConfig"]["defaults"]["custom"]["drawStyle"], "bars")
 
+    def test_the_hour_panel_says_that_it_falls_by_itself(self):
+        titles = [panel["title"] for panel in all_panels(self.dashboards["now.json"])]
+        self.assertIn("Last 60 min (falls)", titles)
+
+    def test_titles_of_the_first_row_are_short_enough_to_read(self):
+        # A title longer than this is cut off in a panel of this width on a normal screen
+        for panel in all_panels(self.dashboards["now.json"]):
+            if panel["gridPos"]["y"] == 0:
+                self.assertLessEqual(len(panel["title"]), 19, panel["title"])
+
+    def test_money_is_never_drawn_in_red(self):
+        # Grafana's own default turns any number from 80 up red
+        for name, dashboard in self.dashboards.items():
+            for panel in all_panels(dashboard):
+                defaults = panel.get("fieldConfig", {}).get("defaults", {})
+                if panel["type"] == "stat" and defaults.get("unit") == "currencyUSD":
+                    steps = defaults.get("thresholds", {}).get("steps")
+                    self.assertEqual(steps, [{"color": "green", "value": None}], f"{name}: {panel['title']}")
+
+    def test_panels_of_the_first_row_fill_it_without_overlap(self):
+        row = sorted((p["gridPos"]["x"], p["gridPos"]["w"]) for p in all_panels(self.dashboards["now.json"])
+                     if p["gridPos"]["y"] == 0)
+        end = 0
+        for x, width in row:
+            self.assertEqual(x, end)
+            end = x + width
+        self.assertEqual(end, 24)
+
     def test_the_first_screen_lists_the_latest_runs_with_a_link(self):
         panels = [panel for panel in all_panels(self.dashboards["now.json"]) if panel["title"] == "Latest runs"]
         self.assertEqual(len(panels), 1)
@@ -272,14 +300,15 @@ class TestDashboardDefaultsOnData(unittest.TestCase):
         return run_id
 
     def add_step(self, run_id: int, step: str, status: str = "ok", provider: str = "",
-                 cost: float = 0.0, duration_ms: int = 1000, tokens_out: int = 0) -> None:
+                 cost: float = 0.0, duration_ms: int = 1000, tokens_out: int = 0,
+                 minutes_ago: float = 0.0, detail: str = "") -> None:
         with self.pool.connection() as conn:
             job_id = conn.execute("SELECT id FROM jobs WHERE run_id = %s", (run_id,)).fetchone()[0]
             conn.execute(
                 "INSERT INTO job_steps (run_id, job_id, attempt, step, status, started_at, "
                 "duration_ms, cost, detail, provider, tokens_out) "
-                "VALUES (%s, %s, 1, %s, %s, now(), %s, %s, '', %s, %s)",
-                (run_id, job_id, step, status, duration_ms, cost, provider, tokens_out),
+                "VALUES (%s, %s, 1, %s, %s, now() - make_interval(secs => %s), %s, %s, %s, %s, %s)",
+                (run_id, job_id, step, status, minutes_ago * 60, duration_ms, cost, detail, provider, tokens_out),
             )
 
     def rows(self, sql: str) -> list:
@@ -317,6 +346,40 @@ class TestDashboardDefaultsOnData(unittest.TestCase):
                     cursor = conn.execute(substituted_sql(panel["targets"][0]["rawSql"]))
                     if any(column.type_display in ("text", "varchar") for column in cursor.description):
                         self.assertEqual(panel["options"]["reduceOptions"]["fields"], "/.*/", f"{name}: {panel['title']}")
+
+    def now_panel(self, title: str) -> str:
+        panel = next(panel for panel in all_panels(self.dashboards["now.json"]) if panel["title"] == title)
+        return substituted_sql(panel["targets"][0]["rawSql"])
+
+    def test_last_paid_call_is_said_in_words(self):
+        sql = self.now_panel("Last paid call")
+        self.assertEqual(self.rows(sql), [("never",)])
+        run_id = self.add_run("strong_fit")
+        for minutes, words in ((60 * 72, "3 days ago"), (60 * 5, "5 hours ago"), (18, "18 minutes ago"),
+                               (0, "just now")):
+            with self.subTest(words=words):
+                self.add_step(run_id, "extract", cost=0.01, duration_ms=0, minutes_ago=minutes)
+                self.assertEqual(self.rows(sql), [(words,)])
+
+    def test_free_steps_do_not_count_as_a_paid_call(self):
+        run_id = self.add_run("strong_fit")
+        self.add_step(run_id, "extract", cost=0.01, duration_ms=0, minutes_ago=30)
+        self.add_step(run_id, "download", cost=0.0)
+
+        self.assertEqual(self.rows(self.now_panel("Last paid call")), [("30 minutes ago",)])
+
+    def test_long_call_counts_from_its_end(self):
+        run_id = self.add_run("strong_fit")
+        self.add_step(run_id, "extract", cost=0.01, duration_ms=10 * 60 * 1000, minutes_ago=30)
+
+        self.assertEqual(self.rows(self.now_panel("Last paid call")), [("20 minutes ago",)])
+
+    def test_links_that_are_no_pdf_are_not_shown_as_failures(self):
+        run_id = self.add_run("strong_fit")
+        self.add_step(run_id, "download", "failed", detail="strip: no %PDF marker found")
+        self.add_step(run_id, "extract", "failed", detail="llm: empty reply")
+
+        self.assertEqual(self.rows(self.now_panel("Failed, last 60 min")), [(1,)])
 
     def test_provider_table_runs_and_groups(self):
         run_id = self.add_run("strong_fit")
