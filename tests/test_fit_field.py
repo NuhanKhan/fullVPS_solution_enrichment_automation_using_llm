@@ -18,11 +18,15 @@ NO_FIT_FIELD_PROMPTS = {
     "anthony_andre_slip_and_fall",
     "carl_berkowitz_transportation_safety",
     "cassandre_voltaire_wound_care",
-    "jim_wheeler_obgyn",
     "kit_darby_aviation",
     "medilex_medical",
-    "richard_brue_hospitalist",
     "steve_white_forensic_pathology",
+}
+
+OWN_FIT_FIELDS = {
+    "jim_wheeler_obgyn": "case_fit",
+    "richard_brue_hospitalist": "hospitalist_status",
+    "sam_morhaim_periodontics": "morhaim_status",
 }
 
 
@@ -75,10 +79,8 @@ class TestRequiredFitField(unittest.TestCase):
                     template = f.read()
                 if expert in NO_FIT_FIELD_PROMPTS:
                     expected = None
-                elif expert == "sam_morhaim_periodontics":
-                    expected = "morhaim_status"
                 else:
-                    expected = "expert_fit"
+                    expected = OWN_FIT_FIELDS.get(expert, "expert_fit")
                 self.assertEqual(required_fit_field(template, rule_for_expert(rules, expert)), expected)
 
 

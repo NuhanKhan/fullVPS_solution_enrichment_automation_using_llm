@@ -77,11 +77,23 @@ class TestRealRulesFile(unittest.TestCase):
             self.assertTrue(expert in self.rules or "strong_fit" in prompt,
                             f"{expert}: its missing emails would never be looked up")
 
-    def test_the_four_experts_without_strong_fit_look_up_every_named_attorney(self):
-        for expert in ("anthony_andre_slip_and_fall", "jim_wheeler_obgyn", "prison_medicine",
-                       "richard_brue_hospitalist"):
+    def test_andre_has_no_label_so_every_named_attorney_is_looked_up(self):
+        self.assertTrue(case_wants_lookup(rule_for_expert(self.rules, "anthony_andre_slip_and_fall"), {}))
+
+    def test_experts_with_their_own_labels_look_up_all_but_the_rejected_cases(self):
+        wanted = {
+            "jim_wheeler_obgyn": ("case_fit", ["qualified", "requires_manual_review"], "not_qualified"),
+            "richard_brue_hospitalist": ("hospitalist_status", ["qualified", "requires_manual_review"],
+                                         "not_qualified"),
+            "prison_medicine": ("expert_fit", ["fit", "unclear"], "not_fit"),
+        }
+        for expert, (field, values, rejected) in wanted.items():
             rule = rule_for_expert(self.rules, expert)
-            self.assertTrue(case_wants_lookup(rule, {}), expert)
+            with self.subTest(expert=expert):
+                for value in values:
+                    self.assertTrue(case_wants_lookup(rule, {field: value}), value)
+                self.assertFalse(case_wants_lookup(rule, {field: rejected}))
+                self.assertFalse(case_wants_lookup(rule, {}))
 
 
 class TestCaseWantsLookup(unittest.TestCase):
