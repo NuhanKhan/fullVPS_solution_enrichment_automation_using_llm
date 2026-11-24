@@ -79,6 +79,8 @@ SAVE_READING_SQL = (
 
 LOAD_ATTORNEYS_SQL = "SELECT url, expert, extract FROM extracts ORDER BY url, expert"
 
+LOAD_EXTRACTS_OF_URL_SQL = "SELECT extract FROM extracts WHERE url = %s ORDER BY expert"
+
 
 def extract_entry(row: tuple) -> dict:
     """Row from extracts in the same shape the JSON cache used."""
@@ -167,6 +169,21 @@ def match_entry(row: tuple) -> dict:
         "seconds": float(row[9]) if row[9] is not None else 0.0,
         "raw": row[10],
     }
+
+
+def load_extracts_of_url(pool: ConnectionPool, url: str) -> tuple[list[dict] | None, str | None]:
+    """Every extract saved for one url, any expert. Returns (extracts, None) or (None, "db: ...")."""
+
+    try:
+        with pool.connection() as conn:
+            rows = conn.execute(LOAD_EXTRACTS_OF_URL_SQL, (url.strip(),)).fetchall()
+    except psycopg.Error as exc:
+        return None, f"db: load extracts of url: {exc}"
+
+    extracts = []
+    for row in rows:
+        extracts.append(row[0])
+    return extracts, None
 
 
 def load_match(pool: ConnectionPool, url: str, version: str) -> tuple[dict | None, str | None]:

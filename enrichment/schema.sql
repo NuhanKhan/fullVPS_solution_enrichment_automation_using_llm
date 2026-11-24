@@ -121,7 +121,7 @@ CREATE TABLE IF NOT EXISTS job_steps (
     run_id bigint NOT NULL REFERENCES runs (id),
     job_id bigint NOT NULL REFERENCES jobs (id),
     attempt int NOT NULL,
-    step text NOT NULL CHECK (step IN ('cache', 'download', 'native_text', 'ocr', 'extract', 'email_lookup')),
+    step text NOT NULL CHECK (step IN ('cache', 'download', 'native_text', 'ocr', 'read', 'match', 'extract', 'email_lookup')),
     status text NOT NULL CHECK (status IN ('ok', 'skipped', 'failed')),
     started_at timestamptz NOT NULL,
     duration_ms int NOT NULL,
@@ -131,6 +131,11 @@ CREATE TABLE IF NOT EXISTS job_steps (
 
 CREATE INDEX IF NOT EXISTS job_steps_job_id_idx ON job_steps (job_id);
 CREATE INDEX IF NOT EXISTS job_steps_run_id_idx ON job_steps (run_id);
+
+-- The step names of an earlier version are widened to the list above; every existing step is kept.
+ALTER TABLE job_steps DROP CONSTRAINT IF EXISTS job_steps_step_check;
+ALTER TABLE job_steps ADD CONSTRAINT job_steps_step_check
+    CHECK (step IN ('cache', 'download', 'native_text', 'ocr', 'read', 'match', 'extract', 'email_lookup'));
 
 ALTER TABLE jobs ADD COLUMN IF NOT EXISTS attempts int NOT NULL DEFAULT 0;
 

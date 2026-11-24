@@ -29,6 +29,51 @@ def needs_lookup(attorney: dict, extract: dict, rule: dict | None) -> bool:
     return case_wants_lookup(rule or DEFAULT_RULE, extract)
 
 
+def name_key(attorney: dict) -> tuple[str, str] | None:
+    """The key an attorney is known by across experts, or None when the name is too thin.
+
+    A last name of fewer than two letters is not used, so a stray initial never stands for a person.
+    """
+
+    first = str(attorney.get("first_name") or "").strip().lower()
+    last = str(attorney.get("last_name") or "").strip().lower()
+    if len(last) < 2:
+        return None
+    return (first, last)
+
+
+def saved_email_fields(attorney: dict) -> dict:
+    """The four fields a finished lookup leaves on an attorney."""
+
+    return {
+        "email": attorney.get("email") or "",
+        "search_query": attorney.get("search_query") or "",
+        "email_source": attorney.get("email_source") or "",
+        "email_check": attorney.get("email_check") or "",
+    }
+
+
+def known_from_saved(rows: list[dict]) -> dict:
+    """The lookup answers already saved for one complaint, by name, across all experts.
+
+    Only an attorney with a search_query was asked. An answer with an email wins over one
+    without, whatever order the rows come in.
+    """
+
+    known = {}
+    for extract in rows:
+        for attorney in extract.get("attorneys") or []:
+            if not attorney.get("search_query"):
+                continue
+            key = name_key(attorney)
+            if key is None:
+                continue
+            saved = saved_email_fields(attorney)
+            if key not in known or (saved["email"] and not known[key]["email"]):
+                known[key] = saved
+    return known
+
+
 def build_lookup_messages(system: str, user_template: str, attorney: dict, firm: str | None) -> tuple[list[dict] | None, str | None]:
     values = {
         "first_name": attorney.get("first_name") or "",
@@ -111,12 +156,14 @@ def lookup_email(client: OpenAI, messages: list[dict]) -> tuple[str | None, floa
 
 
 def fill_missing_emails(client: OpenAI, system: str, user_template: str, extract: dict,
-                        lookup_enabled: bool, rule: dict | None = None,
+                        lookup_enabled: bool, rule: dict | None = None, known: dict | None = None,
                         steps=NO_STEPS) -> tuple[dict, float, list[str]]:
     """Look up missing emails. Adds needs_email_search, search_query, email_source and email_check to every attorney.
 
     With lookup_enabled False no call is made, but every attorney is still marked, so the columns stay the same.
     An attorney with a search_query was already asked; it is skipped and its fields are kept as they are.
+    With known, an attorney whose name was already looked up for another expert takes that answer
+    without a call, and every lookup that did not fail is added to known, found or not.
 
     Returns (new extract, total lookup cost, list of lookup errors for the caller to log). A failed
     lookup leaves that attorney's email empty, it never drops the row. Each paid lookup records one
@@ -152,6 +199,17 @@ def fill_missing_emails(client: OpenAI, system: str, user_template: str, extract
             attorneys.append(result)
             continue
 
+        key = name_key(attorney)
+        if known is not None and key is not None and key in known:
+            saved = known[key]
+            result["search_query"] = saved["search_query"]
+            result["email_source"] = saved["email_source"]
+            result["email_check"] = saved["email_check"]
+            if saved["email"]:
+                result = merge_email(result, saved["email"])
+            attorneys.append(result)
+            continue
+
         messages, error = build_lookup_messages(system, user_template, attorney, firm)
         if error:
             errors.append(f"email prompt: {error}")
@@ -175,6 +233,14 @@ def fill_missing_emails(client: OpenAI, system: str, user_template: str, extract
                          f"found, {result['email_check']}", meta=meta)
         else:
             steps.record("email_lookup", "ok", started_at, duration, cost, "not found", meta=meta)
+
+        if not error and known is not None and key is not None:
+            known[key] = {
+                "email": email or "",
+                "search_query": result["search_query"],
+                "email_source": result["email_source"],
+                "email_check": result["email_check"],
+            }
 
         attorneys.append(result)
 

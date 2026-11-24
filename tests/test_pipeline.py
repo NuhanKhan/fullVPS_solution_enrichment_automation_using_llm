@@ -305,6 +305,21 @@ class TestProcessRowSteps(unittest.TestCase):
         self.assertEqual(output_rows[0]["attorney_email"], "ann@example.com")
         self.assertAlmostEqual(cost, COST_PER_CALL)
 
+    def test_process_row_without_text_source_is_unchanged(self):
+        calls = []
+
+        def fake_get_text(pool, mistral, row_index, url, steps=None):
+            calls.append(url)
+            return {"text": "GIVEN TEXT", "source": "native", "error": None, "cost": 0.0}
+
+        with patch("enrichment.pipeline.get_text", side_effect=fake_get_text):
+            output_rows, cost = self.process()
+
+        self.assertEqual(calls, [URL])
+        self.assertEqual(output_rows[0]["expert_fit"], "not_fit")
+        self.assertEqual(output_rows[0]["attorney_email"], "ann@example.com")
+        self.assertAlmostEqual(cost, COST_PER_CALL)
+
     def test_scanned_row_records_ocr_with_its_cost(self):
         def short_native_text(pdf_bytes: bytes) -> tuple[str | None, int, str | None, int, int]:
             return ("short", 1, None, 0, 0)
