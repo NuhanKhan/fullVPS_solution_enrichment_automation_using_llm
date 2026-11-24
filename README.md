@@ -5,7 +5,7 @@ Reads court complaint PDF links from a Google Sheet, extracts attorney and case 
 For each row:
 
 1. Download the complaint PDF (amlaw HTML wrappers are stripped).
-2. Read its text layer, or OCR it with Mistral when the PDF is a scan.
+2. Read its text layer, or OCR it with Mistral when the PDF is a scan or the text reader fails on it.
 3. Send the text to an LLM with the expert's prompt. It returns the attorneys, a short case name, a summary, the expert fit (`strong_fit`, `possible_fit`, `not_fit`) and an outreach one-liner.
 4. For fit cases, look up attorneys whose email is not in the complaint (Perplexity, optional).
 5. Export the run: one row per attorney to a new tab in the sheet and a CSV in `output/`.

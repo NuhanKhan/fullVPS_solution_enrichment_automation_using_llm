@@ -65,12 +65,20 @@ def table_to_csv(header: list[str], rows: list[list]) -> str:
     return buffer.getvalue()
 
 
+def cell_text(value: object) -> str:
+    """A value as Sheets shows it: a whole number has no decimals there, so 400000.0 reads 400000."""
+
+    if isinstance(value, float) and value.is_integer():
+        return str(int(value))
+    return str(value)
+
+
 def table_text(header: list[str], rows: list[list]) -> list[list[str]]:
     """The table as strings, with trailing blank cells and trailing blank rows ignored."""
 
     text = []
     for row in [header] + rows:
-        cells = [str(value) for value in row]
+        cells = [cell_text(value) for value in row]
         while cells and cells[-1] == "":
             cells.pop()
         text.append(cells)

@@ -10,7 +10,14 @@ from psycopg_pool import ConnectionPool
 
 from enrichment import export as export_module
 from enrichment.db import apply_schema
-from enrichment.export import build_table, export_run, save_csv, table_to_csv
+from enrichment.export import (
+    build_table,
+    export_run,
+    save_csv,
+    sheet_table_text,
+    table_text,
+    table_to_csv,
+)
 from enrichment.format_output import build_output_rows, default_columns
 from enrichment.job_queue import add_jobs, claim_job, create_run, finish_job, get_run
 
@@ -109,6 +116,28 @@ class TestBuildTable(unittest.TestCase):
         header, rows = build_table([])
         self.assertEqual(header, [])
         self.assertEqual(rows, [])
+
+
+class TestTableText(unittest.TestCase):
+
+    def test_whole_number_float_reads_like_the_sheet_shows_it(self):
+        header = ["row_index", "claim_amount", "confidence_score"]
+        written = table_text(header, [[95, 400000.0, 1.0]])
+        shown = sheet_table_text([header, ["95", "400000", "1"]])
+
+        self.assertEqual(written, shown)
+
+    def test_float_with_decimals_is_kept(self):
+        self.assertEqual(table_text(["a"], [[0.95], [1250000.5]]), [["a"], ["0.95"], ["1250000.5"]])
+
+    def test_text_that_looks_like_a_float_is_kept(self):
+        self.assertEqual(table_text(["a"], [["400000.0"]]), [["a"], ["400000.0"]])
+
+    def test_a_changed_number_is_still_a_change(self):
+        self.assertNotEqual(table_text(["a"], [[1.0]]), sheet_table_text([["a"], ["2"]]))
+
+    def test_infinite_number_does_not_crash(self):
+        self.assertEqual(table_text(["a"], [[float("inf")]]), [["a"], ["inf"]])
 
 
 class TestTableToCsv(unittest.TestCase):

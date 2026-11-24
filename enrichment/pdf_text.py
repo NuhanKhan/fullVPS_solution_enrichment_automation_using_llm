@@ -18,7 +18,7 @@ from enrichment.config import (
     OCR_BUSY_WAITS,
 )
 from enrichment.native_text import extract_native_text
-from enrichment.native_text_runner import read_native_text
+from enrichment.native_text_runner import read_native_text, reader_failed
 from enrichment.steps import NO_STEPS, elapsed_ms, now_utc
 
 # extract_native_text stays importable from here, so callers and tests written for the old
@@ -171,19 +171,24 @@ def get_pdf_text(client: Mistral, url: str, steps=NO_STEPS) -> dict:
     steps.record("download", "ok", started_at, elapsed_ms(started), 0.0, size_kb)
 
     started_at = now_utc()
-    text, page_count, error, waited_ms, run_ms = read_native_text(clean_bytes)
-    if error:
-        steps.record("native_text", "failed", started_at, run_ms, 0.0, f"native: {error}")
-        return {"text": "", "source": "", "error": f"native: {error}", "cost": 0.0}
-    steps.record("native_text", "ok", started_at, run_ms, 0.0, native_detail(page_count, text, waited_ms))
+    text, page_count, native_error, waited_ms, run_ms = read_native_text(clean_bytes)
+    if native_error:
+        steps.record("native_text", "failed", started_at, run_ms, 0.0, f"native: {native_error}")
+        if not reader_failed(native_error):
+            return {"text": "", "source": "", "error": f"native: {native_error}", "cost": 0.0}
+        logging.warning(f"native: {native_error}, reading the PDF as a scan")
+    else:
+        steps.record("native_text", "ok", started_at, run_ms, 0.0, native_detail(page_count, text, waited_ms))
 
     source = "native"
     cost = 0.0
-    if needs_ocr(text, page_count):
+    if native_error or needs_ocr(text, page_count):
         started = time.monotonic()
         started_at = now_utc()
         ocr_text, pages, error = ocr_pdf(client, clean_bytes)
         if error:
+            if native_error:
+                error = f"{error} (native: {native_error})"
             steps.record("ocr", "failed", started_at, elapsed_ms(started), 0.0, f"ocr: {error}")
             return {"text": "", "source": "", "error": f"ocr: {error}", "cost": 0.0}
         cost = pages * MISTRAL_OCR_COST_PER_PAGE

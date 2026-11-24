@@ -61,6 +61,12 @@ def last_stderr_line(stderr: bytes) -> str:
     return lines[-1][:STDERR_DETAIL_CHARS]
 
 
+def reader_failed(error: str) -> bool:
+    """True when pypdf itself gave up on the PDF, not when the child was killed, crashed or never ran."""
+
+    return not error.startswith(("timed out", "worker "))
+
+
 def parse_reply(stdout: bytes, exit_code: int) -> tuple[str | None, int, str | None]:
     """The three values the child sent, or an error that says what came back instead."""
 

@@ -5,7 +5,14 @@ from unittest.mock import call, patch
 import httpx2
 from mistralai.client.errors import SDKError
 
-from enrichment.pdf_text import cap_text, is_ocr_busy, needs_ocr, ocr_pdf, strip_wrapper
+from enrichment.pdf_text import (
+    cap_text,
+    get_pdf_text,
+    is_ocr_busy,
+    needs_ocr,
+    ocr_pdf,
+    strip_wrapper,
+)
 
 
 class TestStripWrapper(unittest.TestCase):
@@ -177,3 +184,64 @@ class TestOcrBusyRetry(unittest.TestCase):
         self.assertIn("busy", warning)
         self.assertNotIn("http", warning)
         self.assertNotIn("example.com", warning)
+
+
+class FakeSteps:
+
+    def __init__(self):
+        self.recorded = []
+
+    def record(self, step: str, status: str, started_at, duration_ms: int, cost: float, detail: str) -> None:
+        self.recorded.append((step, status, cost, detail))
+
+
+# Real pypdf errors: the PDF is fine for other readers, one page of it is too odd for pypdf
+PAGE_TREE_ERROR = "Maximum page tree depth reached: 101 > 100."
+ARITHMETIC_ERROR = "unsupported operand type(s) for +: 'float' and 'IndirectObject'"
+
+
+class TestUnreadablePdfIsReadAsAScan(unittest.TestCase):
+
+    def read(self, native_error: str, effects: list) -> tuple[dict, SimpleNamespace, FakeSteps]:
+        client = fake_client(effects)
+        steps = FakeSteps()
+        with patch("enrichment.pdf_text.download_pdf", return_value=(b"%PDF-1.7 body", None)), \
+                patch("enrichment.pdf_text.read_native_text", return_value=(None, 0, native_error, 0, 10)):
+            result = get_pdf_text(client, "https://example.com/a.pdf", steps)
+        return (result, client, steps)
+
+    def test_pdf_the_reader_fails_on_is_read_as_a_scan(self):
+        for native_error in (PAGE_TREE_ERROR, ARITHMETIC_ERROR):
+            with self.subTest(native_error=native_error):
+                result, client, _ = self.read(native_error, [ocr_response("a page", 3)])
+
+                self.assertEqual(client.ocr.calls, 1)
+                self.assertIsNone(result["error"])
+                self.assertEqual(result["source"], "ocr")
+                self.assertIn("a page", result["text"])
+                self.assertAlmostEqual(result["cost"], 3 * 0.002)
+
+    def test_both_steps_are_recorded(self):
+        _, _, steps = self.read(PAGE_TREE_ERROR, [ocr_response("a page", 3)])
+
+        self.assertEqual([(step, status) for step, status, _, _ in steps.recorded],
+                         [("download", "ok"), ("native_text", "failed"), ("ocr", "ok")])
+        self.assertEqual(steps.recorded[1][3], f"native: {PAGE_TREE_ERROR}")
+        self.assertAlmostEqual(steps.recorded[2][2], 3 * 0.002)
+
+    def test_failed_scan_says_both_reasons(self):
+        result, _, _ = self.read(PAGE_TREE_ERROR, [sdk_error(400, "bad file")])
+
+        self.assertTrue(result["error"].startswith("ocr: "), result["error"])
+        self.assertIn("native: " + PAGE_TREE_ERROR, result["error"])
+        self.assertEqual(result["cost"], 0.0)
+
+    def test_timeout_and_worker_failures_are_never_paid_for(self):
+        for native_error in ("timed out after 300 s", "worker exited with code -9",
+                             "worker printed no text (exit code 0)", "worker could not start: no memory"):
+            with self.subTest(native_error=native_error):
+                result, client, _ = self.read(native_error, [ocr_response("a page", 3)])
+
+                self.assertEqual(client.ocr.calls, 0)
+                self.assertEqual(result["error"], f"native: {native_error}")
+                self.assertEqual(result["cost"], 0.0)
