@@ -15,8 +15,10 @@ from enrichment.run_plan import (
     prompt_change_error,
     row_status,
 )
+from enrichment.store import save_extract
 
 CURRENT = "a3f9c1d2e4b5"
+FIT = "expert_fit"
 DEFAULT_RULE = {"field": "expert_fit", "values": ["strong_fit", "possible_fit"]}
 SEDLIK_RULE = {"field": "expert_fit", "values": ["high", "medium"]}
 ALL_NAMED = {"all_named": True}
@@ -98,6 +100,30 @@ class TestRowStatus(unittest.TestCase):
         entry = cached()
         self.assertEqual(row_status(entry, CURRENT, True, DEFAULT_RULE,
                                     "https://formsite.com/a", NON_PDF_HOSTS), "cached")
+
+    def test_saved_answer_without_fit_counts_as_new(self):
+        entry = cached()
+        del entry["extract"]["expert_fit"]
+
+        self.assertEqual(row_status(entry, CURRENT, True, DEFAULT_RULE, fit_field=FIT), "new")
+
+    def test_saved_answer_without_fit_counts_as_new_even_with_an_old_prompt(self):
+        entry = cached(prompt_version="000000000000")
+        del entry["extract"]["expert_fit"]
+
+        self.assertEqual(row_status(entry, CURRENT, True, DEFAULT_RULE, fit_field=FIT), "new")
+
+    def test_saved_answer_with_a_blank_fit_counts_as_new(self):
+        for value in ("", None, "null", "unknown"):
+            entry = cached(fit=value)
+            with self.subTest(fit=value):
+                self.assertEqual(row_status(entry, CURRENT, True, DEFAULT_RULE, fit_field=FIT), "new")
+
+    def test_saved_answer_of_an_expert_without_fit_field_is_still_used(self):
+        entry = cached()
+        del entry["extract"]["expert_fit"]
+
+        self.assertEqual(row_status(entry, CURRENT, True, DEFAULT_RULE, fit_field=None), "cached")
 
     def test_formsite_link_is_no_pdf_and_costs_nothing(self):
         url = "https://formsite.com/form/123"
@@ -208,3 +234,23 @@ class TestPlanRowsWithDatabase(unittest.TestCase):
         statuses = plan_rows(self.pool, selected, "expert-a", CURRENT, True, DEFAULT_RULE, NON_PDF_HOSTS)
 
         self.assertEqual(statuses, ["new", "new", "new"])
+
+    def test_dry_run_counts_it_as_new(self):
+        entry = {
+            "url": "https://example.com/one.pdf",
+            "expert": "expert-a",
+            "prompt_version": CURRENT,
+            "source": "native",
+            "cost": 0.0,
+            "email_lookup": True,
+            "extract": {"attorneys": []},
+        }
+        saved, error = save_extract(self.pool, entry)
+        self.assertIsNone(error)
+        self.assertTrue(saved)
+        selected = [{"row_index": 2, LINK: "https://example.com/one.pdf"}]
+
+        statuses = plan_rows(self.pool, selected, "expert-a", CURRENT, True, DEFAULT_RULE,
+                             NON_PDF_HOSTS, FIT)
+
+        self.assertEqual(statuses, ["new"])

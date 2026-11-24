@@ -1,3 +1,5 @@
+import re
+
 from openai import OpenAI
 
 from enrichment.config import (
@@ -6,10 +8,17 @@ from enrichment.config import (
     EXTRACT_PROVIDER,
     EXTRACT_PROVIDER_NAMES,
 )
+from enrichment.fit_field import fit_is_missing
 from enrichment.llm import chat, empty_meta, parse_json_response
 from enrichment.prompt_template import fill_template
 
 OPENER_PLACEHOLDER = "{{opener_number}}"
+
+# A reply key made of plain ASCII letters, digits and underscores. Anything else may hold a name
+# from the document, so it never goes into a log line or a sheet cell.
+PLAIN_KEY = re.compile(r"^[A-Za-z0-9_]+$")
+KEY_HINT_COUNT = 6
+KEY_HINT_LENGTH = 30
 
 
 def pick_opener(row_index: int) -> int:
@@ -65,6 +74,24 @@ def one_liner_warning(one_liner: object) -> str | None:
     return None
 
 
+def reply_keys_hint(data: dict) -> str:
+    """The first plain top-level keys of a reply, for finding why its shape came back wrong."""
+
+    keys = []
+    for key in data:
+        if isinstance(key, str) and PLAIN_KEY.match(key):
+            keys.append(key)
+    keys.sort()
+
+    if not keys:
+        return "(no keys)"
+
+    shown = []
+    for key in keys[:KEY_HINT_COUNT]:
+        shown.append(key[:KEY_HINT_LENGTH])
+    return f"(keys: {', '.join(shown)})"
+
+
 def validate_extract(data: dict) -> tuple[dict | None, str | None]:
     """Check the reply shape and clean the attorney list. Never modifies the input.
 
@@ -73,7 +100,7 @@ def validate_extract(data: dict) -> tuple[dict | None, str | None]:
 
     attorneys = data.get("attorneys")
     if not isinstance(attorneys, list):
-        return (None, "attorneys is missing or not a list")
+        return (None, f"attorneys is missing or not a list {reply_keys_hint(data)}")
 
     for attorney in attorneys:
         if not isinstance(attorney, dict):
@@ -84,11 +111,14 @@ def validate_extract(data: dict) -> tuple[dict | None, str | None]:
     return ({**data, "attorneys": clean_attorneys(attorneys), "extract_warning": warning}, None)
 
 
-def extract_case(client: OpenAI, template: str, text: str, row_index: int) -> tuple[dict | None, float, dict, str | None]:
+def extract_case(client: OpenAI, template: str, text: str, row_index: int,
+                 fit_field: str | None = None) -> tuple[dict | None, float, dict, str | None]:
     """Send the complaint text with the expert prompt. Returns (extract, cost, meta, None) or
     (None, cost, meta, error).
 
     Cost is filled even on a parse or validate error, because the call was already paid for.
+    A reply without the fit label its prompt asks for is a validate error, not a saved answer, so
+    the row can be retried and the people using the output never get a row with no label.
     """
 
     prompt, error = build_extract_prompt(template, text, row_index)
@@ -108,5 +138,8 @@ def extract_case(client: OpenAI, template: str, text: str, row_index: int) -> tu
     extract, error = validate_extract(data)
     if error:
         return (None, cost, meta, f"validate: {error}")
+
+    if fit_is_missing(extract, fit_field):
+        return (None, cost, meta, f"validate: {fit_field} is missing")
 
     return (extract, cost, meta, None)

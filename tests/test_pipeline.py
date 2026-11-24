@@ -54,6 +54,7 @@ PROMPTS = {
     "lookup_system": "look up the email",
     "lookup_user": "{{first_name}} {{last_name}} {{firm}} {{address}} {{phone}}",
     "lookup_rule": {"field": "expert_fit", "values": ["strong_fit", "possible_fit"]},
+    "fit_field": "expert_fit",
     "oneliner_rules": ONELINER_RULES,
 }
 
@@ -210,12 +211,12 @@ class TestProcessRowSteps(unittest.TestCase):
         return {"row_index": 2, LINK: URL}
 
     def process(self, lookup_enabled: bool = False, openrouter: FakeOpenRouter | None = None,
-                steps=None) -> tuple[list[dict], float]:
+                steps=None, prompts: dict | None = None) -> tuple[list[dict], float]:
         if openrouter is None:
             openrouter = FakeOpenRouter()
         if steps is None:
             steps = NoSteps()
-        return process_row(self.pool, None, openrouter, PROMPTS, EXPERT, self.row(),
+        return process_row(self.pool, None, openrouter, prompts or PROMPTS, EXPERT, self.row(),
                            lookup_enabled, False, steps=steps)
 
     def clear_store(self) -> None:
@@ -389,6 +390,74 @@ class TestProcessRowSteps(unittest.TestCase):
         self.assertEqual(lookup["detail"], "found, domain matches firm")
         self.assertAlmostEqual(lookup["cost"], COST_PER_CALL)
         self.assertAlmostEqual(cost, COST_PER_CALL)
+
+    def test_answer_without_fit_is_not_saved_and_not_looked_up(self):
+        reply = {
+            "attorneys": [
+                {"first_name": "Bo", "last_name": "Li", "email": None, "phone": "", "address": ""},
+            ],
+            "case_name_short": "A v B",
+            "outreach_one_liner": "An opening line.",
+        }
+        openrouter = FakeOpenRouter(extract_reply=reply, lookup_reply=LOOKUP_FOUND)
+
+        output_rows, cost = self.process(lookup_enabled=True, openrouter=openrouter)
+
+        self.assertEqual(openrouter.calls, 1)
+        self.assertEqual(output_rows[0]["extract_error"], "validate: expert_fit is missing")
+        self.assertAlmostEqual(cost, COST_PER_CALL)
+        with self.pool.connection() as conn:
+            cached = conn.execute("SELECT count(*) FROM extracts").fetchone()[0]
+        self.assertEqual(cached, 0)
+
+    def test_saved_answer_without_fit_is_extracted_again_and_replaced(self):
+        entry = {
+            "url": URL,
+            "expert": EXPERT,
+            "prompt_version": "v1",
+            "source": "native",
+            "cost": COST_PER_CALL,
+            "email_lookup": False,
+            "extract": {"attorneys": [], "case_name_short": "Old case"},
+        }
+        saved, error = save_extract(self.pool, entry)
+        self.assertIsNone(error)
+        self.assertTrue(saved)
+        openrouter = FakeOpenRouter()
+
+        output_rows, cost = self.process(openrouter=openrouter)
+
+        self.assertEqual(openrouter.calls, 1)
+        self.assertEqual(output_rows[0]["case_name_short"], "A v B")
+        self.assertEqual(output_rows[0]["expert_fit"], "not_fit")
+        self.assertAlmostEqual(cost, COST_PER_CALL)
+        with self.pool.connection() as conn:
+            stored = conn.execute("SELECT extract FROM extracts WHERE url = %s", (URL,)).fetchone()[0]
+        self.assertEqual(stored["expert_fit"], "not_fit")
+        self.assertEqual(stored["case_name_short"], "A v B")
+
+    def test_saved_answer_of_an_expert_without_fit_field_is_still_used(self):
+        entry = {
+            "url": URL,
+            "expert": EXPERT,
+            "prompt_version": "v1",
+            "source": "native",
+            "cost": COST_PER_CALL,
+            "email_lookup": False,
+            "extract": {"attorneys": [], "case_name_short": "Old case"},
+        }
+        saved, error = save_extract(self.pool, entry)
+        self.assertIsNone(error)
+        self.assertTrue(saved)
+        openrouter = FakeOpenRouter()
+
+        output_rows, cost = self.process(openrouter=openrouter, prompts={**PROMPTS, "fit_field": None},
+                                         steps=self.steps)
+
+        self.assertEqual(openrouter.calls, 0)
+        self.assertEqual(cost, 0.0)
+        self.assertEqual(output_rows[0]["case_name_short"], "Old case")
+        self.assertEqual(self.steps.names(), ["cache"])
 
     def test_formsite_link_records_a_failed_download(self):
         def not_found(url: str) -> tuple[bytes | None, str | None]:

@@ -108,6 +108,30 @@ class TestValidateExtract(unittest.TestCase):
         data["attorneys"] = ["Ana Ruiz"]
         self.assertIsNotNone(validate_extract(data)[1])
 
+    def test_missing_attorneys_names_the_keys(self):
+        data = {"summary": "A fall.", "claim_amount": None, "expert_fit": "strong_fit"}
+
+        result, error = validate_extract(data)
+
+        self.assertIsNone(result)
+        self.assertEqual(error, "attorneys is missing or not a list (keys: claim_amount, expert_fit, summary)")
+
+    def test_odd_keys_are_left_out_of_the_hint(self):
+        long_key = "k" * 40
+        data = {"Ana Ruiz": 1, "a-b": 2, "ok_key": 3, long_key: 4}
+
+        _, error = validate_extract(data)
+
+        self.assertIn("ok_key", error)
+        self.assertIn("k" * 30, error)
+        self.assertNotIn("k" * 31, error)
+        self.assertNotIn("Ana", error)
+        self.assertNotIn("a-b", error)
+
+    def test_reply_without_keys_says_no_keys(self):
+        _, error = validate_extract({})
+        self.assertEqual(error, "attorneys is missing or not a list (no keys)")
+
     def test_good_reply_has_no_warning(self):
         result, error = validate_extract(self.good())
         self.assertIsNone(error)
@@ -179,3 +203,45 @@ class TestExtractCase(unittest.TestCase):
         extract_case(client, "Read:\n{{pdf_text}}", "COMPLAINT TEXT", 2)
 
         self.assertEqual(client.completions.requests[0]["max_tokens"], EXTRACT_MAX_TOKENS)
+
+    def test_answer_without_fit_is_an_error_with_its_cost(self):
+        client = FakeClient({"attorneys": [], "outreach_one_liner": "An opening line."})
+
+        extract, cost, meta, error = extract_case(client, "{{pdf_text}}", "COMPLAINT TEXT", 2,
+                                                  fit_field="expert_fit")
+
+        self.assertIsNone(extract)
+        self.assertAlmostEqual(cost, 0.01)
+        self.assertEqual(meta["provider"], "CoreWeave")
+        self.assertEqual(error, "validate: expert_fit is missing")
+
+    def test_answer_with_a_fit_passes(self):
+        client = FakeClient({"attorneys": [], "expert_fit": "not_fit",
+                             "outreach_one_liner": "An opening line."})
+
+        extract, cost, _, error = extract_case(client, "{{pdf_text}}", "COMPLAINT TEXT", 2,
+                                               fit_field="expert_fit")
+
+        self.assertIsNone(error)
+        self.assertEqual(extract["expert_fit"], "not_fit")
+        self.assertAlmostEqual(cost, 0.01)
+
+    def test_expert_without_fit_field_is_unchanged(self):
+        client = FakeClient({"attorneys": [], "outreach_one_liner": "An opening line."})
+
+        extract, _, _, error = extract_case(client, "{{pdf_text}}", "COMPLAINT TEXT", 2,
+                                            fit_field=None)
+
+        self.assertIsNone(error)
+        self.assertEqual(extract["attorneys"], [])
+
+    def test_morhaim_status_is_required(self):
+        client = FakeClient({"attorneys": [], "expert_fit": "not_fit",
+                             "outreach_one_liner": "An opening line."})
+
+        extract, cost, _, error = extract_case(client, "{{pdf_text}}", "COMPLAINT TEXT", 2,
+                                               fit_field="morhaim_status")
+
+        self.assertIsNone(extract)
+        self.assertAlmostEqual(cost, 0.01)
+        self.assertEqual(error, "validate: morhaim_status is missing")

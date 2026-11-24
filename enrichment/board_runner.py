@@ -179,7 +179,7 @@ def plan_file(pool: ConnectionPool, service: Resource, file_row: dict,
 
     statuses = plan_rows(pool, opened["selected"], file_row["prompt_key"],
                          prompts["expert_version"], lookup_enabled,
-                         prompts["lookup_rule"], NON_PDF_HOSTS)
+                         prompts["lookup_rule"], NON_PDF_HOSTS, prompts["fit_field"])
     counts = count_statuses(statuses)
     estimate = estimate_cost(counts, prompt_change, ESTIMATED_COST_PER_ROW)
     result_tabs = tabs_with_results(service, opened["sheet_id"], opened["titles"], opened["input_tab"])
@@ -266,7 +266,8 @@ def run_file(pool: ConnectionPool, service: Resource, mistral_client: Mistral,
     sheet_id = opened["sheet_id"]
     selected = opened["selected"]
 
-    statuses = plan_rows(pool, selected, expert, prompts["expert_version"], lookup_enabled)
+    statuses = plan_rows(pool, selected, expert, prompts["expert_version"], lookup_enabled,
+                         fit_field=prompts["fit_field"])
     counts = count_statuses(statuses)
     if prompt_change == "stop" and counts["prompt changed"] > 0:
         message = board.progress_prompt_changed(counts["prompt changed"])

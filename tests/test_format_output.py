@@ -1,12 +1,12 @@
 import glob
 import itertools
-import json
 import os
 import re
 import unittest
 
 from enrichment.config import PROMPTS_DIR
 from enrichment.extract import build_extract_prompt
+from enrichment.fit_field import schema_after_return_heading
 from enrichment.format_output import ATTORNEY_FIELDS, build_output_rows, format_value
 
 INPUT_ROW = {"row_index": 7, "Complaint Link": "https://x.com/a.pdf", "Case Name": "Smith"}
@@ -65,26 +65,6 @@ DRAFTING_LEFTOVERS = [
 ]
 NEAR_COPY_RATIO = 0.9
 OUTREACH_HEADER = r"^#* *OUTREACH ONE[- ]LINER RULES"
-
-
-def schema_after_return_heading(text: str) -> dict | None:
-    """The first JSON object after a line that asks for the return structure or raw JSON only."""
-
-    lines = text.splitlines()
-    for index, line in enumerate(lines):
-        lowered = line.lower()
-        if "return" in lowered and ("structure" in lowered or "json" in lowered):
-            rest = "\n".join(lines[index:])
-            start = rest.find("{")
-            if start == -1:
-                continue
-            try:
-                schema, _ = json.JSONDecoder().raw_decode(rest[start:])
-            except json.JSONDecodeError:
-                continue
-            if isinstance(schema, dict):
-                return schema
-    return None
 
 
 def read_prompt(path: str) -> str:
