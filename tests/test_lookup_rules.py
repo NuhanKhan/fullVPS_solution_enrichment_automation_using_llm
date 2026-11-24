@@ -2,6 +2,7 @@ import json
 import os
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from enrichment.config import EMAIL_LOOKUP_RULES_PATH, PROMPTS_DIR
 from enrichment.lookup_rules import (
@@ -67,6 +68,21 @@ class TestRealRulesFile(unittest.TestCase):
             for value in rule["values"]:
                 self.assertIn(value, prompt, f"{value} not in the prompt of {expert}")
 
+    def test_every_expert_prompt_has_a_rule_or_uses_the_default_fit_words(self):
+        experts_dir = os.path.join(PROMPTS_DIR, "experts")
+        for name in sorted(os.listdir(experts_dir)):
+            expert = name.removesuffix(".txt")
+            with open(os.path.join(experts_dir, name), encoding="utf-8") as f:
+                prompt = f.read()
+            self.assertTrue(expert in self.rules or "strong_fit" in prompt,
+                            f"{expert}: its missing emails would never be looked up")
+
+    def test_the_four_experts_without_strong_fit_look_up_every_named_attorney(self):
+        for expert in ("anthony_andre_slip_and_fall", "jim_wheeler_obgyn", "prison_medicine",
+                       "richard_brue_hospitalist"):
+            rule = rule_for_expert(self.rules, expert)
+            self.assertTrue(case_wants_lookup(rule, {}), expert)
+
 
 class TestCaseWantsLookup(unittest.TestCase):
 
@@ -106,12 +122,15 @@ class TestLoadLookupRules(unittest.TestCase):
 class TestLoadPromptsWarning(unittest.TestCase):
 
     def test_warning_when_the_prompt_has_no_strong_fit_and_no_rule(self):
-        with self.assertLogs(level="WARNING") as captured:
-            prompts, error = load_prompts("prison_medicine")
+        with tempfile.TemporaryDirectory() as tmp:
+            path = write_rules(tmp, {"default": RULE})
+            with patch("enrichment.pipeline.EMAIL_LOOKUP_RULES_PATH", path), \
+                    self.assertLogs(level="WARNING") as captured:
+                prompts, error = load_prompts("prison_medicine")
 
         self.assertIsNone(error)
         self.assertEqual(prompts["lookup_rule"], {"field": "expert_fit", "values": ["strong_fit", "possible_fit"]})
         output = "\n".join(captured.output)
         self.assertIn("no email lookups will run", output)
         self.assertIn("prison_medicine", output)
-        self.assertIn(EMAIL_LOOKUP_RULES_PATH, output)
+        self.assertIn(path, output)
