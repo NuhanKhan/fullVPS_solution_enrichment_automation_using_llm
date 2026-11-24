@@ -616,6 +616,8 @@ Engineering status only. Client, contract and business status, and the dated log
 
 - **Grafana stopped working for about half an hour (found by the user).** What went wrong: the senior ran `db_tool.py init` a second time on the VPS while looking for a missing column; it drops and creates the views, which drops Grafana's grants, and `grafana-reader` was not run after it. The fix: grants put back at once; `apply_schema` now remembers who could read the views and grants it again in the same transaction (tests first, 932 OK; proved on the VPS by running `init` alone). Why it matters: a step that must always be followed by another step will be forgotten, so it belongs inside the first. `grafana-reader` is needed only once now, to create the role or after a new view.
 
+- Task 028 CLOSED first time (996 tests, `BE` on `task/028`, not merged): fourteen of the senior's twenty-four breaks were caught by the junior's tests, the rest by a new end-to-end test of the command. Review rule: per command one test with nothing replaced but the paid call.
+
 Open engineering items (carried over):
 
 - Matchmaker costs in Grafana (user's yes 2026-11-24): the `matches` rows (and the check of task 028) are not in `job_steps`, so `Spent today` leaves them out. To do by the senior right after 028 is merged: a view over `matches`, counted in the money panels.
