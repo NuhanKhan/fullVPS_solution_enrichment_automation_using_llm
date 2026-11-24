@@ -323,7 +323,8 @@ class TestDashboardDefaultsOnData(unittest.TestCase):
         self.add_step(run_id, "extract", "ok", "CoreWeave", 0.02, 1000, 50)
         self.add_step(run_id, "extract", "failed", "CoreWeave", 0.01, 500, 0)
         self.add_step(run_id, "email_lookup", "ok", "Perplexity", 0.005, 2000, 20)
-        self.add_step(run_id, "download", "ok", "", 0.0, 100, 0)
+        self.add_step(run_id, "extract", "ok", "", 0.01, 900, 40)  # from before the provider was recorded
+        self.add_step(run_id, "download", "ok", "", 0.0, 100, 0)  # not an AI call, not in the table
         panel = next(panel for panel in all_panels(self.dashboards["trends.json"])
                      if panel["title"] == "AI providers")
 
@@ -331,6 +332,7 @@ class TestDashboardDefaultsOnData(unittest.TestCase):
 
         self.assertEqual(rows[0][:4], ("CoreWeave", "extract", 2, 1))
         self.assertEqual({row[0] for row in rows}, {"CoreWeave", "Perplexity", "not recorded"})
+        self.assertEqual({row[1] for row in rows}, {"extract", "email_lookup"})
 
 
 class TestDashboardQueries(unittest.TestCase):
