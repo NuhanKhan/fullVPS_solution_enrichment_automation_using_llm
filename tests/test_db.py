@@ -15,11 +15,11 @@ BAD_DB_TIMEOUT = 1  # seconds to wait before the pool gives up
 
 DROP_TABLES = (
     "DROP TABLE IF EXISTS smartlead_emails, smartlead_leads, smartlead_progress, "
-    "smartlead_campaigns, smartlead_categories, job_steps, jobs, runs, ocr_texts, extracts CASCADE"
+    "smartlead_campaigns, smartlead_categories, matches, job_steps, jobs, runs, ocr_texts, extracts CASCADE"
 )
 
 SCHEMA_TABLES = {
-    "extracts", "ocr_texts", "runs", "jobs", "job_steps",
+    "extracts", "ocr_texts", "matches", "runs", "jobs", "job_steps",
     "smartlead_campaigns", "smartlead_categories", "smartlead_leads",
     "smartlead_emails", "smartlead_progress",
 }
@@ -178,6 +178,16 @@ class TestApplySchema(unittest.TestCase):
             "extract", "created_at", "used_at",
         ])
 
+    def test_matches_has_exactly_the_planned_columns(self):
+        apply_schema(self.pool)
+
+        columns = column_names(self.pool, "matches")
+
+        self.assertEqual(columns, [
+            "url", "version", "matches", "dropped", "cost", "provider",
+            "tokens_in", "tokens_out", "tokens_reasoning", "seconds", "created_at",
+        ])
+
     def test_apply_schema_then_list_tables_names_the_planned_tables(self):
         apply_schema(self.pool)
 
@@ -185,7 +195,7 @@ class TestApplySchema(unittest.TestCase):
 
         self.assertIsNone(error)
         self.assertEqual(tables, [
-            "extracts", "job_steps", "jobs", "ocr_texts", "runs",
+            "extracts", "job_steps", "jobs", "matches", "ocr_texts", "runs",
             "smartlead_campaigns", "smartlead_categories", "smartlead_emails",
             "smartlead_leads", "smartlead_progress",
         ])

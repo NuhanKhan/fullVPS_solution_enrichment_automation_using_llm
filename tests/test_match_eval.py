@@ -177,6 +177,78 @@ class TestEvaluate(unittest.TestCase):
         self.assertEqual(overall["not_fit_passed_over"]["count"], 1)
         self.assertEqual(overall["not_fit_passed_over"]["total"], 1)
 
+    def test_strong_right_counts_possible_as_right(self):
+        cases = [case(URL_A, {EXPERT_A: "strong_fit", EXPERT_B: "possible_fit"})]
+        predictions = {
+            URL_A: [prediction(EXPERT_A, "strong_fit"), prediction(EXPERT_B, "strong_fit")],
+        }
+
+        result = evaluate(cases, predictions)
+        overall = result["overall"]
+
+        self.assertEqual(overall["strong_right"]["count"], 2)
+        self.assertEqual(overall["strong_right"]["total"], 2)
+        self.assertEqual(overall["strong_right"]["rate"], 1.0)
+
+    def test_strong_exact_counts_only_strong(self):
+        cases = [case(URL_A, {EXPERT_A: "strong_fit", EXPERT_B: "possible_fit"})]
+        predictions = {
+            URL_A: [prediction(EXPERT_A, "strong_fit"), prediction(EXPERT_B, "strong_fit")],
+        }
+
+        result = evaluate(cases, predictions)
+        overall = result["overall"]
+
+        self.assertEqual(overall["strong_exact"]["count"], 1)
+        self.assertEqual(overall["strong_exact"]["total"], 2)
+        self.assertEqual(overall["strong_exact"]["rate"], 0.5)
+
+    def test_unjudged_strong_prediction_is_in_no_rate(self):
+        cases = [case(URL_A, {EXPERT_A: "possible_fit"})]
+        predictions = {URL_A: [prediction(EXPERT_X, "strong_fit")]}
+
+        result = evaluate(cases, predictions)
+        overall = result["overall"]
+
+        self.assertEqual(overall["strong_right"]["count"], 0)
+        self.assertEqual(overall["strong_right"]["total"], 0)
+        self.assertIsNone(overall["strong_right"]["rate"])
+        self.assertEqual(overall["strong_exact"]["total"], 0)
+        self.assertEqual(overall["unchecked_predictions"], 1)
+
+    def test_existing_numbers_do_not_change(self):
+        cases = [
+            case(URL_A, {EXPERT_A: "strong_fit", EXPERT_B: "not_fit"}),
+            case(URL_B, {EXPERT_A: "possible_fit", EXPERT_B: "strong_fit"}),
+        ]
+        predictions = {
+            URL_A: [prediction(EXPERT_B, "possible_fit"), prediction(EXPERT_A, "strong_fit")],
+            URL_B: [prediction(EXPERT_X, "possible_fit")],
+        }
+
+        result = evaluate(cases, predictions)
+        overall = result["overall"]
+
+        self.assertEqual(overall["strong_found"]["count"], 1)
+        self.assertEqual(overall["strong_found"]["total"], 2)
+        self.assertEqual(overall["possible_found"]["count"], 0)
+        self.assertEqual(overall["possible_found"]["total"], 1)
+        self.assertEqual(overall["right_matches"]["count"], 1)
+        self.assertEqual(overall["right_matches"]["total"], 2)
+        self.assertEqual(overall["not_fit_passed_over"]["count"], 0)
+        self.assertEqual(overall["not_fit_passed_over"]["total"], 1)
+        self.assertEqual(overall["rank_first"]["count"], 0)
+        self.assertEqual(overall["rank_first"]["total"], 1)
+        self.assertEqual(overall["rank_first_three"]["count"], 1)
+        self.assertEqual(overall["rank_first_three"]["total"], 1)
+        self.assertEqual(overall["unchecked_predictions"], 1)
+        self.assertEqual(overall["strong_right"]["count"], 1)
+        self.assertEqual(overall["strong_right"]["total"], 1)
+        self.assertEqual(overall["strong_exact"]["count"], 1)
+        self.assertEqual(overall["strong_exact"]["total"], 1)
+        self.assertEqual(overall["cases_with_no_prediction"], 0)
+        self.assertEqual(overall["average_predictions"], 1.5)
+
 
 class TestFormatReport(unittest.TestCase):
 

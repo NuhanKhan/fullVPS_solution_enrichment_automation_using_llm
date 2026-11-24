@@ -4,7 +4,7 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parent.parent
 DOCKERFILE = REPO_ROOT / "Dockerfile"
 
-ENTRY_POINTS = ("main.py", "db_tool.py", "cache_tool.py", "smartlead_tool.py")
+ENTRY_POINTS = sorted(path.name for path in REPO_ROOT.glob("*.py"))
 
 
 class TestDockerfile(unittest.TestCase):

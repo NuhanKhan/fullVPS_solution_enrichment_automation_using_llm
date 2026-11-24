@@ -1,0 +1,26 @@
+{
+  "amanda_sedlik_ehr_nurse_consultant": {
+    "field": "expert_fit",
+    "strong_fit": ["high"],
+    "possible_fit": ["medium"],
+    "not_fit": ["not_applicable"]
+  },
+  "jim_wheeler_obgyn": {
+    "field": "case_fit",
+    "strong_fit": ["qualified"],
+    "possible_fit": ["requires_manual_review"],
+    "not_fit": ["not_qualified"]
+  },
+  "richard_brue_hospitalist": {
+    "field": "hospitalist_status",
+    "strong_fit": ["qualified"],
+    "possible_fit": ["requires_manual_review"],
+    "not_fit": ["not_qualified"]
+  },
+  "sam_morhaim_periodontics": {
+    "field": "morhaim_status",
+    "strong_fit": ["qualified"],
+    "possible_fit": ["requires_manual_review"],
+    "not_fit": ["not_qualified"]
+  }
+}
