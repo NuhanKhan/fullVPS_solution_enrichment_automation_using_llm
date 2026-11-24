@@ -29,8 +29,9 @@ Fill in `.env`:
 | `MISTRAL_API_KEY` | Mistral key, for OCR of scanned PDFs. |
 | `GOOGLE_SERVICE_ACCOUNT_JSON` | Path to a Google service account key file with the Sheets API enabled. |
 | `DATABASE_URL` | PostgreSQL connection string, `postgresql://user:password@127.0.0.1:5433/database`. Holds the cache and the job queue. |
+| `SMARTLEAD_API_KEY` | Smartlead API key, only for `smartlead_tool.py`. The rest of the pipeline runs without it. |
 
-The program stops at startup if any key is missing.
+The program stops at startup if any of the keys above is missing, except `SMARTLEAD_API_KEY`: it stays optional so the pipeline runs on a machine that only copies complaints. `smartlead_tool.py copy` fails loudly while it is empty.
 
 **Share every sheet with the service account.** Open the sheet, click Share, and add the `client_email` address from the service account JSON file as an **Editor** (it creates and writes the output tab). Without this, the run stops with a 403 error that names the address.
 
@@ -46,6 +47,28 @@ uv run python db_tool.py init    # create the five tables; safe to run again
 `db_tool.py init` reads `DATABASE_URL` from `.env` and applies `enrichment/schema.sql`. `docker-compose.yml` takes `POSTGRES_USER`, `POSTGRES_PASSWORD` and `POSTGRES_DB` from the same `.env`, so the two must agree. The data lives in the `pgdata` Docker volume; `docker compose down -v` deletes it.
 
 Every run also records what happened to each complaint in `job_steps`: one row per finished step (`cache`, `download`, `native_text`, `ocr`, `extract`, `email_lookup`) with its start, duration, cost, status and a short detail. A step row is written when the step ends, not when the row ends, so a run whose process is killed still shows what it already paid for. The detail never holds an attorney name, an email address or a prompt. The `extract` and `email_lookup` steps also record which AI provider answered and how many tokens it took. After updating the code, run `db_tool.py init` once: it adds the `job_steps` table, the `jobs.attempts` column and the provider and token columns to a database made by an earlier version and keeps every existing run and job.
+
+## Smartlead history (read only)
+
+`smartlead_tool.py` copies Smartlead's campaigns, lead categories, campaign leads and sent emails into the same PostgreSQL database. It only reads: every request is a `GET` on one of four allow-listed paths, a redirect is refused, and the API key is never printed. Smartlead is never sent anything.
+
+Copy everything, only some campaigns, or read finished campaigns again:
+
+```
+uv run python smartlead_tool.py copy
+uv run python smartlead_tool.py copy --campaign 123 --campaign 456
+uv run python smartlead_tool.py copy --refresh
+```
+
+A copy continues where it stopped: each page of sent emails is saved with its offset in one transaction, so a crash resumes with the next page. A re-read adds nothing twice (the email id is the primary key), nothing is ever deleted from `smartlead_emails`, and a campaign whose emails read short of Smartlead's own total is recorded in `smartlead_progress.error` while the next campaign still runs. Three failed campaigns in a row stop the copy.
+
+See what the local copy holds, counts only:
+
+```
+uv run python smartlead_tool.py report
+```
+
+The tables are `smartlead_campaigns`, `smartlead_categories`, `smartlead_leads`, `smartlead_emails` and `smartlead_progress`. The read-only `grafana_reader` role cannot read any of them.
 
 ## Running
 

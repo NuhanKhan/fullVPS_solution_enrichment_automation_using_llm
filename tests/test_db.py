@@ -13,9 +13,16 @@ TEST_DB_POOL_SIZE = 2
 BAD_DB_URL = "postgresql://nobody:nothing@127.0.0.1:1/nothing"  # port 1 is never open
 BAD_DB_TIMEOUT = 1  # seconds to wait before the pool gives up
 
-DROP_TABLES = "DROP TABLE IF EXISTS job_steps, jobs, runs, ocr_texts, extracts CASCADE"
+DROP_TABLES = (
+    "DROP TABLE IF EXISTS smartlead_emails, smartlead_leads, smartlead_progress, "
+    "smartlead_campaigns, smartlead_categories, job_steps, jobs, runs, ocr_texts, extracts CASCADE"
+)
 
-SCHEMA_TABLES = {"extracts", "ocr_texts", "runs", "jobs", "job_steps"}
+SCHEMA_TABLES = {
+    "extracts", "ocr_texts", "runs", "jobs", "job_steps",
+    "smartlead_campaigns", "smartlead_categories", "smartlead_leads",
+    "smartlead_emails", "smartlead_progress",
+}
 
 # The schema before job_steps and jobs.attempts existed. A real database still has these tables.
 OLD_SCHEMA = """
@@ -99,7 +106,7 @@ class TestApplySchema(unittest.TestCase):
     def tearDown(self):
         self.pool.close()
 
-    def test_apply_schema_creates_the_five_tables(self):
+    def test_apply_schema_creates_the_planned_tables(self):
         applied, error = apply_schema(self.pool)
 
         self.assertIsNone(error)
@@ -171,13 +178,17 @@ class TestApplySchema(unittest.TestCase):
             "extract", "created_at", "used_at",
         ])
 
-    def test_apply_schema_then_list_tables_names_the_five_tables(self):
+    def test_apply_schema_then_list_tables_names_the_planned_tables(self):
         apply_schema(self.pool)
 
         tables, error = list_tables(self.pool)
 
         self.assertIsNone(error)
-        self.assertEqual(tables, ["extracts", "job_steps", "jobs", "ocr_texts", "runs"])
+        self.assertEqual(tables, [
+            "extracts", "job_steps", "jobs", "ocr_texts", "runs",
+            "smartlead_campaigns", "smartlead_categories", "smartlead_emails",
+            "smartlead_leads", "smartlead_progress",
+        ])
 
 
 @unittest.skipUnless(TEST_DATABASE_URL, "TEST_DATABASE_URL is not set")
