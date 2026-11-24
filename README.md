@@ -246,7 +246,7 @@ docker compose run --rm app --link "<sheet link>" --expert ariel_cohen_emergency
 
 Inside the compose network `DATABASE_URL` is `db:5432`, whatever `.env` says: the host port `5433` stays for running the code on the machine itself. The database password goes into that connection string, so keep it URL-safe (letters and digits, or percent-encode it). `./service_account.json` is mounted read-only and `./output` is mounted for exports, so both work from outside the container.
 
-`backup.sh` dumps the database to `backups/enrichment_<date>.sql.gz` and keeps the newest 14 (`BACKUP_KEEP`). Add it to cron for a nightly dump at 03:15:
+`backup.sh` dumps the database to `backups/enrichment_<date>.sql.gz` and keeps the newest 14 (`BACKUP_KEEP`). With a label (`./backup.sh before-update`) it writes `backups/manual_<date>_<label>.sql.gz` and keeps the newest 5 of those (`BACKUP_KEEP_MANUAL`); the two kinds are counted apart. An empty dump is refused. Add it to cron for a nightly dump at 03:15:
 
 ```
 15 3 * * * cd /srv/enrichment_automation_using_llm && ./backup.sh >> backups/backup.log 2>&1
