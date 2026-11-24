@@ -4,7 +4,7 @@ from unittest.mock import patch
 
 from psycopg_pool import ConnectionPool
 
-from enrichment.config import JEV_MODEL, MATCH_MAX_MATCHES, MATCH_MODEL
+from enrichment.config import JEV_MAX_MATCHES, JEV_MODEL, MATCH_MAX_MATCHES, MATCH_MODEL
 from enrichment.db import apply_schema
 from enrichment.jev_match import jev_version
 from enrichment.match_compare import compare_engines
@@ -20,6 +20,7 @@ DROP_TABLES = "DROP TABLE IF EXISTS matches, job_steps, jobs, runs, ocr_texts, e
 
 EXPERT_A = "expert-a"
 EXPERT_B = "expert-b"
+EXPERT_X = "expert-x"
 
 PROMPTS = {
     "system": "Experts:\n{{profiles}}\nAt most {{max_matches}}.",
@@ -118,7 +119,7 @@ class TestCompareEngines(unittest.TestCase):
         save_match(self.pool, entry)
 
         result, error = compare_engines(
-            self.pool, cases, self.deepseek_version, self.jev_version, PROFILES, 0.5, 0.5, MATCH_MAX_MATCHES,
+            self.pool, cases, self.deepseek_version, self.jev_version, PROFILES, 0.5, 0.5, JEV_MAX_MATCHES,
         )
 
         self.assertIsNone(error)
@@ -135,7 +136,7 @@ class TestCompareEngines(unittest.TestCase):
 
         result, error = compare_engines(
             self.pool, cases, self.deepseek_version, self.jev_version, PROFILES,
-            0.5, 0.5, MATCH_MAX_MATCHES,
+            0.5, 0.5, JEV_MAX_MATCHES,
         )
 
         self.assertIsNone(error)
@@ -152,7 +153,7 @@ class TestCompareEngines(unittest.TestCase):
 
         result, error = compare_engines(
             self.pool, cases, self.deepseek_version, self.jev_version, PROFILES,
-            0.5, 0.5, MATCH_MAX_MATCHES,
+            0.5, 0.5, JEV_MAX_MATCHES,
         )
 
         self.assertIsNone(error)
@@ -160,6 +161,30 @@ class TestCompareEngines(unittest.TestCase):
         self.assertIn("Jev:", result["report"])
         self.assertIn("Baseline:", result["report"])
         self.assertEqual(result["jev"]["overall"]["strong_found"]["count"], 2)
+
+    def test_compare_skips_apart_entries_for_both_engines(self):
+        cases = sample(1)
+        url = cases[0]["url"]
+        deepseek = deepseek_entry(url, self.deepseek_version)
+        deepseek["matches"] = [
+            {"expert": EXPERT_X, "fit": "strong_fit", "confidence": 90, "reason": ""},
+            {"expert": EXPERT_A, "fit": "strong_fit", "confidence": 90, "reason": ""},
+        ]
+        save_match(self.pool, deepseek)
+        jev = jev_entry(url, self.jev_version)
+        jev["raw"] = {"scores": {EXPERT_X: [0.1, 0.1, 0.8], EXPERT_A: [0.1, 0.2, 0.7]},
+                      "unknown": []}
+        save_match(self.pool, jev)
+
+        with patch("enrichment.match_compare.MATCH_APART", (EXPERT_X,)):
+            result, error = compare_engines(
+                self.pool, cases, self.deepseek_version, self.jev_version, PROFILES,
+                0.5, 0.5, JEV_MAX_MATCHES,
+            )
+
+        self.assertIsNone(error)
+        self.assertEqual(result["deepseek"]["overall"]["rank_first"]["count"], 1)
+        self.assertEqual(result["jev"]["overall"]["rank_first"]["count"], 1)
 
     def test_compare_and_thresholds_call_nothing(self):
         cases = sample(2)
@@ -175,9 +200,9 @@ class TestCompareEngines(unittest.TestCase):
                    side_effect=AssertionError("a free command must not call the API")):
             compared, error = compare_engines(
                 self.pool, cases, self.deepseek_version, self.jev_version, PROFILES,
-                0.5, 0.5, MATCH_MAX_MATCHES,
+                0.5, 0.5, JEV_MAX_MATCHES,
             )
-            table = threshold_table(cases, entries, MATCH_MAX_MATCHES)
+            table = threshold_table(cases, entries, JEV_MAX_MATCHES)
 
         self.assertIsNone(error)
         self.assertEqual(compared["cases"], 2)

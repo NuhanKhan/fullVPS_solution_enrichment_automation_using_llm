@@ -3,11 +3,13 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from enrichment.config import JEV_FIT_THRESHOLD, JEV_STRONG_THRESHOLD, MATCH_MAX_MATCHES
+from enrichment.config import JEV_FIT_THRESHOLD, JEV_MAX_MATCHES, JEV_STRONG_THRESHOLD
 from match_tool import (
     build_engine,
     parse_args,
     run_ai_eval_command,
+    run_check_report_command,
+    run_check_unjudged_command,
     run_compare_command,
     run_thresholds_command,
 )
@@ -154,7 +156,7 @@ class TestFreeCommandsPassTheirSettings(unittest.TestCase):
         self.assertEqual(calls["sample"].call_args.args, (["all cases"], 3, 7))
         self.assertEqual(calls["compare"].call_args.args[1:], (
             ["sample"], "deepseek-version", "jev-version", PROFILES,
-            JEV_FIT_THRESHOLD, JEV_STRONG_THRESHOLD, MATCH_MAX_MATCHES,
+            JEV_FIT_THRESHOLD, JEV_STRONG_THRESHOLD, JEV_MAX_MATCHES,
         ))
 
     def test_thresholds_passes_the_sample_and_the_version(self):
@@ -162,7 +164,81 @@ class TestFreeCommandsPassTheirSettings(unittest.TestCase):
 
         self.assertEqual(calls["sample"].call_args.args, (["all cases"], 4, 9))
         self.assertEqual(calls["entries"].call_args.args[1:], (["sample"], "jev-version"))
-        self.assertEqual(calls["table"].call_args.args, (["sample"], {}, MATCH_MAX_MATCHES))
+        self.assertEqual(calls["table"].call_args.args, (["sample"], {}, JEV_MAX_MATCHES))
+
+
+class TestCheckCommands(unittest.TestCase):
+
+    def parse(self, *arguments: str):
+        with patch.object(sys, "argv", ["match_tool.py", *arguments]):
+            return parse_args()
+
+    def test_paid_check_needs_a_limit(self):
+        with patch("sys.stderr"), self.assertRaises(SystemExit) as raised:
+            self.parse("check-unjudged")
+
+        self.assertNotEqual(raised.exception.code, 0)
+
+    def test_check_dry_run_needs_no_limit(self):
+        self.assertTrue(self.parse("check-unjudged", "--dry-run").dry_run)
+
+    def test_check_options_are_read(self):
+        args = self.parse(
+            "check-unjudged", "--per-expert", "3", "--seed", "7", "--check-seed", "9",
+            "--strong", "11", "--possible", "12", "--below", "13",
+            "--per-expert-pairs", "2", "--max-cost", "1.5", "--workers", "4", "--dry-run",
+        )
+
+        self.assertEqual((args.per_expert, args.seed, args.check_seed), (3, 7, 9))
+        self.assertEqual((args.strong, args.possible, args.below), (11, 12, 13))
+        self.assertEqual((args.per_expert_pairs, args.max_cost, args.workers), (2, 1.5, 4))
+        self.assertTrue(args.dry_run)
+
+    def test_check_report_options_are_read(self):
+        args = self.parse("check-report", "--seed", "7", "--check-seed", "9")
+
+        self.assertEqual((args.command, args.seed, args.check_seed), ("check-report", 7, 9))
+
+    def test_check_dry_run_builds_no_client(self):
+        args = SimpleNamespace(dry_run=True, path="profiles.json")
+        with patch("match_tool.check_profiles", return_value=({"expert": "p"}, 0)) as profiles, \
+                patch("match_tool.get_db_pool"), \
+                patch("match_tool.get_mistral_client") as mistral, \
+                patch("match_tool.get_openrouter_client") as openrouter, \
+                patch("match_tool.run_check_unjudged", return_value=0) as run:
+            status = run_check_unjudged_command(args)
+
+        self.assertEqual(status, 0)
+        self.assertEqual(profiles.call_args.args, ("profiles.json",))
+        mistral.assert_not_called()
+        openrouter.assert_not_called()
+        self.assertIsNone(run.call_args.args[1])
+        self.assertIsNone(run.call_args.args[2])
+
+    def test_check_run_gets_both_clients(self):
+        args = SimpleNamespace(path="p", dry_run=False)
+        with patch("match_tool.check_profiles", return_value=({"expert": "p"}, 0)), \
+                patch("match_tool.get_db_pool", return_value=SimpleNamespace(close=lambda: None)) as pool, \
+                patch("match_tool.get_mistral_client", return_value="mistral"), \
+                patch("match_tool.get_openrouter_client", return_value="openrouter"), \
+                patch("match_tool.run_check_unjudged", return_value=0) as run:
+            self.assertEqual(run_check_unjudged_command(args), 0)
+
+        self.assertEqual(run.call_args.args, (pool.return_value, "mistral", "openrouter", {"expert": "p"}, args))
+
+    def test_check_report_builds_no_client(self):
+        args = SimpleNamespace(path="profiles.json")
+        with patch("match_tool.check_profiles", return_value=({"expert": "p"}, 0)), \
+                patch("match_tool.get_db_pool"), \
+                patch("match_tool.get_mistral_client") as mistral, \
+                patch("match_tool.get_openrouter_client") as openrouter, \
+                patch("match_tool.run_check_report", return_value=0) as run:
+            status = run_check_report_command(args)
+
+        self.assertEqual(status, 0)
+        mistral.assert_not_called()
+        openrouter.assert_not_called()
+        self.assertEqual(run.call_args.args[1], {"expert": "p"})
 
 
 class TestJevEngineIsBuiltFromTheSettings(unittest.TestCase):
@@ -170,7 +246,7 @@ class TestJevEngineIsBuiltFromTheSettings(unittest.TestCase):
     def test_key_model_thresholds_and_limit(self):
         args = SimpleNamespace(dry_run=False, engine="jev")
         with patch("match_tool.OPENROUTER_API_KEY", "key-1"), patch("match_tool.JEV_FIT_THRESHOLD", 0.21), \
-                patch("match_tool.JEV_STRONG_THRESHOLD", 0.83), patch("match_tool.MATCH_MAX_MATCHES", 4), \
+                patch("match_tool.JEV_STRONG_THRESHOLD", 0.83), patch("match_tool.JEV_MAX_MATCHES", 4), \
                 patch("match_tool.JEV_MODEL", "typesafe/test"):
             engine, error = build_engine(args, PROFILES)
 

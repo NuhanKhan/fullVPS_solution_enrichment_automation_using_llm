@@ -246,6 +246,95 @@ class TestEvaluate(unittest.TestCase):
         self.assertEqual(old["overall"]["possible_found"]["total"], 1)
         self.assertEqual(old["overall"]["possible_found"]["count"], 0)
 
+    def test_rank_skips_apart_entries_for_every_engine(self):
+        cases = [case(URL_A, {EXPERT_A: "strong_fit"})]
+        jev_predictions = {
+            URL_A: [
+                {**prediction(EXPERT_X, "possible_fit"), "apart": True},
+                prediction(EXPERT_A, "strong_fit"),
+            ],
+        }
+        deepseek_predictions = {
+            URL_A: [prediction(EXPERT_X, "possible_fit"), prediction(EXPERT_A, "strong_fit")],
+        }
+
+        for name, predictions in (("jev", jev_predictions), ("deepseek", deepseek_predictions)):
+            with self.subTest(engine=name):
+                overall = evaluate(cases, predictions, apart=(EXPERT_X,))["overall"]
+                self.assertEqual(overall["rank_first"]["count"], 1)
+                self.assertEqual(overall["rank_first"]["total"], 1)
+                self.assertEqual(overall["rank_first_two"]["count"], 1)
+                self.assertEqual(overall["rank_first_three"]["count"], 1)
+
+    def test_apart_pair_counts_in_no_rank(self):
+        cases = [case(URL_A, {EXPERT_X: "strong_fit", EXPERT_A: "strong_fit"})]
+        predictions = {
+            URL_A: [
+                {**prediction(EXPERT_X, "strong_fit"), "apart": True},
+                prediction(EXPERT_A, "strong_fit"),
+            ],
+        }
+
+        overall = evaluate(cases, predictions, apart=(EXPERT_X,))["overall"]
+
+        self.assertEqual(overall["rank_first"]["count"], 1)
+        self.assertEqual(overall["rank_first"]["total"], 1)
+        self.assertEqual(overall["rank_first_two"]["total"], 1)
+        self.assertEqual(overall["rank_first_three"]["total"], 1)
+        self.assertEqual(overall["strong_found"]["count"], 2)
+        self.assertEqual(overall["strong_found"]["total"], 2)
+        self.assertEqual(overall["right_matches"]["count"], 2)
+        self.assertEqual(overall["right_matches"]["total"], 2)
+
+    def test_rank_first_two(self):
+        cases = [case(URL_A, {EXPERT_A: "strong_fit"})]
+        predictions = {
+            URL_A: [prediction(EXPERT_X, "possible_fit"), prediction(EXPERT_A, "strong_fit")],
+        }
+
+        overall = evaluate(cases, predictions)["overall"]
+
+        self.assertEqual(overall["rank_first"]["count"], 0)
+        self.assertEqual(overall["rank_first_two"]["count"], 1)
+        self.assertEqual(overall["rank_first_three"]["count"], 1)
+
+        third = {URL_A: [
+            prediction(EXPERT_X, "possible_fit"),
+            prediction(EXPERT_Y, "possible_fit"),
+            prediction(EXPERT_A, "strong_fit"),
+        ]}
+        overall = evaluate(cases, third)["overall"]
+
+        self.assertEqual(overall["rank_first_two"]["count"], 0)
+        self.assertEqual(overall["rank_first_three"]["count"], 1)
+
+    def test_old_numbers_without_apart(self):
+        cases = [
+            case(URL_A, {EXPERT_A: "strong_fit", EXPERT_B: "not_fit"}),
+            case(URL_B, {EXPERT_A: "possible_fit", EXPERT_B: "strong_fit"}),
+        ]
+        predictions = {
+            URL_A: [prediction(EXPERT_B, "possible_fit"), prediction(EXPERT_A, "strong_fit")],
+            URL_B: [prediction(EXPERT_X, "possible_fit")],
+        }
+
+        old = evaluate(cases, predictions)
+        with_empty_apart = evaluate(cases, predictions, apart=())
+
+        self.assertEqual(old, with_empty_apart)
+        for name in (
+            "strong_found",
+            "possible_found",
+            "right_matches",
+            "not_fit_passed_over",
+            "strong_right",
+            "strong_exact",
+            "rank_first",
+            "rank_first_three",
+        ):
+            with self.subTest(name=name):
+                self.assertEqual(old["overall"][name], with_empty_apart["overall"][name])
+
     def test_existing_numbers_do_not_change(self):
         cases = [
             case(URL_A, {EXPERT_A: "strong_fit", EXPERT_B: "not_fit"}),

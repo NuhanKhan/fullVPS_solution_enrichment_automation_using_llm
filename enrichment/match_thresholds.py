@@ -2,7 +2,7 @@ import hashlib
 
 from psycopg_pool import ConnectionPool
 
-from enrichment.config import MATCH_MAX_MATCHES
+from enrichment.config import JEV_MAX_MATCHES, MATCH_APART
 from enrichment.jev_match import predictions_from_scores
 from enrichment.match_eval import average_text, evaluate, rate_text
 from enrichment.store import load_match
@@ -35,11 +35,11 @@ def metrics(cases: list[dict], entries: dict[str, dict], fit_threshold: float,
         url = case["url"]
         raw = entries.get(url) or {}
         predictions[url] = predictions_from_scores(
-            raw.get("scores") or {}, fit_threshold, strong_threshold, max_matches,
+            raw.get("scores") or {}, fit_threshold, strong_threshold, max_matches, MATCH_APART,
         )
         unknown[url] = list(raw.get("unknown") or [])
 
-    overall = evaluate(cases, predictions, unknown)["overall"]
+    overall = evaluate(cases, predictions, unknown, MATCH_APART)["overall"]
     return {
         "cases": len(cases),
         "strong_found": rate_text(overall["strong_found"]),
@@ -51,7 +51,7 @@ def metrics(cases: list[dict], entries: dict[str, dict], fit_threshold: float,
 
 
 def threshold_table(cases: list[dict], entries: dict[str, dict],
-                    max_matches: int = MATCH_MAX_MATCHES) -> dict:
+                    max_matches: int = JEV_MAX_MATCHES) -> dict:
     """Every fit and strong threshold, scored on both halves. The program chooses no threshold."""
 
     answered = [case for case in cases if case["url"] in entries]

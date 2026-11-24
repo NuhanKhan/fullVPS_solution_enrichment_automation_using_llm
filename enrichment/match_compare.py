@@ -1,5 +1,6 @@
 from psycopg_pool import ConnectionPool
 
+from enrichment.config import MATCH_APART
 from enrichment.jev_match import predictions_from_scores
 from enrichment.match_baseline import MIN_SCORE, TOP, predict
 from enrichment.match_eval import evaluate, format_report
@@ -51,7 +52,7 @@ def compare_engines(pool: ConnectionPool, sample: list[dict], deepseek_version: 
         deepseek_predictions[url] = deepseek_entry.get("matches") or []
         raw = jev_entry.get("raw") or {}
         jev_predictions[url] = predictions_from_scores(
-            raw.get("scores") or {}, fit_threshold, strong_threshold, max_matches,
+            raw.get("scores") or {}, fit_threshold, strong_threshold, max_matches, MATCH_APART,
         )
         jev_unknown[url] = list(raw.get("unknown") or [])
 
@@ -59,9 +60,9 @@ def compare_engines(pool: ConnectionPool, sample: list[dict], deepseek_version: 
         case["url"]: predict(case, profiles, MIN_SCORE, TOP) for case in shared
     }
 
-    deepseek_result = evaluate(shared, deepseek_predictions)
-    jev_result = evaluate(shared, jev_predictions, jev_unknown)
-    baseline_result = evaluate(shared, baseline_predictions)
+    deepseek_result = evaluate(shared, deepseek_predictions, apart=MATCH_APART)
+    jev_result = evaluate(shared, jev_predictions, jev_unknown, MATCH_APART)
+    baseline_result = evaluate(shared, baseline_predictions, apart=MATCH_APART)
 
     return {
         "cases": len(shared),

@@ -15,11 +15,12 @@ BAD_DB_TIMEOUT = 1  # seconds to wait before the pool gives up
 
 DROP_TABLES = (
     "DROP TABLE IF EXISTS smartlead_emails, smartlead_leads, smartlead_progress, "
-    "smartlead_campaigns, smartlead_categories, matches, job_steps, jobs, runs, ocr_texts, extracts CASCADE"
+    "smartlead_campaigns, smartlead_categories, match_checks, matches, job_steps, jobs, runs, "
+    "ocr_texts, extracts CASCADE"
 )
 
 SCHEMA_TABLES = {
-    "extracts", "ocr_texts", "matches", "runs", "jobs", "job_steps",
+    "extracts", "ocr_texts", "matches", "match_checks", "runs", "jobs", "job_steps",
     "smartlead_campaigns", "smartlead_categories", "smartlead_leads",
     "smartlead_emails", "smartlead_progress",
 }
@@ -195,7 +196,7 @@ class TestApplySchema(unittest.TestCase):
 
         self.assertIsNone(error)
         self.assertEqual(tables, [
-            "extracts", "job_steps", "jobs", "matches", "ocr_texts", "runs",
+            "extracts", "job_steps", "jobs", "match_checks", "matches", "ocr_texts", "runs",
             "smartlead_campaigns", "smartlead_categories", "smartlead_emails",
             "smartlead_leads", "smartlead_progress",
         ])

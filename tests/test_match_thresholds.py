@@ -1,4 +1,5 @@
 import unittest
+from unittest.mock import patch
 
 from enrichment.match_thresholds import (
     FIT_THRESHOLDS,
@@ -71,6 +72,20 @@ class TestThresholdTable(unittest.TestCase):
         table = threshold_table([case(even_urls[0])], entries)
 
         self.assertEqual(table["rows"][0]["even"]["strong_found"], "0/0 (no rate)")
+
+    def test_apart_expert_takes_no_match_place(self):
+        even_urls, _ = urls_by_half(1)
+        url = even_urls[0]
+        entries = {url: {
+            "scores": {"expert-x": [0.1, 0.1, 0.8], EXPERT_A: [0.1, 0.2, 0.7]},
+            "unknown": [],
+        }}
+
+        with patch("enrichment.match_thresholds.MATCH_APART", ("expert-x",)):
+            table = threshold_table([case(url)], entries, max_matches=1)
+
+        row = next(row for row in table["rows"] if row["fit"] == 0.5 and row["strong"] == 0.5)
+        self.assertEqual(row["even"]["predictions_per_case"], "2.00")
 
     def test_threshold_table_changes_with_the_threshold(self):
         cases, entries = self.build()

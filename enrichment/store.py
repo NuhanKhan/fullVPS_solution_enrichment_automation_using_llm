@@ -20,6 +20,22 @@ PEEK_EXTRACT_SQL = (
     "FROM extracts WHERE expert = %s AND url = %s"
 )
 
+SAVE_CHECK_PAIR_SQL = (
+    "INSERT INTO match_checks (url, expert, version, seed, band, p0, p1, p2) "
+    "VALUES (%s, %s, %s, %s, %s, %s, %s, %s) "
+    "ON CONFLICT (url, expert, version) DO NOTHING"
+)
+
+LOAD_CHECK_PAIRS_SQL = (
+    "SELECT url, expert, band, p0, p1, p2 FROM match_checks "
+    "WHERE version = %s AND seed = %s ORDER BY band, expert, url"
+)
+
+LOAD_USABLE_URLS_SQL = (
+    "SELECT url FROM extracts WHERE source = 'native' "
+    "UNION SELECT url FROM ocr_texts"
+)
+
 LOAD_OCR_TEXT_SQL = (
     "UPDATE ocr_texts SET used_at = now() WHERE url = %s RETURNING url, cost, text"
 )
@@ -202,3 +218,68 @@ def save_ocr_text(pool: ConnectionPool, url: str, text: str, cost: float) -> tup
     except psycopg.Error as exc:
         return None, f"db: save OCR text: {exc}"
     return True, None
+
+
+def save_check_pairs(pool: ConnectionPool, pairs: list[dict], version: str,
+                     seed: int) -> tuple[bool | None, str | None]:
+    """Store the chosen pairs before the first paid call. An existing pair is left as it is.
+
+    Returns (True, None) or (None, "db: ...").
+    """
+
+    values = []
+    for pair in pairs:
+        values.append((
+            pair["url"].strip(),
+            pair["expert"],
+            version,
+            seed,
+            pair["band"],
+            pair["p0"],
+            pair["p1"],
+            pair["p2"],
+        ))
+
+    if not values:
+        return True, None
+
+    try:
+        with pool.connection() as conn, conn.cursor() as cursor:
+            cursor.executemany(SAVE_CHECK_PAIR_SQL, values)
+    except psycopg.Error as exc:
+        return None, f"db: save check pairs: {exc}"
+    return True, None
+
+
+def load_check_pairs(pool: ConnectionPool, version: str,
+                     seed: int) -> tuple[list[dict] | None, str | None]:
+    """The stored pairs of one Jev version and check seed, or (None, "db: ...")."""
+
+    try:
+        with pool.connection() as conn:
+            rows = conn.execute(LOAD_CHECK_PAIRS_SQL, (version, seed)).fetchall()
+    except psycopg.Error as exc:
+        return None, f"db: load check pairs: {exc}"
+
+    pairs = []
+    for row in rows:
+        pairs.append({
+            "url": row[0],
+            "expert": row[1],
+            "band": row[2],
+            "p0": float(row[3]),
+            "p1": float(row[4]),
+            "p2": float(row[5]),
+        })
+    return pairs, None
+
+
+def load_usable_urls(pool: ConnectionPool) -> tuple[set | None, str | None]:
+    """Urls whose text costs nothing to get: a native answer, or the OCR text is stored."""
+
+    try:
+        with pool.connection() as conn:
+            rows = conn.execute(LOAD_USABLE_URLS_SQL).fetchall()
+    except psycopg.Error as exc:
+        return None, f"db: load usable urls: {exc}"
+    return {row[0] for row in rows}, None
