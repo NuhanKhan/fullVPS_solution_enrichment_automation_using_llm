@@ -1,6 +1,8 @@
 import os
+import re
 import unittest
 from decimal import Decimal
+from pathlib import Path
 
 from psycopg.errors import UniqueViolation
 from psycopg_pool import ConnectionPool
@@ -24,6 +26,11 @@ SCHEMA_TABLES = {
     "smartlead_campaigns", "smartlead_categories", "smartlead_leads",
     "smartlead_emails", "smartlead_progress", "tool_costs",
 }
+
+INSERT_STEP_SQL = (
+    "INSERT INTO job_steps (run_id, job_id, attempt, step, status, started_at, duration_ms) "
+    "VALUES (%s, %s, 1, %s, 'ok', now(), 1)"
+)
 
 # The schema before job_steps and jobs.attempts existed. A real database still has these tables.
 OLD_SCHEMA = """
@@ -157,6 +164,48 @@ class TestApplySchema(unittest.TestCase):
         self.assertEqual(len(jobs), 1)
         self.assertEqual(jobs[0][:4], (run_id, 2, "done", Decimal("0.5")))
         self.assertEqual(jobs[0][4], 0)
+
+    def test_job_steps_takes_every_step_name_the_code_records(self):
+        # A step name the table refuses is only a warning in the log, so its cost would vanish.
+        pattern = re.compile(r'\.record\(\s*"([a-z_]+)"')
+        names = set()
+        for path in Path("enrichment").glob("*.py"):
+            names.update(pattern.findall(path.read_text(encoding="utf-8")))
+        self.assertIn("extract", names)
+        self.assertIn("match", names)
+        apply_schema(self.pool)
+
+        with self.pool.connection() as conn:
+            run_id = conn.execute("INSERT INTO runs (status) VALUES ('running') RETURNING id").fetchone()[0]
+            job_id = conn.execute(
+                "INSERT INTO jobs (run_id, row_index) VALUES (%s, 2) RETURNING id", (run_id,)
+            ).fetchone()[0]
+            for name in sorted(names):
+                with self.subTest(step=name), conn.transaction():
+                    conn.execute(INSERT_STEP_SQL, (run_id, job_id, name))
+
+    def test_old_step_rows_are_kept_and_new_names_are_allowed(self):
+        apply_schema(self.pool)
+        with self.pool.connection() as conn:
+            conn.execute("ALTER TABLE job_steps DROP CONSTRAINT job_steps_step_check")
+            conn.execute(
+                "ALTER TABLE job_steps ADD CONSTRAINT job_steps_step_check CHECK "
+                "(step IN ('cache', 'download', 'native_text', 'ocr', 'extract', 'email_lookup'))"
+            )
+            run_id = conn.execute("INSERT INTO runs (status) VALUES ('running') RETURNING id").fetchone()[0]
+            job_id = conn.execute(
+                "INSERT INTO jobs (run_id, row_index) VALUES (%s, 2) RETURNING id", (run_id,)
+            ).fetchone()[0]
+            conn.execute(INSERT_STEP_SQL, (run_id, job_id, "ocr"))
+
+        applied, error = apply_schema(self.pool)
+
+        self.assertIsNone(error)
+        self.assertTrue(applied)
+        with self.pool.connection() as conn:
+            conn.execute(INSERT_STEP_SQL, (run_id, job_id, "read"))
+            steps = conn.execute("SELECT step FROM job_steps ORDER BY id").fetchall()
+        self.assertEqual(steps, [("ocr",), ("read",)])
 
     def test_job_steps_has_exactly_the_planned_columns(self):
         apply_schema(self.pool)

@@ -11,6 +11,7 @@ from enrichment.email_lookup import (
     build_lookup_messages,
     email_check,
     fill_missing_emails,
+    known_from_saved,
     lookup_email,
     merge_email,
     needs_lookup,
@@ -315,3 +316,185 @@ class TestOwedLookupWithDatabase(unittest.TestCase):
         self.assertEqual(output_rows[0]["attorney_email"], "")
         self.assertEqual(output_rows[1]["attorney_email"], "bo@ruizlaw.com")
 
+
+
+class ReplyCompletions:
+    """Answers every lookup with the same reply text and counts the calls."""
+
+    def __init__(self, content: str, cost: float = 0.01):
+        self.content = content
+        self.cost = cost
+        self.calls = 0
+
+    def create(self, **kwargs) -> FakeResponse:
+        self.calls += 1
+        return FakeResponse(self.content, self.cost)
+
+
+class ReplyClient:
+
+    def __init__(self, content: str = '{"emails": ["bo@ruizlaw.com"]}'):
+        self.chat = SimpleNamespace(completions=ReplyCompletions(content))
+
+    @property
+    def calls(self) -> int:
+        return self.chat.completions.calls
+
+
+def extract_for(att: dict, fit: str = "strong_fit") -> dict:
+    return {"expert_fit": fit, "plaintiff_firm": "Ruiz LLP", "attorneys": [dict(att)]}
+
+
+def processed_attorney(att: dict, email: str | None = None,
+                       search_query: str = "a question already asked",
+                       email_source: str = "", email_check: str = "") -> dict:
+    return {
+        **att,
+        "email": email,
+        "needs_email_search": True,
+        "search_query": search_query,
+        "email_source": email_source,
+        "email_check": email_check,
+    }
+
+
+class TestKnownEmailsAcrossExperts(unittest.TestCase):
+
+    def run_fill(self, client, extract: dict, known: dict | None, rule: dict = RULE,
+                 enabled: bool = True):
+        return fill_missing_emails(client, "S",
+                                   "U {{first_name}} {{last_name}} {{firm}} {{address}} {{phone}}",
+                                   extract, enabled, rule, known=known)
+
+    def test_attorney_is_looked_up_once_for_two_experts(self):
+        known = {}
+        client = ReplyClient()
+
+        first, first_cost, first_errors = self.run_fill(client, extract_for(attorney()), known)
+        second, second_cost, second_errors = self.run_fill(client, extract_for(attorney()), known)
+
+        self.assertEqual(first_errors, [])
+        self.assertEqual(second_errors, [])
+        self.assertEqual(client.calls, 1)
+        self.assertAlmostEqual(first_cost, 0.01)
+        self.assertEqual(second_cost, 0.0)
+        self.assertEqual(second["attorneys"][0]["email"], "bo@ruizlaw.com")
+        self.assertEqual(second["attorneys"][0]["search_query"],
+                         first["attorneys"][0]["search_query"])
+        self.assertEqual(second["attorneys"][0]["email_source"], "lookup")
+        self.assertEqual(first["attorneys"][0]["email_check"], "domain matches firm")
+        self.assertEqual(second["attorneys"][0]["email_check"], "domain matches firm")
+
+    def test_not_found_is_known_too(self):
+        known = {}
+        client = ReplyClient('{"emails": []}')
+
+        first, _cost, _errors = self.run_fill(client, extract_for(attorney()), known)
+        second, second_cost, _errors = self.run_fill(client, extract_for(attorney()), known)
+
+        self.assertEqual(client.calls, 1)
+        self.assertEqual(second_cost, 0.0)
+        self.assertIn(("ana", "ruiz"), known)
+        self.assertIsNone(second["attorneys"][0]["email"])
+        self.assertEqual(second["attorneys"][0]["search_query"],
+                         first["attorneys"][0]["search_query"])
+
+    def test_failed_lookup_is_not_known(self):
+        known = {}
+        client = ReplyClient("I could not find it.")
+
+        _first, _cost, first_errors = self.run_fill(client, extract_for(attorney()), known)
+        _second, _cost, second_errors = self.run_fill(client, extract_for(attorney()), known)
+
+        self.assertNotEqual(first_errors, [])
+        self.assertNotEqual(second_errors, [])
+        self.assertNotIn(("ana", "ruiz"), known)
+        self.assertEqual(client.calls, 2)
+
+    def test_saved_answer_of_another_expert_is_used(self):
+        saved = processed_attorney(attorney(), email="bo@ruizlaw.com",
+                                   email_source="lookup", email_check="domain matches firm")
+        known = known_from_saved([{"attorneys": [saved]}])
+        client = ReplyClient()
+
+        result, cost, errors = self.run_fill(client, extract_for(attorney()), known)
+
+        self.assertEqual(errors, [])
+        self.assertEqual(client.calls, 0)
+        self.assertEqual(cost, 0.0)
+        self.assertEqual(result["attorneys"][0]["email"], "bo@ruizlaw.com")
+        self.assertEqual(result["attorneys"][0]["email_check"], "domain matches firm")
+        self.assertEqual(result["attorneys"][0]["search_query"], saved["search_query"])
+
+    def test_email_wins_over_a_blank_answer(self):
+        blank = processed_attorney(attorney(), search_query="asked of the first expert")
+        found = processed_attorney(attorney(), email="bo@ruizlaw.com", email_source="lookup",
+                                   search_query="asked of another expert")
+        saved = {"attorneys": [blank]}
+
+        known_after = known_from_saved([saved, {"attorneys": [found]}])
+        known_before = known_from_saved([{"attorneys": [found]}, saved])
+
+        self.assertEqual(known_after[("ana", "ruiz")]["email"], "bo@ruizlaw.com")
+        self.assertEqual(known_before[("ana", "ruiz")]["email"], "bo@ruizlaw.com")
+
+    def test_first_saved_email_is_kept(self):
+        one = processed_attorney(attorney(), email="first@ruizlaw.com", email_source="lookup")
+        two = processed_attorney(attorney(), email="second@ruizlaw.com", email_source="lookup")
+
+        known = known_from_saved([{"attorneys": [one]}, {"attorneys": [two]}])
+
+        self.assertEqual(known[("ana", "ruiz")]["email"], "first@ruizlaw.com")
+
+    def test_names_are_compared_without_spaces_and_case(self):
+        saved = processed_attorney({**attorney(), "first_name": " ANA ", "last_name": " RUIZ "},
+                                   email="bo@ruizlaw.com", email_source="lookup")
+
+        self.assertEqual(list(known_from_saved([{"attorneys": [saved]}])), [("ana", "ruiz")])
+
+    def test_attorney_nobody_asked_about_is_not_known(self):
+        # An email printed in the complaint was never looked up, and an attorney of a not-fit case
+        # was not looked up either: neither is an answer.
+        printed = processed_attorney(attorney(), email="bo@ruizlaw.com", email_source="document",
+                                     search_query="")
+        self.assertEqual(known_from_saved([{"attorneys": [printed]}]), {})
+
+    def test_saved_answer_without_attorneys_is_skipped(self):
+        self.assertEqual(known_from_saved([{}, {"attorneys": None}]), {})
+
+    def test_short_last_name_is_not_a_key(self):
+        short = processed_attorney(attorney(last="O"))
+        known = known_from_saved([{"attorneys": [short]}])
+        client = ReplyClient()
+
+        result, _cost, _errors = self.run_fill(client, extract_for(attorney(last="O")), known)
+
+        self.assertEqual(known, {})
+        self.assertEqual(client.calls, 1)
+        self.assertEqual(result["attorneys"][0]["email"], "bo@ruizlaw.com")
+
+    def test_lookup_rules_per_expert_still_decide(self):
+        known = {}
+        client = ReplyClient()
+
+        first, _cost, _errors = self.run_fill(client, extract_for(attorney(), fit="not_fit"), known, RULE)
+        second, _cost, _errors = self.run_fill(client, extract_for(attorney(), fit="not_fit"),
+                                               known, ALL_NAMED)
+
+        self.assertEqual(client.calls, 1)
+        self.assertIsNone(first["attorneys"][0]["email"])
+        self.assertEqual(second["attorneys"][0]["email"], "bo@ruizlaw.com")
+
+    def test_without_known_everything_is_as_before(self):
+        client = ReplyClient()
+
+        first, first_cost, _errors = self.run_fill(client, extract_for(attorney()), None)
+        second, second_cost, _errors = self.run_fill(client, extract_for(attorney()), None)
+
+        self.assertEqual(client.calls, 2)
+        self.assertAlmostEqual(first_cost, 0.01)
+        self.assertAlmostEqual(second_cost, 0.01)
+        self.assertEqual(first["attorneys"][0]["email"], "bo@ruizlaw.com")
+        self.assertEqual(second["attorneys"][0]["email"], "bo@ruizlaw.com")
+        self.assertEqual(first["attorneys"][0]["needs_email_search"], True)
+        self.assertEqual(first["attorneys"][0]["email_source"], "lookup")
