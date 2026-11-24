@@ -51,6 +51,13 @@ EXTRACT_MODEL = "deepseek/deepseek-v4.1-flash"
 # twice and still answered nothing. Reasoning tokens count toward this limit.
 EXTRACT_MAX_TOKENS = 40000
 EMAIL_LOOKUP_MODEL = "perplexity/sonar"
+# The matchmaker reads one summary and ranks the experts. It uses the same allowed providers as
+# the expert prompts, one attempt, and a small output limit because it returns a short list.
+MATCH_MODEL = EXTRACT_MODEL
+MATCH_MAX_TOKENS = 8000
+MATCH_MAX_MATCHES = 8
+ESTIMATED_COST_PER_MATCH = 0.002
+MATCH_MISSES_PATH = "output/match_misses.csv"
 LLM_TIMEOUT = 180
 LLM_MAX_RETRIES = 0  # one attempt per paid call, a retry can double the bill
 

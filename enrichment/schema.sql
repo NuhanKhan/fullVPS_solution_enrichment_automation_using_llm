@@ -21,6 +21,23 @@ CREATE TABLE IF NOT EXISTS ocr_texts (
     used_at timestamptz NOT NULL DEFAULT now()
 );
 
+-- One matchmaker answer per complaint and version. A version is the fingerprint of both prompts,
+-- the profiles text, the model and the match limit, so a changed prompt or profile asks again.
+CREATE TABLE IF NOT EXISTS matches (
+    url text NOT NULL,
+    version text NOT NULL,
+    matches jsonb,
+    dropped jsonb,
+    cost numeric,
+    provider text,
+    tokens_in int,
+    tokens_out int,
+    tokens_reasoning int,
+    seconds numeric,
+    created_at timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (url, version)
+);
+
 CREATE TABLE IF NOT EXISTS runs (
     id bigserial PRIMARY KEY,
     sheet_id text,

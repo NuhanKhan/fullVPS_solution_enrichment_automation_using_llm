@@ -371,7 +371,9 @@ Age counts from when an entry was last written or used by a run, so a complaint 
 
 ## Matchmaker tools
 
-`match_tool.py` is the free groundwork for choosing an expert for a complaint: `prompts/expert_profiles.json` holds a draft specialty, group, accepts and rejects for every prompt, `enrichment/answer_key.py` reads the judged fits already in `extracts`, and `enrichment/match_baseline.py` scores a case by word overlap as the floor an AI matchmaker has to beat. It makes no paid calls, needs no sheet and writes nothing. Run `uv run python match_tool.py profiles` to validate the profile file, and `uv run python match_tool.py eval` to print counts and rates overall and per expert; a rate with an empty sample is shown as `no rate`, never as a pass or fail.
+`match_tool.py` starts with the free groundwork for choosing an expert for a complaint: `prompts/expert_profiles.json` holds a draft specialty, group, accepts and rejects for every prompt, `enrichment/answer_key.py` reads the judged fits already in `extracts`, and `enrichment/match_baseline.py` scores a case by word overlap as the floor an AI matchmaker has to beat. Run `uv run python match_tool.py profiles` to validate the profile file, and `uv run python match_tool.py eval` to print counts and rates overall and per expert; a rate with an empty sample is shown as `no rate`, never as a pass or fail.
+
+`uv run python match_tool.py ai-eval --per-expert 10 --seed 1 --max-cost 1.00 --workers 5` asks the AI matchmaker on a sample of the saved answers, stores every paid answer so a stopped run continues for free, and prints the AI report and the free baseline report on the same cases, with cost, time, failures and dropped counts. Add `--dry-run` to see how many cases, how many are already stored, the estimate and the experts short of cases, without calling anything. `output/match_misses.csv` lists the judged pairs that went wrong, with the AI's reason and the summary.
 
 ## Changing a prompt
 

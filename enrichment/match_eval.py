@@ -3,6 +3,8 @@ RATE_NAMES = (
     "possible_found",
     "right_matches",
     "not_fit_passed_over",
+    "strong_right",
+    "strong_exact",
     "rank_first",
     "rank_first_three",
 )
@@ -27,14 +29,24 @@ def find_position(predictions: list[dict], expert: str) -> int | None:
     return None
 
 
-def add_prediction(stats: dict, fit: str, position: int) -> None:
-    """Count one predicted, judged expert: right matches, and rank when it is a fit."""
+def add_prediction(stats: dict, judged_fit: str, predicted_fit: str, position: int) -> None:
+    """Count one predicted, judged expert: right matches, strong predictions, and rank."""
 
     stats["right_matches"]["total"] += 1
-    if fit not in FOUND_FITS:
+    if judged_fit in FOUND_FITS:
+        stats["right_matches"]["count"] += 1
+
+    if predicted_fit == "strong_fit":
+        stats["strong_right"]["total"] += 1
+        stats["strong_exact"]["total"] += 1
+        if judged_fit in FOUND_FITS:
+            stats["strong_right"]["count"] += 1
+        if judged_fit == "strong_fit":
+            stats["strong_exact"]["count"] += 1
+
+    if judged_fit not in FOUND_FITS:
         return
 
-    stats["right_matches"]["count"] += 1
     stats["rank_first"]["total"] += 1
     stats["rank_first_three"]["total"] += 1
     if position == 0:
@@ -74,7 +86,7 @@ def evaluate(cases: list[dict], predictions: dict[str, list[dict]]) -> dict:
                     stats["not_fit_passed_over"]["count"] += 1
 
             if position is not None:
-                add_prediction(stats, fit, position)
+                add_prediction(stats, fit, predicted[position]["fit"], position)
 
         for entry in predicted:
             if entry["expert"] in judged:
@@ -88,6 +100,16 @@ def evaluate(cases: list[dict], predictions: dict[str, list[dict]]) -> dict:
             overall[name]["count"] += stats[name]["count"]
             overall[name]["total"] += stats[name]["total"]
         overall["unchecked_predictions"] += stats["unchecked_predictions"]
+
+    cases_with_no_prediction = 0
+    total_predictions = 0
+    for case in cases:
+        predicted = predictions.get(case["url"], [])
+        total_predictions += len(predicted)
+        if not predicted:
+            cases_with_no_prediction += 1
+    overall["cases_with_no_prediction"] = cases_with_no_prediction
+    overall["average_predictions"] = total_predictions / len(cases) if cases else None
 
     for stats in list(per_expert.values()) + [overall]:
         add_rates(stats)
@@ -111,8 +133,17 @@ def rate_text(entry: dict) -> str:
     return f"{entry['count']}/{entry['total']} ({entry['rate'] * 100:.1f}%)"
 
 
+def average_text(value: float | None) -> str:
+    if value is None:
+        return "no cases"
+    return f"{value:.2f}"
+
+
 def stats_text(stats: dict) -> str:
     parts = [f"{name} {rate_text(stats[name])}" for name in RATE_NAMES]
+    if "cases_with_no_prediction" in stats:
+        parts.append(f"cases_with_no_prediction {stats['cases_with_no_prediction']}")
+        parts.append(f"average_predictions {average_text(stats['average_predictions'])}")
     parts.append(f"unchecked {stats['unchecked_predictions']}")
     return ", ".join(parts)
 
