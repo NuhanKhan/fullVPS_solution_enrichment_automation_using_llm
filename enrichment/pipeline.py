@@ -14,6 +14,7 @@ from enrichment.config import (
     COMPLAINT_LINK_COLUMN,
     EMAIL_LOOKUP_RULES_PATH,
     ESTIMATED_COST_PER_ROW,
+    MATCH_RUN_EXPERT,
     NON_PDF_HOSTS,
     ONELINER_FALLBACKS_PATH,
     OUTPUT_TAB_PATTERN,
@@ -105,8 +106,17 @@ def select_rows(rows: list[dict], link_column: str, start_row: int, limit: int |
 
 
 def row_failed(output_rows: list[dict]) -> bool:
-    first = output_rows[0]
-    return bool(first["download_error"] or first["extract_error"])
+    """True when any row of the job carries an error.
+
+    A match run gives several rows with different experts, so one failed expert makes the job a
+    failed job even when the other experts answered. A normal run's rows share the error, so this
+    is the same answer it always gave there.
+    """
+
+    for output_row in output_rows:
+        if output_row.get("download_error") or output_row.get("extract_error"):
+            return True
+    return False
 
 
 def row_error(output_rows: list[dict]) -> str | None:
@@ -405,6 +415,40 @@ def open_sheet(service: Resource, link: str, input_tab: str | None) -> tuple[dic
     return ({"sheet_id": parsed["sheet_id"], "input_tab": tab, "titles": titles}, None)
 
 
+def prepare_sheet(service: Resource, link: str, input_tab: str | None, output_tab: str | None,
+                  start_row: int, limit: int | None) -> tuple[dict | None, str | None]:
+    """Open the sheet, read the input tab and select the rows to run.
+
+    Shared by the expert run and the match run, so both pick the tab and its rows the same way.
+    Returns {"sheet_id", "input_tab", "selected"} or (None, error).
+    """
+
+    sheet, error = open_sheet(service, link, input_tab)
+    if error:
+        return (None, error)
+    sheet_id = sheet["sheet_id"]
+    input_tab = sheet["input_tab"]
+    if output_tab is not None and input_tab == output_tab:
+        return (None, f"input and output tab are both {input_tab!r}, the results would be appended to the input")
+    output_tab_label = "default, one tab per run"
+    if output_tab is not None:
+        output_tab_label = repr(output_tab)
+    logging.info(f"sheet {sheet_id}, input tab {input_tab!r}, output tab {output_tab_label}")
+
+    values, error = get_sheet_values(service, sheet_id, quote_tab(input_tab))
+    if error:
+        return (None, f"read {input_tab}: {error}")
+
+    rows, error = rows_to_dicts(values)
+    if error:
+        return (None, f"input tab {input_tab}: {error}")
+    if COMPLAINT_LINK_COLUMN not in values[0]:
+        return (None, f"input tab {input_tab} has no '{COMPLAINT_LINK_COLUMN}' column")
+
+    selected = select_rows(rows, COMPLAINT_LINK_COLUMN, start_row, limit)
+    return ({"sheet_id": sheet_id, "input_tab": input_tab, "selected": selected}, None)
+
+
 def resume_details(pool: ConnectionPool, run_id: int, expert: str | None,
                    allow_finished: bool = False) -> tuple[dict | None, str | None]:
     """The run and the settings a resume uses, after the checks every resume shares.
@@ -446,10 +490,15 @@ def retry_plan(pool: ConnectionPool, run_id: int,
     if run["status"] != "finished":
         return (None, f"retry: run {run_id} is {run['status']}, continue it with --resume {run_id}")
 
-    prompts, error = load_prompts(run["expert"])
-    if error:
-        return (None, error)
-    fit_field = prompts["fit_field"]
+    if run["expert"] == MATCH_RUN_EXPERT:
+        # A match run has no expert file to load. A missing fit label already failed that
+        # expert's row when it was made, so there is no extra label to check here.
+        fit_field = None
+    else:
+        prompts, error = load_prompts(run["expert"])
+        if error:
+            return (None, error)
+        fit_field = prompts["fit_field"]
 
     jobs, error = run_jobs_for_retry(pool, run_id)
     if error:
@@ -641,29 +690,12 @@ def run_pipeline(pool: ConnectionPool, service: Resource, mistral_client: Mistra
     if error:
         return (None, error)
 
-    sheet, error = open_sheet(service, link, input_tab)
+    prepared, error = prepare_sheet(service, link, input_tab, output_tab, start_row, limit)
     if error:
         return (None, error)
-    sheet_id = sheet["sheet_id"]
-    input_tab = sheet["input_tab"]
-    if output_tab is not None and input_tab == output_tab:
-        return (None, f"input and output tab are both {input_tab!r}, the results would be appended to the input")
-    output_tab_label = "default, one tab per run"
-    if output_tab is not None:
-        output_tab_label = repr(output_tab)
-    logging.info(f"sheet {sheet_id}, input tab {input_tab!r}, output tab {output_tab_label}")
-
-    values, error = get_sheet_values(service, sheet_id, quote_tab(input_tab))
-    if error:
-        return (None, f"read {input_tab}: {error}")
-
-    rows, error = rows_to_dicts(values)
-    if error:
-        return (None, f"input tab {input_tab}: {error}")
-    if COMPLAINT_LINK_COLUMN not in values[0]:
-        return (None, f"input tab {input_tab} has no '{COMPLAINT_LINK_COLUMN}' column")
-
-    selected = select_rows(rows, COMPLAINT_LINK_COLUMN, start_row, limit)
+    sheet_id = prepared["sheet_id"]
+    input_tab = prepared["input_tab"]
+    selected = prepared["selected"]
     lookup_state = "on"
     if not lookup_enabled:
         lookup_state = "off"

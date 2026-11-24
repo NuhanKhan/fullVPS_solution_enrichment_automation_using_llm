@@ -1,0 +1,431 @@
+"""A match run: read a whole tab of unsorted complaints, let Jev pick the experts, run their prompts.
+
+The run is a normal run whose expert is MATCH_RUN_EXPERT. It uses the same job queue, the same
+cost limit, the same resume and retry, and the same export as an expert run. Only the row worker
+is different: one complaint is read once, matched once, and then the prompts of the experts that
+fit are run.
+"""
+
+import logging
+from collections.abc import Callable
+
+import psycopg
+from psycopg_pool import ConnectionPool
+
+from enrichment import runner
+from enrichment.ask_experts import experts_to_ask
+from enrichment.config import (
+    COMPLAINT_LINK_COLUMN,
+    ESTIMATED_COST_PER_MATCH_ROW,
+    ESTIMATED_COST_PER_READING,
+    ESTIMATED_LLM_COST_PER_ROW,
+    JEV_FIT_THRESHOLD,
+    JEV_MAX_MATCHES,
+    JEV_MODEL,
+    JEV_STRONG_THRESHOLD,
+    MATCH_RUN_EXPERT,
+    NON_PDF_HOSTS,
+    OPENROUTER_API_KEY,
+)
+from enrichment.decisions import get_decisions_session
+from enrichment.expert_profiles import DEFAULT_PROFILES_PATH, load_profiles
+from enrichment.fit_field import fit_is_missing
+from enrichment.jev_match import JevEngine, jev_version, load_jev_question
+from enrichment.job_queue import add_jobs, create_run, requeue_working
+from enrichment.match_row import process_match_row
+from enrichment.pipeline import load_prompts, prepare_sheet, resume_details
+from enrichment.reader import load_reader_prompt, reader_version
+from enrichment.run_lock import acquire_run_lock, release_run_lock
+from enrichment.run_plan import is_non_pdf_link, lookup_still_owed
+from enrichment.store import (
+    load_extracts_of_urls,
+    load_matches_of_urls,
+    load_readings_of_urls,
+)
+
+# The plan summary keeps the run's counts and the estimate on one line each.
+PLAN_KEYS = (
+    "complaints",
+    "no pdf",
+    "repeats",
+    "readings saved",
+    "matches saved",
+    "to read",
+    "to match",
+    "answers saved",
+    "answers to buy",
+    "lookups owed",
+    "answers with an older prompt",
+)
+
+MAX_REPEAT_ROWS_IN_LOG = 20
+
+
+def load_match_setup(profiles_path: str = DEFAULT_PROFILES_PATH) -> tuple[dict | None, str | None]:
+    """Everything a match run reads from disk before it starts: profiles, question, reader, prompts.
+
+    A profile without a prompt file, or a prompt that cannot load, is an error naming the expert,
+    and it comes before any sheet read or run is created. Returns (setup, None) or (None, error).
+    """
+
+    profiles, error = load_profiles(profiles_path)
+    if error:
+        return (None, error)
+
+    question, error = load_jev_question()
+    if error:
+        return (None, error)
+
+    template, error = load_reader_prompt()
+    if error:
+        return (None, error)
+
+    reader = {"template": template, "version": reader_version(template)}
+
+    prompts_by_expert = {}
+    for expert in profiles:
+        prompts, error = load_prompts(expert)
+        if error:
+            return (None, f"prompt: {expert}: {error}")
+        prompts_by_expert[expert] = prompts
+
+    setup = {
+        "profiles": profiles,
+        "question": question,
+        "reader": reader,
+        "prompts_by_expert": prompts_by_expert,
+        "jev_version": jev_version(profiles, question, JEV_MODEL, reader["version"]),
+    }
+    return (setup, None)
+
+
+def make_engine(setup: dict, session) -> JevEngine:
+    """The Jev engine in reader mode, at the config's thresholds and match limit.
+
+    The version holds the reader's version, so this is exactly the engine match_tool.py ai-eval
+    --engine jev --summary reader uses, and the saved matches of that tool are used for free.
+    """
+
+    return JevEngine(
+        session, OPENROUTER_API_KEY, JEV_MODEL, setup["question"], setup["profiles"],
+        JEV_FIT_THRESHOLD, JEV_STRONG_THRESHOLD, JEV_MAX_MATCHES,
+        summary_mode="reader", reader_version=setup["reader"]["version"],
+    )
+
+
+def split_repeats(selected: list[dict],
+                  link_column: str = COMPLAINT_LINK_COLUMN) -> tuple[list[dict], list[dict]]:
+    """Split the rows into the first row of each link and the repeats of an earlier link.
+
+    Only the first row of a link is queued: two rows with one link running at the same moment
+    would both be paid. The links are compared stripped, so spaces around a cell do not matter.
+    """
+
+    first_rows = []
+    repeats = []
+    seen = set()
+    for row in selected:
+        link = str(row.get(link_column, "")).strip()
+        if link in seen:
+            repeats.append(row)
+            continue
+        seen.add(link)
+        first_rows.append(row)
+    return (first_rows, repeats)
+
+
+def repeats_message(repeats: list[dict]) -> str | None:
+    """One log line for the rows left out as repeats, with at most twenty row numbers."""
+
+    if not repeats:
+        return None
+    shown = []
+    for row in repeats[:MAX_REPEAT_ROWS_IN_LOG]:
+        shown.append(str(row["row_index"]))
+    return (f"run: {len(repeats)} repeats left out, only the first row of a link is queued: "
+            f"{', '.join(shown)}")
+
+
+def match_plan(pool: ConnectionPool, selected: list[dict], setup: dict, prompt_change: str = "stop",
+               lookup_enabled: bool = True, repeats: int = 0) -> tuple[dict | None, str | None]:
+    """What a match run would do with the selected rows, read from the store only. Free.
+
+    One query per kind over every selected link, so a tab of thousands plans in seconds. The
+    answers are counted only for the complaints that have both a reading and a match: those are
+    the ones whose experts are known. An answer without its fit label is counted as to buy, and a
+    saved answer made with another prompt is used as it is unless prompt_change is "redo".
+    """
+
+    urls = []
+    for row in selected:
+        urls.append(str(row.get(COMPLAINT_LINK_COLUMN, "")).strip())
+
+    readings, error = load_readings_of_urls(pool, urls, setup["reader"]["version"])
+    if error:
+        return (None, error)
+    matches, error = load_matches_of_urls(pool, urls, setup["jev_version"])
+    if error:
+        return (None, error)
+    extracts, error = load_extracts_of_urls(pool, urls)
+    if error:
+        return (None, error)
+
+    engine = make_engine(setup, None)
+    complaints = len(selected)
+    readings_saved = len(readings)
+    matches_saved = len(matches)
+
+    no_pdf = 0
+    for url in urls:
+        if url in readings:
+            continue
+        if is_non_pdf_link(url, NON_PDF_HOSTS):
+            no_pdf += 1
+
+    to_read = complaints - readings_saved - no_pdf
+    to_match = complaints - matches_saved - no_pdf
+
+    answers_saved = 0
+    answers_to_buy = 0
+    lookups_owed = 0
+    for url in urls:
+        if url not in readings or url not in matches:
+            continue
+        predictions = engine.predictions(matches[url])
+        saved = {}
+        for entry in extracts.get(url, []):
+            saved[entry["expert"]] = entry
+        for expert in experts_to_ask(predictions):
+            prompts = setup["prompts_by_expert"][expert]
+            entry = saved.get(expert)
+            if entry is None or fit_is_missing(entry.get("extract") or {}, prompts["fit_field"]):
+                answers_to_buy += 1
+                continue
+            if entry.get("prompt_version") == prompts["expert_version"] or prompt_change != "redo":
+                answers_saved += 1
+                if lookup_still_owed(entry, lookup_enabled, prompts["lookup_rule"]):
+                    lookups_owed += 1
+            else:
+                answers_to_buy += 1
+
+    older_prompts = 0
+    for entries in extracts.values():
+        for entry in entries:
+            prompts = setup["prompts_by_expert"].get(entry["expert"])
+            if prompts is None:
+                continue
+            if entry.get("prompt_version") != prompts["expert_version"]:
+                older_prompts += 1
+
+    plan = {
+        "complaints": complaints,
+        "no pdf": no_pdf,
+        "repeats": repeats,
+        "readings saved": readings_saved,
+        "matches saved": matches_saved,
+        "to read": to_read,
+        "to match": to_match,
+        "answers saved": answers_saved,
+        "answers to buy": answers_to_buy,
+        "lookups owed": lookups_owed,
+        "answers with an older prompt": older_prompts,
+    }
+    return (plan, None)
+
+
+def match_estimate(plan: dict) -> float:
+    """Rough cost of the plan: a whole complaint to read, a saved reading only to match, answers.
+
+    The reading and match estimates come from config, so a complaint that still needs both costs
+    ESTIMATED_COST_PER_MATCH_ROW, and a complaint that only needs the match costs the difference.
+    """
+
+    read_not_matched = max(0, plan["readings saved"] - plan["matches saved"])
+    return (plan["to read"] * ESTIMATED_COST_PER_MATCH_ROW
+            + read_not_matched * (ESTIMATED_COST_PER_MATCH_ROW - ESTIMATED_COST_PER_READING)
+            + plan["answers to buy"] * ESTIMATED_LLM_COST_PER_ROW)
+
+
+def match_plan_message(plan: dict, estimate: float) -> str:
+    """The plan as one log line, in the same order as the keys of the plan."""
+
+    parts = []
+    for key in PLAN_KEYS:
+        parts.append(f"{plan[key]} {key}")
+    return f"match plan: {', '.join(parts)}. Estimated cost about ${estimate:.2f}"
+
+
+def match_prompt_change_error(plan: dict, prompt_change: str) -> str | None:
+    """The run stops when saved answers were made with another prompt and nobody said what to do."""
+
+    changed = plan["answers with an older prompt"]
+    if changed == 0 or prompt_change != "stop":
+        return None
+    return (f"prompt: up to {changed} saved answers were made with a different version of the "
+            "prompt. Rerun with --redo-changed to pay for them again, or --keep-old to use the "
+            "old answers")
+
+
+def make_match_row_worker(pool: ConnectionPool, mistral_client, openrouter_client, setup: dict,
+                          lookup_enabled: bool, redo_changed: bool,
+                          make_session: Callable[[], object] = get_decisions_session
+                          ) -> Callable[[], Callable[[dict, object], tuple[list[dict], float]]]:
+    """The factory run_workers calls once per thread: its own Jev session and engine, then the row.
+
+    A requests.Session is not thread safe, so the session and the engine behind it belong to the
+    thread that asks the questions.
+    """
+
+    def new_row_worker() -> Callable[[dict, object], tuple[list[dict], float]]:
+        engine = make_engine(setup, make_session())
+
+        def row_worker(input_row: dict, steps) -> tuple[list[dict], float]:
+            return process_match_row(
+                pool, mistral_client, openrouter_client, engine, setup["reader"],
+                setup["prompts_by_expert"], input_row, lookup_enabled, redo_changed, steps=steps,
+            )
+
+        return row_worker
+
+    return new_row_worker
+
+
+def run_match_pipeline(pool: ConnectionPool, service, mistral_client, openrouter_client, link: str,
+                       input_tab: str | None, output_tab: str | None, start_row: int,
+                       limit: int | None, lookup_enabled: bool, prompt_change: str, dry_run: bool,
+                       max_cost: float | None, workers: int,
+                       profiles_path: str = DEFAULT_PROFILES_PATH,
+                       make_session: Callable[[], object] = get_decisions_session
+                       ) -> tuple[dict | None, str | None]:
+    """Read a whole tab, plan it, queue the first row of each link, and run every complaint.
+
+    A dry run reads the sheet and the store, logs the plan and stops before a run is created and
+    before a client or a session is built. prompt_change is "stop", "redo" or "keep", as in an
+    expert run. Rows with a link an earlier row already had are left out and counted in the run's
+    settings. Returns (summary, None) or (None, error).
+    """
+
+    setup, error = load_match_setup(profiles_path)
+    if error:
+        return (None, error)
+
+    prepared, error = prepare_sheet(service, link, input_tab, output_tab, start_row, limit)
+    if error:
+        return (None, error)
+    sheet_id = prepared["sheet_id"]
+    input_tab = prepared["input_tab"]
+    selected = prepared["selected"]
+
+    first_rows, repeats = split_repeats(selected)
+    lookup_state = "on"
+    if not lookup_enabled:
+        lookup_state = "off"
+    logging.info(f"{len(selected)} rows to process from {input_tab}, match run, email lookup {lookup_state}")
+    message = repeats_message(repeats)
+    if message:
+        logging.info(message)
+
+    plan, error = match_plan(pool, first_rows, setup, prompt_change, lookup_enabled, len(repeats))
+    if error:
+        return (None, error)
+    estimate = match_estimate(plan)
+    logging.info(match_plan_message(plan, estimate))
+
+    stop_error = match_prompt_change_error(plan, prompt_change)
+    if dry_run:
+        if stop_error:
+            logging.warning(f"a real run would stop here: {stop_error}")
+        return ({"dry_run": True, **plan, "estimated_cost_usd": round(estimate, 4)}, None)
+    if stop_error:
+        return (None, stop_error)
+
+    settings = {
+        "lookup_enabled": lookup_enabled,
+        "prompt_change": prompt_change,
+        "workers": workers,
+        "max_cost": max_cost,
+        "repeats": len(repeats),
+        "reader_version": setup["reader"]["version"],
+        "match_version": setup["jev_version"],
+    }
+    run_id, error = create_run(pool, sheet_id, input_tab, output_tab, MATCH_RUN_EXPERT, settings)
+    if error:
+        return (None, error)
+    added, error = add_jobs(pool, run_id, first_rows)
+    if error:
+        return (None, error)
+    logging.info(f"run {run_id}: {added} jobs added")
+
+    make_row_worker = make_match_row_worker(
+        pool, mistral_client, openrouter_client, setup, lookup_enabled, prompt_change == "redo",
+        make_session=make_session,
+    )
+    summary, error = runner.run_workers(
+        pool, mistral_client, openrouter_client, None, MATCH_RUN_EXPERT, run_id, workers,
+        lookup_enabled, prompt_change == "redo", max_cost, make_row_worker=make_row_worker,
+    )
+    if error:
+        return (None, error)
+    return ({**summary, "repeats": len(repeats)}, None)
+
+
+def resume_match_run(pool: ConnectionPool, mistral_client, openrouter_client, run_id: int,
+                     expert: str | None, workers: int, max_cost: float | None,
+                     lock_connection: psycopg.Connection | None = None,
+                     profiles_path: str = DEFAULT_PROFILES_PATH,
+                     make_session: Callable[[], object] = get_decisions_session
+                     ) -> tuple[dict | None, str | None]:
+    """Continue a stopped match run with the settings stored on it. No sheet read.
+
+    Every working job goes back in the queue right away, because this process holds the run lock.
+    The email lookup and prompt change settings, the repeats and the versions come from the run.
+    A reader or match version that changed since the run was made gets one warning, then the run
+    continues: a reading or match of another version is never used, so the complaints that are left
+    are read and matched again, and paid again.
+    """
+
+    details, error = resume_details(pool, run_id, expert)
+    if error:
+        return (None, error)
+
+    run = details["run"]
+    settings = run["settings"] or {}
+    lookup_enabled = details["lookup_enabled"]
+    prompt_change = details["prompt_change"]
+
+    setup, error = load_match_setup(profiles_path)
+    if error:
+        return (None, error)
+
+    owns_lock = lock_connection is None
+    if owns_lock:
+        lock_connection, error = acquire_run_lock(pool.conninfo, run_id)
+        if error:
+            return (None, error)
+    try:
+        requeued, error = requeue_working(pool, run_id)
+        if error:
+            return (None, error)
+
+        if (settings.get("reader_version") != setup["reader"]["version"]
+                or settings.get("match_version") != setup["jev_version"]):
+            logging.warning(f"run {run_id}: the reader or match version changed since the run was "
+                            "made; what is left will be read and matched again with today's version")
+
+        lookup_state = "on"
+        if not lookup_enabled:
+            lookup_state = "off"
+        logging.info(f"run {run_id}: {requeued} working jobs back in the queue, match run, "
+                     f"email lookup {lookup_state}")
+
+        make_row_worker = make_match_row_worker(
+            pool, mistral_client, openrouter_client, setup, lookup_enabled,
+            prompt_change == "redo", make_session=make_session,
+        )
+        return runner.run_workers(pool, mistral_client, openrouter_client, None, MATCH_RUN_EXPERT,
+                                  run_id, workers, lookup_enabled, prompt_change == "redo", max_cost,
+                                  lock_connection=lock_connection,
+                                  make_row_worker=make_row_worker)
+    finally:
+        if owns_lock:
+            release_run_lock(lock_connection)

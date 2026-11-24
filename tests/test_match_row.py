@@ -10,10 +10,15 @@ from enrichment.config import JEV_MODEL, MATCH_FULL_PROMPTS, READER_MAX_TOKENS
 from enrichment.db import apply_schema
 from enrichment.expert_profiles import DEFAULT_PROFILES_PATH, load_profiles
 from enrichment.export import build_table
-from enrichment.format_output import default_columns
+from enrichment.format_output import MATCH_COLUMNS, default_columns
 from enrichment.jev_match import JevEngine, load_jev_question
 from enrichment.job_queue import add_jobs, claim_job, create_run, finish_job, run_output
-from enrichment.match_row import TextOnce, process_match_row
+from enrichment.match_row import (
+    TextOnce,
+    add_match_columns,
+    process_match_row,
+    reading_rows,
+)
 from enrichment.reader import load_reader_prompt, reader_version
 from enrichment.steps import NoSteps, StepRecorder, now_utc
 from enrichment.store import save_extract, save_match, save_reading
@@ -891,6 +896,25 @@ class TestWholeMatchRow(MatchRowTestCase):
         self.assertEqual(output_rows[0]["attorney_side"], "plaintiff")
         self.assertEqual(self.rows_of("SELECT url FROM extracts"), [])
         self.assertEqual(self.rows_of("SELECT url FROM readings"), [(URL,)])
+
+
+class TestMatchColumns(unittest.TestCase):
+
+    def test_add_match_columns_writes_only_known_match_columns(self):
+        rows = [{"expert": "expert-a"}]
+
+        add_match_columns(rows, 1, "strong_fit", 92, "expert-a 92", "a summary")
+
+        self.assertEqual(set(rows[0]) - {"expert"},
+                         set(MATCH_COLUMNS) - {"attorney_side"})
+
+    def test_reading_rows_write_every_match_column(self):
+        rows = reading_rows({"row_index": 2, LINK: URL}, READING, "native")
+
+        self.assertTrue(rows)
+        for column in MATCH_COLUMNS:
+            self.assertIn(column, rows[0], column)
+        self.assertEqual(rows[0]["attorney_side"], "plaintiff")
 
 
 if __name__ == "__main__":

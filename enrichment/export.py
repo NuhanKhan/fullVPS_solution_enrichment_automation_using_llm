@@ -10,10 +10,16 @@ from psycopg_pool import ConnectionPool
 
 from enrichment.config import (
     COMPLAINT_LINK_COLUMN,
+    MATCH_RUN_EXPERT,
     OUTPUT_TAB_PATTERN,
     RETRY_OUTPUT_TAB_PATTERN,
 )
-from enrichment.format_output import build_output_rows, default_columns, format_value
+from enrichment.format_output import (
+    MATCH_COLUMNS,
+    build_output_rows,
+    default_columns,
+    format_value,
+)
 from enrichment.job_queue import (
     clear_retry_guard,
     get_run,
@@ -28,13 +34,22 @@ def build_table(output_rows: list[dict]) -> tuple[list[str], list[list]]:
 
     Every row has all default columns even when only a failed row is present, so every run's tab
     starts with the same columns in the same order. jsonb does not keep key order, which is why the
-    order comes from format_output.default_columns, not from the row dicts.
+    order comes from format_output.default_columns, not from the row dicts. The match run's columns
+    follow the defaults in the order of MATCH_COLUMNS, so a whole match run reads the same way every
+    time; every other extra is sorted by name after them.
     """
 
     if not output_rows:
         return ([], [])
 
     header = default_columns()
+    present = set()
+    for output_row in output_rows:
+        present.update(output_row.keys())
+    for column in MATCH_COLUMNS:
+        if column in present and column not in header:
+            header.append(column)
+
     extras = []
     for output_row in output_rows:
         for column in output_row:
@@ -151,7 +166,8 @@ def output_rows_from_jobs(expert: str, jobs: list[dict]) -> list[dict]:
 
     A job that a worker crashed on has no output_rows but an error, so it still gets one row with
     its input row and the error. A job that was never claimed (a stopped run) has neither and is
-    left out, because it was never processed.
+    left out, because it was never processed. A crashed job of a match run has no expert of its
+    own, so its row says empty rather than the run's name.
     """
 
     output_rows = []
@@ -160,8 +176,9 @@ def output_rows_from_jobs(expert: str, jobs: list[dict]) -> list[dict]:
             output_rows.extend(job["output_rows"])
         elif job["error"]:
             pdf_result = {"text": "", "source": "", "error": None}
+            row_expert = "" if expert == MATCH_RUN_EXPERT else expert
             output_rows.extend(build_output_rows(
-                expert, job["input_row"], COMPLAINT_LINK_COLUMN, pdf_result, None, job["error"],
+                row_expert, job["input_row"], COMPLAINT_LINK_COLUMN, pdf_result, None, job["error"],
             ))
     return output_rows
 

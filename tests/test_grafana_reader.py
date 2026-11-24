@@ -25,7 +25,7 @@ DROP_TABLES = "DROP TABLE IF EXISTS readings, tool_costs, matches, job_steps, jo
 
 TABLES = ["runs", "jobs", "job_steps", "extracts", "ocr_texts", "matches", "readings", "tool_costs"]
 
-VIEWS = ["v_runs", "v_jobs", "v_steps", "v_spend"]
+VIEWS = ["v_runs", "v_jobs", "v_steps", "v_spend", "v_job_experts"]
 
 ROLE_CONNECTION_LIMIT = 5
 

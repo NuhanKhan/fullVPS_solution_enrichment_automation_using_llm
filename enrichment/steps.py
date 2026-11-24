@@ -75,9 +75,13 @@ class StepRecorder:
         self.run_id = run_id
         self.job_id = job_id
         self.attempt = attempt
+        # What this attempt paid so far, kept even when a step cannot be written: a row that crashes
+        # returns no cost, and the cost limit must still see the money.
+        self.spent = 0.0
 
     def record(self, step: str, status: str, started_at: datetime, duration_ms: int,
                cost: float = 0.0, detail: str = "", meta: dict | None = None) -> None:
+        self.spent += cost
         try:
             with self.pool.connection() as conn:
                 conn.execute(RECORD_STEP_SQL, (

@@ -183,6 +183,47 @@ With the default prompt mode, the dry run also warns which files a real run woul
 
 The dry run also reads row 1 of every other tab of each file, to see whether the file already holds results from the older system (a header with both `pdf_url` and `expert_fit`, for example in `Sheet1`). It warns `row 14: already holds results in tab 'Sheet1'` and the total line counts those files in `with_results`, so nobody pays to extract a file that is already finished. A tab that cannot be read is only a warning and never fails the file. A real run does not make this check.
 
+## Match runs
+
+A match run is for a tab nobody has sorted by expert. It reads each complaint once with the neutral reader, asks Jev which experts fit, and then runs the full prompt of the best experts on the same complaint. It uses the same job queue, `--workers`, `--max-cost`, `--resume`, `--retry-failed`, `--export`, one tab at the end and the same Grafana screens as an expert run; only `runs.expert` says `match`.
+
+```
+# Free: the sheet is read, the plan is logged, nothing is paid or written
+uv run python main.py --link "<sheet link>" --match --dry-run
+
+# The real run. A paid match run needs --max-cost
+uv run python main.py --link "<sheet link>" --match --max-cost 5 --workers 5
+```
+
+`--match` takes the whole tab: do not pass `--expert`, `--board`, `--resume`, `--retry-failed` or `--export` with it. A dry run builds no Mistral client, no OpenRouter client and no Jev session.
+
+The plan says how much of the tab is already paid for:
+
+```
+match plan: 300 complaints, 0 no pdf, 2 repeats, 120 readings saved, 100 matches saved, 180 to read, 200 to match, 240 answers saved, 20 answers to buy, 3 lookups owed, 4 answers with an older prompt. Estimated cost about $5.10
+```
+
+A complaint is read once and matched once, and an expert's answer is never paid twice. A complaint that already has a reading only pays for the match; one that already has both only pays for the answers it still owes. The estimates are `ESTIMATED_COST_PER_MATCH_ROW` (a complaint nobody read yet: reading, match, the prompts, its share of OCR and lookups), `ESTIMATED_COST_PER_READING` and `ESTIMATED_LLM_COST_PER_ROW` in `enrichment/config.py`.
+
+Two rows with the same `Complaint Link` would both be paid if they ran at the same moment, so only the first row of each link is queued. The others are named in one log line (at most 20 row numbers) and counted in the plan, the summary and `runs.settings->>'repeats'`. Links are compared with the spaces stripped, so ` https://... ` is the same link.
+
+The saved answers of an expert follow the same rule as an expert run: if any were made with another version of that expert's prompt, the run stops with `prompt: up to N saved answers ...` until it is given `--redo-changed` (pay for them again) or `--keep-old` (use the old answers). The reader's version and Jev's version are stored on the run; if either changed since the run was made, `--resume` and `--retry-failed` say so once and continue, and the complaints they still have to do are read and matched again (paid), because a reading or match of another version is never used.
+
+`--resume` and `--retry-failed` see from the run that it is a match run and use its settings, so they need no extra option. A retry pays only for the expert that failed: the reading, the match and the other experts' answers are saved and reused. `--export` works the same as for any run.
+
+A match run's table has six extra columns right after the default ones, in this order:
+
+| Column | Meaning |
+|---|---|
+| `match_rank` | `1`, `2`, ... in rank order, `apart` for an expert outside the ranking, `none` when nobody fits. |
+| `match_fit` | `strong_fit` or `possible_fit`, on the rows of an expert that was asked. |
+| `match_percent` | Jev's percentage for that expert, or the best percentage when nobody fits. |
+| `matched_experts` | Every expert Jev predicted, with its percentage, in one cell. |
+| `reader_summary` | The neutral reading's summary, the same for every row of the complaint. |
+| `attorney_side` | `plaintiff`, `defendant`, `other` or `unknown` on the reading's attorney rows. |
+
+When nobody fits, the reading's own attorney list is written as the rows, with `expert` empty and `match_rank` `none`. A failed text or reading is one error row; a failed expert leaves the other experts' rows in place. In Grafana, `One run` lists every expert of the run, `One complaint` lists the experts asked in rank order, and `Trends` draws the fit labels per expert from the same view (`v_job_experts`).
+
 ## Continuing a stopped run
 
 A run that stops at `--max-cost`, or whose process dies, keeps every finished row in the database. Continue it with:

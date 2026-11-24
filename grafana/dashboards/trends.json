@@ -296,7 +296,7 @@
             "type": "postgres",
             "uid": "enrichment"
           },
-          "rawSql": "SELECT expert, expert_fit, count(*) AS complaints FROM v_jobs WHERE expert_fit <> '' GROUP BY 1, 2 ORDER BY 1, 3 DESC",
+          "rawSql": "SELECT expert, expert_fit, count(*) AS complaints FROM v_job_experts WHERE expert_fit IS NOT NULL AND expert <> '' GROUP BY 1, 2 ORDER BY 1, 3 DESC",
           "rawQuery": true,
           "editorMode": "code"
         }

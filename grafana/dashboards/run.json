@@ -452,6 +452,59 @@
           "fields": ""
         }
       }
+    },
+    {
+      "id": 5,
+      "type": "table",
+      "title": "Experts of this run",
+      "datasource": {
+        "type": "postgres",
+        "uid": "enrichment"
+      },
+      "description": "Every expert of this run, with how many complaints it answered and how they were scored.",
+      "gridPos": {
+        "h": 8,
+        "w": 24,
+        "x": 0,
+        "y": 24
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "format": "table",
+          "datasource": {
+            "type": "postgres",
+            "uid": "enrichment"
+          },
+          "rawSql": "SELECT expert, count(DISTINCT row_index) AS complaints, count(DISTINCT row_index) FILTER (WHERE expert_fit = 'strong_fit') AS strong, count(DISTINCT row_index) FILTER (WHERE expert_fit = 'possible_fit') AS possible, count(DISTINCT row_index) FILTER (WHERE expert_fit = 'not_fit') AS \"not fit\", count(DISTINCT row_index) FILTER (WHERE error IS NOT NULL) AS failed FROM v_job_experts WHERE run_id = ${run} AND expert <> '' GROUP BY expert ORDER BY expert",
+          "rawQuery": true,
+          "editorMode": "code"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "align": "auto",
+            "cellOptions": {
+              "type": "auto"
+            },
+            "inspect": false
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm",
+        "footer": {
+          "show": false,
+          "reducer": [
+            "sum"
+          ],
+          "countRows": false,
+          "fields": ""
+        }
+      }
     }
   ]
 }

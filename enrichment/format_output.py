@@ -41,6 +41,17 @@ ATTORNEY_FIELDS = {
 # Added by email_lookup.py, written after the case fields
 LOOKUP_FIELDS = ["needs_email_search", "search_query", "email_source", "email_check"]
 
+# Added by a match run, written together after the default columns and before any other extra.
+# attorney_side comes from the neutral reading's attorney list, so it is only on reading rows.
+MATCH_COLUMNS = (
+    "match_rank",
+    "match_fit",
+    "match_percent",
+    "matched_experts",
+    "reader_summary",
+    "attorney_side",
+)
+
 
 def default_columns() -> list[str]:
     """Every output column a run has, in its fixed order, before any expert-specific extra."""

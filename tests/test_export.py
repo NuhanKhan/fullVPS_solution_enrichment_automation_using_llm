@@ -9,16 +9,18 @@ from googleapiclient.errors import HttpError
 from psycopg_pool import ConnectionPool
 
 from enrichment import export as export_module
+from enrichment.config import MATCH_RUN_EXPERT
 from enrichment.db import apply_schema
 from enrichment.export import (
     build_table,
     export_run,
+    output_rows_from_jobs,
     save_csv,
     sheet_table_text,
     table_text,
     table_to_csv,
 )
-from enrichment.format_output import build_output_rows, default_columns
+from enrichment.format_output import MATCH_COLUMNS, build_output_rows, default_columns
 from enrichment.job_queue import add_jobs, claim_job, create_run, finish_job, get_run
 
 INPUT_ROW = {"row_index": 2, "Complaint Link": "https://x.com/a.pdf"}
@@ -455,3 +457,65 @@ class TestExportRun(unittest.TestCase):
         parsed = read_csv(result["csv_path"])
         row_index_column = parsed[0].index("row_index")
         self.assertEqual([row[row_index_column] for row in parsed[1:]], ["2"])
+
+
+class TestMatchTable(unittest.TestCase):
+
+    def test_match_columns_come_right_after_the_defaults(self):
+        output_rows = [{
+            "row_index": 2,
+            "expert": "",
+            "reader_summary": "a summary",
+            "match_rank": 1,
+            "match_percent": 92,
+            "zebra_field": "z",
+        }]
+
+        header, rows = build_table(output_rows)
+
+        self.assertEqual(header, default_columns() + [
+            "match_rank", "match_percent", "reader_summary", "zebra_field",
+        ])
+        self.assertEqual(rows[0][header.index("match_rank")], 1)
+        self.assertEqual(rows[0][header.index("match_percent")], 92)
+        self.assertEqual(rows[0][header.index("reader_summary")], "a summary")
+
+    def test_match_columns_keep_the_constant_order_whatever_the_row_order(self):
+        first = {"match_fit": "strong_fit", "attorney_side": "plaintiff", "match_rank": 1}
+        second = {"matched_experts": "expert 92"}
+
+        header, _rows = build_table([first, second])
+
+        self.assertEqual(header, default_columns() + [
+            "match_rank", "match_fit", "matched_experts", "attorney_side",
+        ])
+
+    def test_header_of_a_normal_run_is_unchanged(self):
+        extract = {"attorneys": [{"first_name": "A", "last_name": "B"}], "case_name_short": "A v B"}
+        output_rows = build_output_rows("ariel", INPUT_ROW, "Complaint Link", PDF_OK, extract, None)
+
+        header, _rows = build_table(output_rows)
+
+        self.assertEqual(header, default_columns())
+
+    def test_crashed_match_job_has_no_expert(self):
+        jobs = [{"output_rows": None, "input_row": INPUT_ROW, "error": "worker: row failed"}]
+
+        output_rows = output_rows_from_jobs(MATCH_RUN_EXPERT, jobs)
+
+        self.assertEqual(len(output_rows), 1)
+        self.assertEqual(output_rows[0]["expert"], "")
+        self.assertEqual(output_rows[0]["extract_error"], "worker: row failed")
+
+    def test_crashed_normal_job_keeps_its_expert(self):
+        jobs = [{"output_rows": None, "input_row": INPUT_ROW, "error": "worker: row failed"}]
+
+        output_rows = output_rows_from_jobs(EXPERT, jobs)
+
+        self.assertEqual(output_rows[0]["expert"], EXPERT)
+
+    def test_match_columns_constant_names_every_column_the_match_rows_write(self):
+        self.assertEqual(MATCH_COLUMNS, (
+            "match_rank", "match_fit", "match_percent", "matched_experts",
+            "reader_summary", "attorney_side",
+        ))

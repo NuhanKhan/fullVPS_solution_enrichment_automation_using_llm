@@ -17,7 +17,11 @@ TEST_DB_POOL_SIZE = 2
 
 DROP_TABLES = "DROP TABLE IF EXISTS tool_costs, job_steps, jobs, runs, ocr_texts, extracts CASCADE"
 
-VIEWS = ["v_runs", "v_jobs", "v_steps"]
+VIEWS = ["v_runs", "v_jobs", "v_steps", "v_job_experts"]
+
+# The views that never name an attorney column. v_job_experts has a count column called
+# "attorneys", which is a number and not a name, an email, a phone or an address.
+ATTR_DATA_VIEWS = ["v_runs", "v_jobs", "v_steps"]
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 RUN_DASHBOARD = REPO_ROOT / "grafana" / "dashboards" / "run.json"
@@ -426,11 +430,19 @@ class TestViewSafety(ViewTestCase):
     def test_no_view_column_is_named_like_attorney_data(self):
         columns = self.view_columns()
 
-        for view in VIEWS:
+        for view in ATTR_DATA_VIEWS:
             self.assertTrue(columns[view], f"{view} has no columns")
             for column in columns[view]:
                 for part in FORBIDDEN_COLUMN_PARTS:
                     self.assertNotIn(part, column.lower(), f"{view}.{column} names attorney data")
+
+    def test_v_job_experts_has_the_named_columns(self):
+        columns = self.view_columns()
+
+        self.assertEqual(columns["v_job_experts"], [
+            "run_id", "job_id", "row_index", "expert", "match_rank", "match_percent",
+            "expert_fit", "error", "attorneys",
+        ])
 
     def test_v_steps_has_the_new_columns_at_the_end(self):
         columns = self.view_columns()
@@ -468,6 +480,102 @@ class TestViewSafety(ViewTestCase):
                        ATTORNEY_PHONE, ATTORNEY_ADDRESS):
             self.assertNotIn(secret, joined, f"{secret!r} is visible in a view")
         self.assertIn("<email>", joined)
+
+
+class TestJobExpertView(ViewTestCase):
+    """One row per job and expert, from the output rows of every run."""
+
+    def view_rows(self, run_id: int) -> list[dict]:
+        with self.pool.connection() as conn:
+            cursor = conn.execute(
+                "SELECT * FROM v_job_experts WHERE run_id = %s ORDER BY expert", (run_id,)
+            )
+            rows = cursor.fetchall()
+            columns = [description.name for description in cursor.description]
+        return [dict(zip(columns, row)) for row in rows]
+
+    def match_row(self, expert: str, rank, **values) -> dict:
+        return output_row(expert=expert, match_rank=rank, match_percent="92",
+                          matched_experts=f"{expert} 92", reader_summary="a summary", **values)
+
+    def test_v_job_experts_has_one_row_per_job_and_expert(self):
+        run_id = self.add_run()
+        job_id = self.add_job(run_id, 2, status="done", output_rows=[
+            self.match_row("expert-a", "1"),
+            self.match_row("expert-a", "1"),
+            self.match_row("expert-b", "2"),
+        ])
+
+        rows = self.view_rows(run_id)
+
+        self.assertEqual([row["expert"] for row in rows], ["expert-a", "expert-b"])
+        self.assertEqual([row["attorneys"] for row in rows], [2, 1])
+        self.assertEqual(rows[0]["job_id"], job_id)
+        self.assertEqual(rows[0]["match_rank"], "1")
+        self.assertEqual(rows[0]["match_percent"], Decimal(92))
+
+    def test_error_of_one_expert_is_not_shown_for_the_others(self):
+        run_id = self.add_run()
+        job_id = self.add_job(run_id, 2, status="done", output_rows=[
+            self.match_row("expert-a", "1"),
+            self.match_row("expert-b", "2", extract_error="validate: expert_fit is missing"),
+        ])
+        with self.pool.connection() as conn:
+            conn.execute("UPDATE jobs SET error = 'validate: expert_fit is missing' WHERE id = %s", (job_id,))
+
+        rows = self.view_rows(run_id)
+
+        self.assertEqual([(row["expert"], row["error"]) for row in rows],
+                         [("expert-a", None), ("expert-b", "validate: expert_fit is missing")])
+
+    def test_v_job_experts_of_a_normal_run(self):
+        run_id = self.add_run()
+        self.add_job(run_id, 2, status="done", output_rows=[
+            output_row(expert="expert-a", expert_fit="strong_fit"),
+            output_row(expert="expert-a", expert_fit="strong_fit"),
+        ])
+
+        rows = self.view_rows(run_id)
+
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["expert"], "expert-a")
+        self.assertEqual(rows[0]["expert_fit"], "strong_fit")
+        self.assertIsNone(rows[0]["match_rank"])
+        self.assertIsNone(rows[0]["match_percent"])
+        self.assertEqual(rows[0]["attorneys"], 2)
+
+    def test_v_job_experts_holds_no_attorney_data(self):
+        run_id = self.add_run()
+        self.add_job(run_id, 2, status="done", output_rows=[output_row(
+            expert="expert-a",
+            attorney_first_name=ATTORNEY_FIRST_NAME,
+            attorney_last_name=ATTORNEY_LAST_NAME,
+            attorney_email=ATTORNEY_EMAIL,
+            attorney_phone=ATTORNEY_PHONE,
+            attorney_address=ATTORNEY_ADDRESS,
+            extract_error=f"lookup: wrote to {ATTORNEY_EMAIL}",
+        )])
+
+        rows = self.view_rows(run_id)
+
+        joined = json.dumps(rows)
+        for secret in (ATTORNEY_FIRST_NAME, ATTORNEY_LAST_NAME, ATTORNEY_EMAIL,
+                       ATTORNEY_PHONE, ATTORNEY_ADDRESS):
+            self.assertNotIn(secret, joined)
+        self.assertIn("<email>", rows[0]["error"])
+
+    def test_v_job_experts_keeps_reading_rows_with_no_expert_apart(self):
+        run_id = self.add_run()
+        self.add_job(run_id, 2, status="done", output_rows=[
+            output_row(expert="", match_rank="none", match_percent="20"),
+            output_row(expert="", match_rank="none", match_percent="20"),
+        ])
+
+        rows = self.view_rows(run_id)
+
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["expert"], "")
+        self.assertEqual(rows[0]["attorneys"], 2)
 
 
 if __name__ == "__main__":

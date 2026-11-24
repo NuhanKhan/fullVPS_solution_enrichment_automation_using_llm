@@ -229,7 +229,7 @@ CREATE INDEX IF NOT EXISTS smartlead_emails_campaign_id_idx ON smartlead_emails 
 -- and no view hands out output_rows or input_row as a whole.
 -- The views are dropped before creation because a new column (live, state, in_progress) cannot
 -- be added with CREATE OR REPLACE VIEW. They hold no data, so this is safe to run again.
-DROP VIEW IF EXISTS v_spend, v_steps, v_runs, v_jobs, v_run_live CASCADE;
+DROP VIEW IF EXISTS v_job_experts, v_spend, v_steps, v_runs, v_jobs, v_run_live CASCADE;
 
 -- One row per run and whether its process is alive right now. A live run holds the advisory
 -- run lock on a connection of its own (run_lock.py, class id 482013, object id is the run id).
@@ -301,6 +301,52 @@ SELECT
 FROM job_rows j
 JOIN runs r ON r.id = j.run_id
 JOIN v_run_live l ON l.run_id = j.run_id;
+
+-- One row per job and expert, from the output rows of every run, match runs and expert runs
+-- alike. attorneys is how many output rows that expert has in the job, a count and no data.
+-- No name, email, phone or summary is reachable here, and the error is scrubbed like v_jobs.
+-- The error is the expert's own: jobs.error is the first failure of the complaint, so it would
+-- show one expert's failure on every expert of that complaint.
+CREATE OR REPLACE VIEW v_job_experts AS
+WITH job_rows AS (
+    SELECT
+        j.run_id,
+        j.id AS job_id,
+        j.row_index,
+        item.value AS output_row
+    FROM jobs j
+    CROSS JOIN LATERAL jsonb_array_elements(coalesce(j.output_rows, '[]'::jsonb)) AS item
+),
+clean_rows AS (
+    SELECT
+        run_id,
+        job_id,
+        row_index,
+        coalesce(output_row->>'expert', '') AS expert,
+        nullif(output_row->>'match_rank', '') AS match_rank,
+        nullif(output_row->>'match_percent', '')::numeric AS match_percent,
+        nullif(output_row->>'expert_fit', '') AS expert_fit,
+        regexp_replace(
+            coalesce(
+                nullif(output_row->>'download_error', ''),
+                nullif(output_row->>'extract_error', '')
+            ),
+            '[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}', '<email>', 'g'
+        ) AS error
+    FROM job_rows
+)
+SELECT
+    run_id,
+    job_id,
+    row_index,
+    expert,
+    match_rank,
+    match_percent,
+    expert_fit,
+    error,
+    count(*) AS attorneys
+FROM clean_rows
+GROUP BY run_id, job_id, row_index, expert, match_rank, match_percent, expert_fit, error;
 
 -- One row per run. The job counts come from v_jobs, so v_runs and v_jobs cannot disagree on
 -- failures. state tells a live run from one whose process died while its status still says

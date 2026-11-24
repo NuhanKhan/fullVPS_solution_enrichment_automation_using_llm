@@ -81,6 +81,22 @@ LOAD_ATTORNEYS_SQL = "SELECT url, expert, extract FROM extracts ORDER BY url, ex
 
 LOAD_EXTRACTS_OF_URL_SQL = "SELECT extract FROM extracts WHERE url = %s ORDER BY expert"
 
+# The match plan reads every selected link in one query per kind, never one query per row.
+LOAD_READINGS_OF_URLS_SQL = (
+    "SELECT url, version, reading, cost, provider, tokens_in, tokens_out, tokens_reasoning, "
+    "seconds, source FROM readings WHERE url = ANY(%s) AND version = %s"
+)
+
+LOAD_MATCHES_OF_URLS_SQL = (
+    "SELECT url, version, matches, dropped, cost, provider, tokens_in, tokens_out, "
+    "tokens_reasoning, seconds, raw FROM matches WHERE url = ANY(%s) AND version = %s"
+)
+
+LOAD_EXTRACTS_OF_URLS_SQL = (
+    "SELECT url, expert, prompt_version, source, cost, email_lookup, extract "
+    "FROM extracts WHERE url = ANY(%s) ORDER BY url, expert"
+)
+
 
 def extract_entry(row: tuple) -> dict:
     """Row from extracts in the same shape the JSON cache used."""
@@ -401,3 +417,74 @@ def load_usable_urls(pool: ConnectionPool) -> tuple[set | None, str | None]:
     except psycopg.Error as exc:
         return None, f"db: load usable urls: {exc}"
     return {row[0] for row in rows}, None
+
+
+def stripped_urls(urls: list[str]) -> list[str]:
+    """The links as the store holds them, so a cell with spaces is the same entry."""
+
+    values = []
+    for url in urls:
+        values.append(str(url).strip())
+    return values
+
+
+def load_readings_of_urls(pool: ConnectionPool, urls: list[str],
+                          version: str) -> tuple[dict | None, str | None]:
+    """The stored reading of every link at this version, by url. A missing one is absent.
+
+    Returns ({"url": entry, ...}, None) or (None, "db: ..."). A miss is not an error.
+    """
+
+    values = stripped_urls(urls)
+    if not values:
+        return {}, None
+    try:
+        with pool.connection() as conn:
+            rows = conn.execute(LOAD_READINGS_OF_URLS_SQL, (values, version)).fetchall()
+    except psycopg.Error as exc:
+        return None, f"db: load readings of urls: {exc}"
+
+    readings = {}
+    for row in rows:
+        entry = reading_entry(row)
+        readings[entry["url"]] = entry
+    return readings, None
+
+
+def load_matches_of_urls(pool: ConnectionPool, urls: list[str],
+                         version: str) -> tuple[dict | None, str | None]:
+    """The stored match of every link at this version, by url. A missing one is absent."""
+
+    values = stripped_urls(urls)
+    if not values:
+        return {}, None
+    try:
+        with pool.connection() as conn:
+            rows = conn.execute(LOAD_MATCHES_OF_URLS_SQL, (values, version)).fetchall()
+    except psycopg.Error as exc:
+        return None, f"db: load matches of urls: {exc}"
+
+    matches = {}
+    for row in rows:
+        entry = match_entry(row)
+        matches[entry["url"]] = entry
+    return matches, None
+
+
+def load_extracts_of_urls(pool: ConnectionPool, urls: list[str]) -> tuple[dict | None, str | None]:
+    """The saved answers of every link, any expert, grouped by url. A missing link is absent."""
+
+    values = stripped_urls(urls)
+    if not values:
+        return {}, None
+    try:
+        with pool.connection() as conn:
+            rows = conn.execute(LOAD_EXTRACTS_OF_URLS_SQL, (values,)).fetchall()
+    except psycopg.Error as exc:
+        return None, f"db: load extracts of urls: {exc}"
+
+    extracts = {}
+    for row in rows:
+        entry = extract_entry(row)
+        extracts.setdefault(entry["url"], []).append(entry)
+    return extracts, None

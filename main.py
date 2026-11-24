@@ -8,11 +8,12 @@ from psycopg_pool import ConnectionPool
 
 from enrichment import board
 from enrichment.board_runner import resume_board_run, run_board
-from enrichment.config import BOARD_FILES, OUTPUT_DIR, WORKERS
+from enrichment.config import BOARD_FILES, MATCH_RUN_EXPERT, OUTPUT_DIR, WORKERS
 from enrichment.db import get_db_pool
 from enrichment.export import export_run
 from enrichment.job_queue import get_run
 from enrichment.llm import get_openrouter_client
+from enrichment.match_pipeline import resume_match_run, run_match_pipeline
 from enrichment.pdf_text import get_mistral_client
 from enrichment.pipeline import prepare_retry, resume_run, retry_plan, run_pipeline
 from enrichment.run_lock import release_run_lock
@@ -51,6 +52,9 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--max-cost", type=float, default=None, help="stop claiming new rows once this many dollars are spent")
     parser.add_argument("--board", default=None,
                         help="link to a week tab on the job board: process every NOT STARTED row")
+    parser.add_argument("--match", action="store_true",
+                        help="read a whole tab with the neutral reader, let Jev pick the experts, "
+                             "and run their prompts on every complaint")
     parser.add_argument("--files", type=positive_int, default=BOARD_FILES,
                         help="files processed at the same time on the board")
     parser.add_argument("--rows", default=None,
@@ -61,6 +65,18 @@ def parse_args() -> argparse.Namespace:
     prompt_change.add_argument("--keep-old", action="store_true",
                                help="use the cached answers from an older version of the prompt (free)")
     args = parser.parse_args()
+    if args.match:
+        if not args.link:
+            parser.error("--match needs --link")
+        if args.rows is not None:
+            parser.error("--rows only works with --board")
+        if (args.expert is not None or args.board is not None or args.resume is not None
+                or args.retry_failed is not None or args.export is not None):
+            parser.error("--match runs a whole tab, do not pass --expert, --board, --resume, "
+                         "--retry-failed or --export")
+        if not args.dry_run and args.max_cost is None:
+            parser.error("a match run makes paid calls: give --max-cost, or --dry-run")
+        return args
     if args.rows is not None:
         if args.board is None:
             parser.error("--rows only works with --board")
@@ -137,6 +153,9 @@ def resume_existing_run(pool: ConnectionPool, service: Resource, mistral_client,
     if run is not None and board.board_settings(run["settings"]):
         return resume_board_run(pool, service, mistral_client, openrouter_client, run_id, expert,
                                 workers, max_cost, output_dir, lock_connection=lock_connection)
+    if run is not None and run.get("expert") == MATCH_RUN_EXPERT:
+        return resume_match_run(pool, mistral_client, openrouter_client, run_id, expert, workers,
+                                max_cost, lock_connection=lock_connection)
     return resume_run(pool, mistral_client, openrouter_client, run_id, expert, workers, max_cost,
                       lock_connection=lock_connection)
 
@@ -252,6 +271,20 @@ def main():
             service = get_service()
             if args.export is not None:
                 summary, error = export_run(service, pool, args.export, OUTPUT_DIR)
+            elif args.match:
+                if args.dry_run:
+                    mistral_client = None
+                    openrouter_client = None
+                else:
+                    mistral_client = get_mistral_client()
+                    openrouter_client = get_openrouter_client()
+                summary, error = run_match_pipeline(
+                    pool, service, mistral_client, openrouter_client, args.link, args.input_tab,
+                    args.output_tab, args.start_row, args.limit, not args.no_email_lookup,
+                    prompt_change_mode(args), args.dry_run, args.max_cost, args.workers,
+                )
+                if not error:
+                    export_after_run(service, pool, summary)
             else:
                 mistral_client = get_mistral_client()
                 openrouter_client = get_openrouter_client()

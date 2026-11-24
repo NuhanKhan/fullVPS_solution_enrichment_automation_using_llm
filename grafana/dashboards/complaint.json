@@ -612,6 +612,59 @@
           "fields": ""
         }
       }
+    },
+    {
+      "id": 8,
+      "type": "table",
+      "title": "Experts asked",
+      "datasource": {
+        "type": "postgres",
+        "uid": "enrichment"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 24,
+        "x": 0,
+        "y": 24
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "format": "table",
+          "datasource": {
+            "type": "postgres",
+            "uid": "enrichment"
+          },
+          "rawSql": "SELECT coalesce(nullif(match_rank, ''), '-') AS match_rank, expert, coalesce(expert_fit, '-') AS expert_fit, coalesce(match_percent::text, '-') AS match_percent, attorneys, coalesce(error, '-') AS error FROM v_job_experts WHERE run_id = ${run} AND row_index = ${row} AND expert <> '' ORDER BY CASE WHEN v_job_experts.match_rank ~ '^[0-9]+$' THEN v_job_experts.match_rank::int END NULLS LAST, v_job_experts.expert",
+          "rawQuery": true,
+          "editorMode": "code"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "align": "auto",
+            "cellOptions": {
+              "type": "auto"
+            },
+            "inspect": false
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm",
+        "footer": {
+          "show": false,
+          "reducer": [
+            "sum"
+          ],
+          "countRows": false,
+          "fields": ""
+        }
+      },
+      "description": "Every expert this complaint was sent to, best rank first. A match run asks several."
     }
   ]
 }
