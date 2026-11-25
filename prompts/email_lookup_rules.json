@@ -9,6 +9,7 @@
   "kit_darby_aviation": {"all_named": true},
   "medilex_medical": {"all_named": true},
   "anthony_andre_slip_and_fall": {"all_named": true},
+  "kenneth_solomon_slip_and_fall": {"all_named": true},
   "jim_wheeler_obgyn": {"field": "case_fit", "values": ["qualified", "requires_manual_review"]},
   "prison_medicine": {"field": "expert_fit", "values": ["fit", "unclear"]},
   "richard_brue_hospitalist": {"field": "hospitalist_status", "values": ["qualified", "requires_manual_review"]}
