@@ -88,6 +88,8 @@ Keep the link in quotes, it contains `&` and `#`.
 | `--output-tab` | `Output run <run id>` | Tab to write this run's results to, in the same sheet. Created if missing. Must differ from the input tab. |
 | `--start-row` | `2` | First sheet row to process. |
 | `--limit` | all | Maximum number of rows to process. |
+| `--skip-done-tab TAB` | | Leave out the complaints another tab of the same file already answered. May be given more than once. New expert runs only. See "Leaving out what is done". |
+| `--claims-filter` | off | Use the sheet's `Claims` column to read only the complaints that can fit, and never pay OCR for the unlikely ones. New expert runs only. See "Reading only what can fit". |
 | `--resume RUN_ID` | | Continue a stopped or crashed run with the settings stored on it. No sheet read. See "Continuing a stopped run". |
 | `--export RUN_ID` | | Write the CSV and the tab of an earlier run again, then exit. No sheet read, no processing, no paid calls. |
 | `--retry-failed RUN_ID` | | Retry only the failed rows of a finished run, then export again. See "Retrying the failed rows of a run". |
@@ -126,6 +128,49 @@ plan for prompt 9f3bd9581a55: 248 rows, 60 cached (free), 180 prompt changed, 8 
 ```
 
 The estimate is rough: $0.015 per row that needs the LLM (`ESTIMATED_COST_PER_ROW` in `enrichment/config.py`, measured over a 258 row trial: $0.0085 per native PDF and $0.050 per scan). A link whose host is in `NON_PDF_HOSTS` (for example `formsite.com`) is counted as `no pdf`: it still runs and fails at `strip:` for free, so it costs nothing. Use `--max-cost` when it matters.
+
+## Leaving out what is done
+
+A big input file is often half done by an older system that stopped in the middle, or by an earlier run. `--skip-done-tab TAB` names the tab of the same file that holds those results, and every complaint it already answered is left out of the new run. The option may be given more than once, for several tabs.
+
+A result row counts when its `complaint_cell_value` link is not blank, its `download_error` and `extract_error` are blank (a tab without those columns counts them as blank), and, when the tab has the expert's fit column, that value is not blank. One usable row is enough for the whole complaint, because the output has one row per attorney. Header names are read with or without a byte order mark and spaces around them, so a tab from an older system and one of our own output tabs both work.
+
+The tabs are read once each, before a run is created. An unknown tab name, the input tab itself, the `--output-tab` of this run (it would be overwritten), or a tab with only a header stops the run before anything is paid for: it is most likely the wrong tab. Left out rows are counted before `--limit`, so `--limit 100` means 100 rows that will actually run.
+
+```
+uv run python main.py --link "<sheet link>" --expert sameer_somal_defamation_valuations \
+    --skip-done-tab "Old results" --skip-done-tab "Output run 7" --dry-run
+```
+
+The log says `320 rows in the tab with a link` and `180 already done in Old results, Output run 7`. The dry run adds `already_done` to its summary, and the run stores the tab names in its settings, so `--resume` logs them again.
+
+## Reading only what can fit
+
+`--claims-filter` uses the sheet's own `Claims` column and `prompts/claims_filters.json` to read only the complaints that can fit, and to keep OCR away from the unlikely ones. The input tab must have a `Claims` column. The rule is per expert; the file holds the text columns to search, the words that mean the expert fits, the claims that are clearly worth reading, and the claims that cannot fit.
+
+Each row with a link goes to one of three lanes:
+
+- `read`: `Claims` is empty, or one of the read words appears in a text column (upper and lower case are the same), or one of its claims is a read claim. The row runs as usual.
+- `native_only`: a claim the expert does not name and does not skip. The row still runs, but if the PDF is a scan whose text layer is not usable, it is never sent to OCR.
+- `leave_out`: one of its claims is a skip claim. No job is made for it.
+
+The log says `1300 to read, 400 native text only, 210 left out by claims`, and the dry run reports the same numbers as `to_read`, `native_only` and `left_out_by_claims`. The estimate prices a new `native_only` row at `ESTIMATED_LLM_COST_PER_ROW`, without the OCR a scan would cost; a `read` row keeps the flat `ESTIMATED_COST_PER_ROW`.
+
+```
+uv run python main.py --link "<sheet link>" --expert sameer_somal_defamation_valuations \
+    --skip-done-tab "Old results" --claims-filter --dry-run
+```
+
+A `native_only` scan comes out as one row like any other text failure: `download_error` is `ocr: scan not read (--claims-filter)`, `pdf_downloaded` is `TRUE`, `ocr_used` is `FALSE`, and the case columns are blank. `--retry-failed` leaves such a row alone, because it would fail the same free way again; the retry dry run counts it on its own line. A `native_only` row that failed for any other reason is retried like every other row.
+
+To read those scans later, run the same tab without `--claims-filter` and with every result tab as a done tab, so the complaints already answered are not paid for twice. That run also reads the rows the filter left out completely, scans included, so look at the dry run first:
+
+```
+uv run python main.py --link "<sheet link>" --expert sameer_somal_defamation_valuations \
+    --skip-done-tab "Output run 12"
+```
+
+A run where nothing is left to do, because every row is done or left out by its claims, stops with `nothing left to do` and exit 0 before a run is created.
 
 ## Running a week from the job board
 
@@ -346,7 +391,7 @@ The dashboards and the data source are provisioned from `grafana/`, so a new con
 
 ## The input sheet
 
-The input tab needs a header row with a `Complaint Link` column. Every other column is ignored. Rows whose link is empty or not a URL are skipped.
+The input tab needs a header row with a `Complaint Link` column. Every other column is ignored. Rows whose link is empty or not a URL are skipped. With `--claims-filter` it also needs a `Claims` column, and the columns named in `prompts/claims_filters.json` are read for the words.
 
 ## The output
 
@@ -368,7 +413,7 @@ One row per attorney. A case with no attorneys, or a row that failed, still gets
 | `expert` | Which expert prompt scored the row. |
 | `complaint_cell_value`, `pdf_url` | The input link. |
 | `pdf_downloaded` | `FALSE` when the link gave no PDF (for example formsite links). |
-| `download_error` | Why getting the PDF text failed (`download:`, `strip:`, `native:`, `ocr:`). |
+| `download_error` | Why getting the PDF text failed (`download:`, `strip:`, `native:`, `ocr:`). A scan whose text layer is unusable and that `--claims-filter` did not let pay for OCR says `ocr: scan not read (--claims-filter)`. |
 | `extract_error` | Why the LLM step failed. |
 | `extract_warning` | The data was kept but something is off, such as a blank one-liner that was replaced by the fallback. |
 | `ocr_used` | `TRUE` when the PDF was a scan. |

@@ -309,7 +309,7 @@ class TestProcessRowSteps(unittest.TestCase):
     def test_process_row_without_text_source_is_unchanged(self):
         calls = []
 
-        def fake_get_text(pool, mistral, row_index, url, steps=None):
+        def fake_get_text(pool, mistral, row_index, url, steps=None, no_ocr=False):
             calls.append(url)
             return {"text": "GIVEN TEXT", "source": "native", "error": None, "cost": 0.0}
 
@@ -344,7 +344,7 @@ class TestProcessRowSteps(unittest.TestCase):
         self.assertIsNone(error)
         self.assertTrue(saved)
 
-        def must_not_download(client, url: str, steps=None) -> dict:
+        def must_not_download(client, url: str, steps=None, no_ocr: bool = False) -> dict:
             raise AssertionError("a saved OCR text must not be downloaded again")
 
         with patch("enrichment.pipeline.get_pdf_text", side_effect=must_not_download):
@@ -702,3 +702,143 @@ class TestRowWarned(unittest.TestCase):
 
     def test_failed_row_without_the_column_is_not_counted(self):
         self.assertFalse(row_warned([{"download_error": "download: 404"}]))
+
+
+NO_OCR_ERROR = "ocr: scan not read (--claims-filter)"
+
+
+@unittest.skipUnless(TEST_DATABASE_URL, "TEST_DATABASE_URL is not set")
+class TestProcessRowNoOcr(unittest.TestCase):
+
+    def setUp(self):
+        self.pool = ConnectionPool(TEST_DATABASE_URL, min_size=1, max_size=TEST_DB_POOL_SIZE, open=False)
+        self.pool.open()
+        self.pool.wait()
+        with self.pool.connection() as conn:
+            conn.execute(DROP_TABLES)
+        applied, error = apply_schema(self.pool)
+        self.assertIsNone(error)
+        self.assertTrue(applied)
+        self.steps = RecordedSteps()
+        self.scanned = False
+        self.native_error = None
+
+        patchers = [
+            patch("enrichment.pdf_text.download_pdf", side_effect=self.download_pdf),
+            patch("enrichment.pdf_text.read_native_text", side_effect=self.read_native_text),
+        ]
+        for patcher in patchers:
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def tearDown(self):
+        self.pool.close()
+
+    def download_pdf(self, url: str) -> tuple[bytes | None, str | None]:
+        return (NATIVE_BYTES, None)
+
+    def read_native_text(self, pdf_bytes: bytes) -> tuple[str | None, int, str | None, int, int]:
+        if self.scanned:
+            return ("short", 1, None, 0, 0)
+        if self.native_error:
+            return (None, 0, self.native_error, 0, 0)
+        return (NATIVE_TEXT, NATIVE_PAGES, None, 0, 0)
+
+    def row(self) -> dict:
+        return {"row_index": 2, LINK: URL}
+
+    def process(self, no_ocr: bool = True, lookup_enabled: bool = False,
+                openrouter: FakeOpenRouter | None = None, steps=None,
+                prompts: dict | None = None) -> tuple[list[dict], float]:
+        if openrouter is None:
+            openrouter = FakeOpenRouter()
+        if steps is None:
+            steps = NoSteps()
+        return process_row(self.pool, None, openrouter, prompts or PROMPTS, EXPERT, self.row(),
+                           lookup_enabled, False, steps=steps, no_ocr=no_ocr)
+
+    def test_a_scan_makes_no_mistral_call_no_extract_call_and_one_failed_row(self):
+        self.scanned = True
+        openrouter = FakeOpenRouter()
+
+        def must_not_ocr(client, pdf_bytes: bytes) -> tuple[str | None, int, str | None]:
+            raise AssertionError("a native text only row must not pay for OCR")
+
+        with patch("enrichment.pdf_text.ocr_pdf", side_effect=must_not_ocr):
+            output_rows, cost = self.process(openrouter=openrouter, steps=self.steps)
+
+        self.assertEqual(openrouter.calls, 0)
+        self.assertEqual(cost, 0.0)
+        self.assertEqual(len(output_rows), 1)
+        self.assertEqual(output_rows[0]["download_error"], NO_OCR_ERROR)
+        self.assertEqual(output_rows[0]["pdf_downloaded"], "TRUE")
+        self.assertEqual(output_rows[0]["ocr_used"], "FALSE")
+        self.assertEqual(self.steps.names(), ["cache", "download", "native_text", "ocr"])
+        self.assertEqual(self.steps.statuses(), ["skipped", "ok", "ok", "skipped"])
+        self.assertEqual(self.steps.details()[-1], "scan not read")
+
+    def test_a_native_pdf_is_read_as_today(self):
+        openrouter = FakeOpenRouter()
+
+        output_rows, cost = self.process(openrouter=openrouter, steps=self.steps)
+
+        self.assertEqual(openrouter.calls, 1)
+        self.assertEqual(output_rows[0]["download_error"], "")
+        self.assertEqual(output_rows[0]["expert_fit"], "not_fit")
+        self.assertAlmostEqual(cost, COST_PER_CALL)
+        self.assertEqual(self.steps.names(), ["cache", "download", "native_text", "extract"])
+
+    def test_a_timeout_is_still_the_native_error_and_never_scan_not_read(self):
+        self.native_error = "timed out after 300 s"
+
+        output_rows, cost = self.process(steps=self.steps)
+
+        self.assertEqual(output_rows[0]["download_error"], "native: timed out after 300 s")
+        self.assertEqual(cost, 0.0)
+        self.assertNotEqual(output_rows[0]["download_error"], NO_OCR_ERROR)
+
+    def test_a_stored_ocr_text_is_free_and_used_with_no_ocr(self):
+        saved, error = save_ocr_text(self.pool, URL, "stored scan text", 0.02)
+        self.assertIsNone(error)
+        self.assertTrue(saved)
+        openrouter = FakeOpenRouter()
+
+        _output_rows, cost = self.process(openrouter=openrouter, steps=self.steps)
+
+        self.assertEqual(openrouter.calls, 1)
+        self.assertEqual(self.steps.names(), ["cache", "ocr", "extract"])
+        self.assertEqual(self.steps.details()[1], "saved text reused")
+        self.assertAlmostEqual(cost, COST_PER_CALL)
+
+    def test_a_saved_answer_is_used_with_no_ocr(self):
+        entry = {
+            "url": URL,
+            "expert": EXPERT,
+            "prompt_version": "v1",
+            "source": "native",
+            "cost": COST_PER_CALL,
+            "email_lookup": False,
+            "extract": {"attorneys": [], "expert_fit": "not_fit"},
+        }
+        saved, error = save_extract(self.pool, entry)
+        self.assertIsNone(error)
+        self.assertTrue(saved)
+        openrouter = FakeOpenRouter()
+
+        _output_rows, cost = self.process(openrouter=openrouter, steps=self.steps)
+
+        self.assertEqual(openrouter.calls, 0)
+        self.assertEqual(cost, 0.0)
+        self.assertEqual(self.steps.names(), ["cache"])
+
+    def test_process_row_hands_no_ocr_to_get_text(self):
+        seen = []
+
+        def fake_get_text(pool, mistral, row_index, url, steps=None, no_ocr=False):
+            seen.append(no_ocr)
+            return {"text": "GIVEN TEXT", "source": "native", "error": None, "cost": 0.0}
+
+        with patch("enrichment.pipeline.get_text", side_effect=fake_get_text):
+            self.process(no_ocr=True)
+
+        self.assertEqual(seen, [True])

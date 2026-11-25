@@ -300,7 +300,7 @@ class FakeOpenRouter:
         return self.chat.completions.calls
 
 
-def native_text(client, url: str, steps=None) -> dict:
+def native_text(client, url: str, steps=None, no_ocr: bool = False) -> dict:
     return {"text": f"complaint text {url}", "source": "native", "error": None, "cost": NATIVE_TEXT_COST}
 
 

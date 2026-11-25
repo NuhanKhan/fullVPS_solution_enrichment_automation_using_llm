@@ -156,7 +156,7 @@ class FakeOpenRouter:
         return self.chat.completions.calls
 
 
-def native_text(client, url: str, steps=None) -> dict:
+def native_text(client, url: str, steps=None, no_ocr: bool = False) -> dict:
     return {"text": f"complaint text {url}", "source": "native", "error": None, "cost": NATIVE_TEXT_COST}
 
 
@@ -330,7 +330,7 @@ class TestRunWorkers(RunWorkersTestCase):
     def test_ocr_text_is_saved_before_the_extract_call(self):
         rows = make_rows(1)
 
-        def ocr_text(client, url: str, steps=None) -> dict:
+        def ocr_text(client, url: str, steps=None, no_ocr: bool = False) -> dict:
             return {"text": "scanned page text", "source": "ocr", "error": None, "cost": 0.02}
 
         with patch("enrichment.pipeline.get_pdf_text", side_effect=ocr_text):
@@ -466,7 +466,7 @@ class TestRunWorkers(RunWorkersTestCase):
         self.assertEqual(summary["failed"], 1)
 
     def test_job_error_holds_the_download_error(self):
-        def download_failed(client, url: str, steps=None) -> dict:
+        def download_failed(client, url: str, steps=None, no_ocr: bool = False) -> dict:
             return {"text": "", "source": "", "error": "download: 404 Not Found", "cost": 0.0}
 
         with patch("enrichment.pipeline.get_pdf_text", side_effect=download_failed):

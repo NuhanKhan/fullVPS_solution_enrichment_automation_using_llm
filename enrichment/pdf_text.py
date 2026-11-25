@@ -17,6 +17,7 @@ from enrichment.config import (
     MISTRAL_OCR_MODEL,
     NATIVE_TEXT_WAIT_DETAIL_MS,
     OCR_BUSY_WAITS,
+    SCAN_NOT_READ_ERROR,
 )
 from enrichment.native_text import PAGE_END, extract_native_text
 from enrichment.native_text_runner import read_native_text, reader_failed
@@ -155,11 +156,14 @@ def native_detail(page_count: int, text: str, waited_ms: int) -> str:
     return detail
 
 
-def get_pdf_text(client: Mistral, url: str, steps=NO_STEPS) -> dict:
+def get_pdf_text(client: Mistral, url: str, steps=NO_STEPS, no_ocr: bool = False) -> dict:
     """Get text from a PDF URL. Always returns {"text", "source", "error", "cost"}.
 
     The download step covers the download and the wrapper strip. Every step is recorded when it
-    ends, so a killed run still shows the paid work it finished.
+    ends, so a killed run still shows the paid work it finished. With no_ocr, a document that only
+    OCR could read fails at the ocr: step for free instead of paying, because the claims filter says
+    it is unlikely to fit. A native error that is not a scan, such as a timeout, stays a native:
+    error as it does today.
     """
 
     started = time.monotonic()
@@ -189,6 +193,9 @@ def get_pdf_text(client: Mistral, url: str, steps=NO_STEPS) -> dict:
     source = "native"
     cost = 0.0
     if native_error or needs_ocr(text, page_count):
+        if no_ocr:
+            steps.record("ocr", "skipped", now_utc(), 0, 0.0, "scan not read")
+            return {"text": "", "source": "", "error": SCAN_NOT_READ_ERROR, "cost": 0.0}
         started = time.monotonic()
         started_at = now_utc()
         ocr_text, pages, error = ocr_pdf(client, clean_bytes)

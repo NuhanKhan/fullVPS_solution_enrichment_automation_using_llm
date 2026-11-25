@@ -155,6 +155,10 @@ ALTER TABLE job_steps ADD CONSTRAINT job_steps_step_check
 
 ALTER TABLE jobs ADD COLUMN IF NOT EXISTS attempts int NOT NULL DEFAULT 0;
 
+-- A job that may read the native text only: the claims filter says the complaint is unlikely to
+-- fit, so a scan it cannot read is never sent to OCR. Old jobs read as false.
+ALTER TABLE jobs ADD COLUMN IF NOT EXISTS no_ocr boolean NOT NULL DEFAULT false;
+
 -- Who answered an AI step and how many tokens it took. Safe on a database made by an earlier
 -- version: the columns are added with empty values and every existing step is kept.
 ALTER TABLE job_steps ADD COLUMN IF NOT EXISTS provider text NOT NULL DEFAULT '';

@@ -1,0 +1,8 @@
+{
+  "sameer_somal_defamation_valuations": {
+    "text_columns": ["Claims", "Nature of Suit", "Case Type", "Summary", "AI", "Practice Area"],
+    "read_words": ["defam", "libel", "slander", "false light", "disparag", "reputation", "falsehood", "invasion of privacy"],
+    "read_claims": ["Tortious Interference Claims", "Privacy Claims", "Intellectual Property Claims", "False Designation of Origin", "Trademark Infringement"],
+    "skip_claims": ["Lemon Law Claims", "Product Liability Claims"]
+  }
+}

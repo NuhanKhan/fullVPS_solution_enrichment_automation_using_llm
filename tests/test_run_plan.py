@@ -9,11 +9,13 @@ from enrichment.pipeline import plan_rows
 from enrichment.run_plan import (
     count_statuses,
     estimate_cost,
+    estimate_cost_lanes,
     is_non_pdf_link,
     lookup_still_owed,
     plan_message,
     prompt_change_error,
     row_status,
+    scan_not_read_message,
 )
 from enrichment.store import save_extract
 
@@ -41,6 +43,14 @@ def cached(attorneys=None, fit="strong_fit", prompt_version=CURRENT, email_looku
         "email_lookup": email_lookup,
         "extract": {"expert_fit": fit, "attorneys": attorneys},
     }
+
+
+class TestScanNotReadMessage(unittest.TestCase):
+
+    def test_the_rows_are_counted_and_none_says_nothing(self):
+        self.assertIsNone(scan_not_read_message(0))
+        self.assertIn("1 row was left out", scan_not_read_message(1))
+        self.assertIn("7 rows were left out", scan_not_read_message(7))
 
 
 class TestLookupStillOwed(unittest.TestCase):
@@ -254,3 +264,20 @@ class TestPlanRowsWithDatabase(unittest.TestCase):
                              NON_PDF_HOSTS, FIT)
 
         self.assertEqual(statuses, ["new"])
+
+
+class TestEstimateCostLanes(unittest.TestCase):
+
+    def test_a_native_only_row_is_priced_by_the_llm_alone(self):
+        estimate = estimate_cost_lanes(
+            ["new", "new", "new"], ["read", "read", "native_only"], "redo", 0.015, 0.0085,
+        )
+
+        self.assertAlmostEqual(estimate, 2 * 0.015 + 0.0085)
+
+    def test_cached_rows_cost_nothing_and_prompt_changed_rows_follow_keep(self):
+        statuses = ["cached", "prompt changed", "new"]
+        lanes = ["read", "read", "native_only"]
+
+        self.assertAlmostEqual(estimate_cost_lanes(statuses, lanes, "redo", 0.015, 0.0085), 0.0235)
+        self.assertAlmostEqual(estimate_cost_lanes(statuses, lanes, "keep", 0.015, 0.0085), 0.0085)

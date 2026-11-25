@@ -354,3 +354,63 @@ class TestNativeTextLeavesNoPageMark(unittest.TestCase):
         self.assertNotIn("attested", result["text"])
         self.assertEqual([entry[0] for entry in steps.recorded], ["download", "native_text", "ocr"])
 
+
+NO_OCR_ERROR = "ocr: scan not read (--claims-filter)"
+
+
+class TestGetPdfTextNoOcr(unittest.TestCase):
+    """A native_only row reads the text layer and never pays for OCR."""
+
+    def read(self, text: str | None, pages: int, native_error: str | None = None,
+             no_ocr: bool = True) -> tuple[dict, SimpleNamespace, FakeSteps]:
+        client = fake_client([])
+        steps = FakeSteps()
+        with patch("enrichment.pdf_text.download_pdf", return_value=(b"%PDF-1.7 body", None)), \
+                patch("enrichment.pdf_text.read_native_text",
+                      return_value=(text, pages, native_error, 0, 10)):
+            result = get_pdf_text(client, "https://example.com/a.pdf", steps, no_ocr=no_ocr)
+        return (result, client, steps)
+
+    def test_a_scan_makes_no_ocr_call_and_fails_with_the_claims_error(self):
+        result, client, steps = self.read(document(*[STAMP_PAGE] * 10), 10)
+
+        self.assertEqual(client.ocr.calls, 0)
+        self.assertEqual(result["error"], NO_OCR_ERROR)
+        self.assertEqual(result["text"], "")
+        self.assertEqual(result["source"], "")
+        self.assertEqual(result["cost"], 0.0)
+        self.assertEqual([(step, status) for step, status, _, _ in steps.recorded],
+                         [("download", "ok"), ("native_text", "ok"), ("ocr", "skipped")])
+        self.assertEqual(steps.recorded[-1], ("ocr", "skipped", 0.0, "scan not read"))
+
+    def test_a_pdf_the_reader_fails_on_is_not_paid_for_either(self):
+        result, client, steps = self.read(None, 0, PAGE_TREE_ERROR)
+
+        self.assertEqual(client.ocr.calls, 0)
+        self.assertEqual(result["error"], NO_OCR_ERROR)
+        self.assertEqual(result["cost"], 0.0)
+        self.assertEqual(steps.recorded[-1][:2], ("ocr", "skipped"))
+
+    def test_a_timeout_stays_the_native_error_it_is_today(self):
+        result, client, _steps = self.read(None, 0, "timed out after 300 s")
+
+        self.assertEqual(client.ocr.calls, 0)
+        self.assertEqual(result["error"], "native: timed out after 300 s")
+        self.assertEqual(result["cost"], 0.0)
+
+    def test_a_native_pdf_is_read_as_today(self):
+        result, client, steps = self.read(document(REAL_PAGE, REAL_PAGE), 2)
+
+        self.assertEqual(client.ocr.calls, 0)
+        self.assertIsNone(result["error"])
+        self.assertEqual(result["source"], "native")
+        self.assertIn(REAL_PAGE, result["text"])
+        self.assertEqual([entry[0] for entry in steps.recorded], ["download", "native_text"])
+
+    def test_without_no_ocr_a_scan_is_still_paid_for(self):
+        with patch("enrichment.pdf_text.ocr_pdf", return_value=("scan text", 10, None)):
+            result, _client, steps = self.read(document(*[STAMP_PAGE] * 10), 10, no_ocr=False)
+
+        self.assertIsNone(result["error"])
+        self.assertEqual(result["source"], "ocr")
+        self.assertEqual(steps.recorded[-1][:2], ("ocr", "ok"))

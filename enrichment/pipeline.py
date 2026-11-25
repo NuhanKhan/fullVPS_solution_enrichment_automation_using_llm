@@ -10,17 +10,27 @@ from openai import OpenAI
 from psycopg_pool import ConnectionPool
 
 from enrichment import runner
+from enrichment.claims_filter import (
+    LEAVE_OUT,
+    NATIVE_ONLY,
+    READ,
+    claims_lane,
+    load_claims_filter,
+)
 from enrichment.config import (
     COMPLAINT_LINK_COLUMN,
     EMAIL_LOOKUP_RULES_PATH,
     ESTIMATED_COST_PER_ROW,
+    ESTIMATED_LLM_COST_PER_ROW,
     MATCH_RUN_EXPERT,
     NON_PDF_HOSTS,
     ONELINER_FALLBACKS_PATH,
     OUTPUT_TAB_PATTERN,
     PROMPTS_DIR,
     RETRY_MAX_ATTEMPTS,
+    SCAN_NOT_READ_ERROR,
 )
+from enrichment.done_rows import read_done_links
 from enrichment.email_lookup import fill_missing_emails
 from enrichment.export import (
     retry_tab_name,
@@ -55,8 +65,9 @@ from enrichment.prompt_template import load_prompt, prompt_version
 from enrichment.run_lock import acquire_run_lock, release_run_lock
 from enrichment.run_plan import (
     count_statuses,
-    estimate_cost,
+    estimate_cost_lanes,
     is_non_pdf_link,
+    left_out_settings_message,
     lookup_still_owed,
     pages_in_detail,
     plan_message,
@@ -154,11 +165,15 @@ def is_retryable(job: dict, hosts: tuple, fit_field: str | None = None) -> bool:
     """True when a finished job failed for a reason another attempt can pass.
 
     A job that only carries a warning is not retried, a job that was never finished is not touched,
-    a link on a host that never holds a PDF fails again just as free, and a row that already used
-    up RETRY_MAX_ATTEMPTS is left alone so one bad complaint cannot be paid for for ever.
+    a link on a host that never holds a PDF fails again just as free, a scan the claims filter left
+    unread would be left unread again, and a row that already used up RETRY_MAX_ATTEMPTS is left alone
+    so one bad complaint cannot be paid for for ever.
     """
 
-    if job_failure(job, fit_field) is None:
+    failure = job_failure(job, fit_field)
+    if failure is None:
+        return False
+    if failure == SCAN_NOT_READ_ERROR:
         return False
     if job.get("attempts", 0) >= RETRY_MAX_ATTEMPTS:
         return False
@@ -255,8 +270,12 @@ def lookup_and_cache(pool: ConnectionPool, openrouter_client: OpenAI, prompts: d
 
 
 def get_text(pool: ConnectionPool, mistral_client: Mistral, row_index: int, url: str,
-             steps=NO_STEPS) -> dict:
-    """get_pdf_text, but OCR text is kept by URL, so a scanned document is never OCR'd twice."""
+             steps=NO_STEPS, no_ocr: bool = False) -> dict:
+    """get_pdf_text, but OCR text is kept by URL, so a scanned document is never OCR'd twice.
+
+    A saved OCR text is free and is used even by a no_ocr row. Otherwise no_ocr goes on to
+    get_pdf_text, where such a row never pays for a scan.
+    """
 
     started = time.monotonic()
     started_at = now_utc()
@@ -268,7 +287,7 @@ def get_text(pool: ConnectionPool, mistral_client: Mistral, row_index: int, url:
         logging.info(f"row {row_index}: OCR text reused, no OCR paid")
         return {"text": stored["text"], "source": "ocr", "error": None, "cost": 0.0}
 
-    pdf_result = get_pdf_text(mistral_client, url, steps=steps)
+    pdf_result = get_pdf_text(mistral_client, url, steps=steps, no_ocr=no_ocr)
     if pdf_result["source"] == "ocr" and not pdf_result["error"]:
         _, error = save_ocr_text(pool, url, pdf_result["text"], pdf_result["cost"])
         if error:
@@ -302,7 +321,7 @@ def use_cached(pool: ConnectionPool, openrouter_client: OpenAI, prompts: dict, e
 def process_row(pool: ConnectionPool, mistral_client: Mistral, openrouter_client: OpenAI, prompts: dict,
                 expert: str, row: dict, lookup_enabled: bool, redo_changed: bool,
                 steps=NO_STEPS, text_source=None,
-                known_emails: dict | None = None) -> tuple[list[dict], float]:
+                known_emails: dict | None = None, no_ocr: bool = False) -> tuple[list[dict], float]:
     """Run one input row end to end. Returns (output rows, dollars spent on this row).
 
     Never raises, a failure becomes an output row with the error. A cache hit costs 0.0, unless the
@@ -311,7 +330,8 @@ def process_row(pool: ConnectionPool, mistral_client: Mistral, openrouter_client
 
     text_source, when given, is a callable that returns the get_text result, so several experts can
     share one read of the same complaint. known_emails carries answers already paid for by another
-    expert. steps records each finished step; NoSteps, the default, records nothing.
+    expert. steps records each finished step; NoSteps, the default, records nothing. no_ocr marks a
+    job that may read the native text only, so a scan it cannot read fails for free.
     """
 
     row_index = row["row_index"]
@@ -343,7 +363,7 @@ def process_row(pool: ConnectionPool, mistral_client: Mistral, openrouter_client
         steps.record("cache", "skipped", started_at, duration, 0.0, "no saved answer")
 
     if text_source is None:
-        pdf_result = get_text(pool, mistral_client, row_index, url, steps=steps)
+        pdf_result = get_text(pool, mistral_client, row_index, url, steps=steps, no_ocr=no_ocr)
     else:
         pdf_result = text_source()
     cost = pdf_result["cost"]
@@ -416,11 +436,16 @@ def open_sheet(service: Resource, link: str, input_tab: str | None) -> tuple[dic
 
 
 def prepare_sheet(service: Resource, link: str, input_tab: str | None, output_tab: str | None,
-                  start_row: int, limit: int | None) -> tuple[dict | None, str | None]:
+                  start_row: int, limit: int | None, done_tabs: list[str] | None = None,
+                  fit_field: str | None = None,
+                  claims_filter: dict | None = None) -> tuple[dict | None, str | None]:
     """Open the sheet, read the input tab and select the rows to run.
 
     Shared by the expert run and the match run, so both pick the tab and its rows the same way.
-    Returns {"sheet_id", "input_tab", "selected"} or (None, error).
+    A new expert run may also leave out the complaints a done tab already answered (done_tabs and
+    fit_field) and classify the rest by the sheet's Claims column (claims_filter). The counts
+    describe the whole tab after the done tabs are left out, before start_row and limit.
+    Returns {"sheet_id", "input_tab", "selected", ...counts} or (None, error).
     """
 
     sheet, error = open_sheet(service, link, input_tab)
@@ -430,6 +455,8 @@ def prepare_sheet(service: Resource, link: str, input_tab: str | None, output_ta
     input_tab = sheet["input_tab"]
     if output_tab is not None and input_tab == output_tab:
         return (None, f"input and output tab are both {input_tab!r}, the results would be appended to the input")
+    if done_tabs and output_tab in done_tabs:
+        return (None, f"done: {output_tab!r} is also the output tab, the run would overwrite its results")
     output_tab_label = "default, one tab per run"
     if output_tab is not None:
         output_tab_label = repr(output_tab)
@@ -445,8 +472,61 @@ def prepare_sheet(service: Resource, link: str, input_tab: str | None, output_ta
     if COMPLAINT_LINK_COLUMN not in values[0]:
         return (None, f"input tab {input_tab} has no '{COMPLAINT_LINK_COLUMN}' column")
 
+    links_total = 0
+    for row in rows:
+        if should_process(row, COMPLAINT_LINK_COLUMN):
+            links_total += 1
+
+    already_done = 0
+    done_tabs_used = []
+    if done_tabs:
+        done, done_tabs_used, error = read_done_links(service, sheet_id, input_tab, done_tabs,
+                                                      sheet["titles"], fit_field)
+        if error:
+            return (None, error)
+        kept = []
+        for row in rows:
+            if should_process(row, COMPLAINT_LINK_COLUMN) and row[COMPLAINT_LINK_COLUMN].strip() in done:
+                already_done += 1
+                continue
+            kept.append(row)
+        rows = kept
+
+    lanes = {}
+    to_read = 0
+    native_only = 0
+    left_out_by_claims = 0
+    if claims_filter is not None:
+        if "Claims" not in values[0]:
+            return (None, f"claims: input tab {input_tab} has no 'Claims' column")
+        kept = []
+        for row in rows:
+            if not should_process(row, COMPLAINT_LINK_COLUMN):
+                kept.append(row)
+                continue
+            lane = claims_lane(row, claims_filter)
+            lanes[row["row_index"]] = lane
+            if lane == LEAVE_OUT:
+                left_out_by_claims += 1
+                continue
+            if lane == READ:
+                to_read += 1
+            else:
+                native_only += 1
+            kept.append(row)
+        rows = kept
+
     selected = select_rows(rows, COMPLAINT_LINK_COLUMN, start_row, limit)
-    return ({"sheet_id": sheet_id, "input_tab": input_tab, "selected": selected}, None)
+    no_ocr_rows = set()
+    for row in selected:
+        if lanes.get(row["row_index"]) == NATIVE_ONLY:
+            no_ocr_rows.add(row["row_index"])
+
+    return ({"sheet_id": sheet_id, "input_tab": input_tab, "selected": selected,
+             "links_total": links_total, "already_done": already_done,
+             "done_tabs_used": done_tabs_used, "to_read": to_read, "native_only": native_only,
+             "left_out_by_claims": left_out_by_claims, "lanes": lanes,
+             "no_ocr_rows": no_ocr_rows}, None)
 
 
 def resume_details(pool: ConnectionPool, run_id: int, expert: str | None,
@@ -506,6 +586,7 @@ def retry_plan(pool: ConnectionPool, run_id: int,
 
     retryable = []
     left_out = 0
+    scan_not_read = 0
     kinds = {}
     estimate = 0.0
     largest = None
@@ -525,13 +606,16 @@ def retry_plan(pool: ConnectionPool, run_id: int,
             if largest is None or row_estimate > largest["cost"]:
                 largest = {"row_index": job["row_index"], "cost": row_estimate, "pages": pages}
             continue
+        if failure == SCAN_NOT_READ_ERROR:
+            scan_not_read += 1
+            continue
         input_row = job.get("input_row") or {}
         link = str(input_row.get(COMPLAINT_LINK_COLUMN, "")).strip()
         if not is_non_pdf_link(link, hosts):
             left_out += 1
 
     return ({"run": run, "jobs": retryable, "kinds": kinds, "estimated_cost_usd": round(estimate, 4),
-             "largest": largest, "left_out": left_out}, None)
+             "largest": largest, "left_out": left_out, "scan_not_read": scan_not_read}, None)
 
 
 def protect_retry_tab(pool: ConnectionPool, service: Resource, run: dict) -> tuple[bool | None, str | None]:
@@ -601,6 +685,7 @@ def prepare_retry(pool: ConnectionPool, service: Resource, run_id: int) -> tuple
         if not plan["jobs"]:
             return ({"run": plan["run"], "jobs": [], "kinds": plan["kinds"],
                      "estimated_cost_usd": plan["estimated_cost_usd"], "queued": 0,
+                     "left_out": plan["left_out"], "scan_not_read": plan["scan_not_read"],
                      "lock_connection": None}, None)
 
         _, error = protect_retry_tab(pool, service, plan["run"])
@@ -648,6 +733,10 @@ def resume_run(pool: ConnectionPool, mistral_client: Mistral, openrouter_client:
     if error:
         return (None, error)
 
+    left_out = left_out_settings_message(run["settings"] or {})
+    if left_out:
+        logging.info(f"run {run_id}: {left_out}")
+
     owns_lock = lock_connection is None
     if owns_lock:
         lock_connection, error = acquire_run_lock(pool.conninfo, run_id)
@@ -675,13 +764,18 @@ def run_pipeline(pool: ConnectionPool, service: Resource, mistral_client: Mistra
                  openrouter_client: OpenAI, link: str, expert: str, input_tab: str | None,
                  output_tab: str | None, start_row: int, limit: int | None, lookup_enabled: bool,
                  prompt_change: str, dry_run: bool, max_cost: float | None,
-                 workers: int) -> tuple[dict | None, str | None]:
+                 workers: int, skip_done_tabs: list[str] | None = None,
+                 claims_filter: bool = False) -> tuple[dict | None, str | None]:
     """Open the sheet, queue the selected rows, and process them with parallel workers.
 
     prompt_change is "stop" (refuse to start if any row was made with another prompt version), "redo" or
     "keep". A dry run reads the sheet and the store, logs the plan and stops before a run is created. The
     results stay in the database for the export. max_cost stops claiming new jobs once that many dollars
     are spent.
+
+    skip_done_tabs leaves out the complaints those tabs already answered, and claims_filter reads only
+    the rows the sheet's Claims column says can fit, never paying OCR for the unlikely ones. Both are
+    off by default and change nothing when off.
 
     Returns (summary, None), or (None, error) when the run cannot start or the database fails.
     """
@@ -690,26 +784,61 @@ def run_pipeline(pool: ConnectionPool, service: Resource, mistral_client: Mistra
     if error:
         return (None, error)
 
-    prepared, error = prepare_sheet(service, link, input_tab, output_tab, start_row, limit)
+    claims = None
+    if claims_filter:
+        claims, error = load_claims_filter(expert)
+        if error:
+            return (None, error)
+
+    prepared, error = prepare_sheet(service, link, input_tab, output_tab, start_row, limit,
+                                    done_tabs=skip_done_tabs, fit_field=prompts["fit_field"],
+                                    claims_filter=claims)
     if error:
         return (None, error)
     sheet_id = prepared["sheet_id"]
     input_tab = prepared["input_tab"]
     selected = prepared["selected"]
+
+    left_out = {}
+    if skip_done_tabs:
+        left_out["already_done"] = prepared["already_done"]
+    if claims_filter:
+        left_out["to_read"] = prepared["to_read"]
+        left_out["native_only"] = prepared["native_only"]
+        left_out["left_out_by_claims"] = prepared["left_out_by_claims"]
+
+    if skip_done_tabs or claims_filter:
+        logging.info(f"{prepared['links_total']} rows in the tab with a link")
+    if skip_done_tabs:
+        logging.info(f"{prepared['already_done']} already done in "
+                     f"{', '.join(prepared['done_tabs_used'])}")
+    if claims_filter:
+        logging.info(f"{prepared['to_read']} to read, {prepared['native_only']} native text only, "
+                     f"{prepared['left_out_by_claims']} left out by claims")
+
+    if not selected and left_out:
+        logging.info("nothing left to do: no row of the tab is left to run")
+        return ({"rows": 0, "nothing_to_do": True, **left_out}, None)
+
     lookup_state = "on"
     if not lookup_enabled:
         lookup_state = "off"
     logging.info(f"{len(selected)} rows to process from {input_tab}, expert {expert}, email lookup {lookup_state}")
 
-    counts = count_statuses(plan_rows(pool, selected, expert, prompts["expert_version"], lookup_enabled,
-                                      prompts["lookup_rule"], NON_PDF_HOSTS, prompts["fit_field"]))
-    estimate = estimate_cost(counts, prompt_change, ESTIMATED_COST_PER_ROW)
+    statuses = plan_rows(pool, selected, expert, prompts["expert_version"], lookup_enabled,
+                         prompts["lookup_rule"], NON_PDF_HOSTS, prompts["fit_field"])
+    counts = count_statuses(statuses)
+    lanes = []
+    for row in selected:
+        lanes.append(prepared["lanes"].get(row["row_index"], READ))
+    estimate = estimate_cost_lanes(statuses, lanes, prompt_change, ESTIMATED_COST_PER_ROW,
+                                   ESTIMATED_LLM_COST_PER_ROW)
     logging.info(plan_message(counts, prompts["expert_version"], prompt_change, estimate))
     stop_error = prompt_change_error(counts, prompt_change)
     if dry_run:
         if stop_error:
             logging.warning(f"a real run would stop here: {stop_error}")
-        return ({"dry_run": True, **counts, "estimated_cost_usd": round(estimate, 4)}, None)
+        return ({"dry_run": True, **counts, "estimated_cost_usd": round(estimate, 4), **left_out}, None)
     if stop_error:
         return (None, stop_error)
 
@@ -718,11 +847,19 @@ def run_pipeline(pool: ConnectionPool, service: Resource, mistral_client: Mistra
         "prompt_change": prompt_change,
         "workers": workers,
         "max_cost": max_cost,
+        **left_out,
     }
+    if skip_done_tabs:
+        settings["skip_done_tabs"] = prepared["done_tabs_used"]
+    if claims_filter:
+        settings["claims_filter"] = True
     run_id, error = create_run(pool, sheet_id, input_tab, output_tab, expert, settings)
     if error:
         return (None, error)
-    added, error = add_jobs(pool, run_id, selected)
+    if prepared["no_ocr_rows"]:
+        added, error = add_jobs(pool, run_id, selected, no_ocr_rows=prepared["no_ocr_rows"])
+    else:
+        added, error = add_jobs(pool, run_id, selected)
     if error:
         return (None, error)
     logging.info(f"run {run_id}: {added} jobs added")

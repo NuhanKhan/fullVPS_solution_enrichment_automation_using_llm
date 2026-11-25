@@ -117,12 +117,14 @@ FIT_PROMPTS = {
 
 
 def make_job(status: str = "done", output_rows: list[dict] | None = None,
-             error: str | None = None, url: str = "https://example.com/a.pdf") -> dict:
+             error: str | None = None, url: str = "https://example.com/a.pdf",
+             no_ocr: bool = False) -> dict:
     return {
         "status": status,
         "output_rows": output_rows,
         "error": error,
         "input_row": {"row_index": 2, LINK: url},
+        "no_ocr": no_ocr,
     }
 
 
@@ -215,6 +217,26 @@ class TestIsRetryable(unittest.TestCase):
 
         self.assertNotIn("attempts", job)
         self.assertTrue(is_retryable(job, ()))
+
+    def test_a_no_ocr_row_is_never_retryable(self):
+        job = make_job(
+            output_rows=failed_ocr_row(2, "https://example.com/a.pdf"),
+            error="ocr: scan not read (--claims-filter)",
+            no_ocr=True,
+        )
+
+        self.assertFalse(is_retryable(job, ()))
+
+    def test_a_no_ocr_row_that_failed_for_another_reason_is_retryable(self):
+        for error in ("validate: attorneys is missing or not a list", "llm: empty reply",
+                      "download: timed out", "native: timed out"):
+            with self.subTest(error=error):
+                job = make_job(
+                    output_rows=failed_extract_row(2, "https://example.com/a.pdf"),
+                    error=error, no_ocr=True,
+                )
+
+                self.assertTrue(is_retryable(job, ()))
 
 
 class TestErrorKind(unittest.TestCase):
@@ -1085,3 +1107,83 @@ class TestRetrySheetAndBoard(RetryBase):
         table = self.tab(service, tab)
         self.assertEqual(str(table[1][0]), "2")
         self.assertEqual(table[1][table[0].index("download_error")], "")
+
+
+@unittest.skipUnless(TEST_DATABASE_URL, "TEST_DATABASE_URL is not set")
+class TestNoOcrRetry(RetryBase):
+
+    def make_three_failures(self) -> int:
+        run_id = self.make_finished_run([
+            (failed_ocr_row(2, "https://example.com/2.pdf"),
+             "ocr: scan not read (--claims-filter)", 0.0),
+            (failed_download_row(3, "https://formsite.com/form/3"),
+             "download: 404 Client Error: Not Found", 0.0),
+            (failed_extract_row(4, "https://example.com/4.pdf"),
+             "validate: reply has no attorneys list", COST_PER_CALL),
+        ])
+        with self.pool.connection() as conn:
+            conn.execute("UPDATE jobs SET no_ocr = true WHERE run_id = %s AND row_index = 2", (run_id,))
+            conn.execute(
+                "UPDATE jobs SET input_row = jsonb_set(input_row, '{Complaint Link}', to_jsonb(%s::text)) "
+                "WHERE run_id = %s AND row_index = 3",
+                ("https://formsite.com/form/3", run_id),
+            )
+        return run_id
+
+    def test_a_no_ocr_row_is_counted_on_its_own_and_not_retried(self):
+        run_id = self.make_three_failures()
+
+        plan, error = retry_plan(self.pool, run_id)
+
+        self.assertIsNone(error)
+        self.assertEqual([job["row_index"] for job in plan["jobs"]], [4])
+        self.assertEqual(plan["scan_not_read"], 1)
+        self.assertEqual(plan["left_out"], 0)
+
+    def test_a_no_ocr_row_with_an_ai_failure_is_retried_and_keeps_no_ocr(self):
+        run_id = self.make_three_failures()
+        with self.pool.connection() as conn:
+            conn.execute("UPDATE jobs SET no_ocr = true WHERE run_id = %s AND row_index = 4", (run_id,))
+
+        plan, error = retry_plan(self.pool, run_id)
+        self.assertIsNone(error)
+        self.assertEqual([job["row_index"] for job in plan["jobs"]], [4])
+        self.assertEqual(plan["scan_not_read"], 1)
+
+        service = self.make_service(run_id)
+        prepared, error = prepare_retry(self.pool, service, run_id)
+        self.assertIsNone(error)
+        release_run_lock(prepared["lock_connection"])
+        self.assertEqual(prepared["queued"], 1)
+        job, error = claim_job(self.pool, run_id)
+        self.assertIsNone(error)
+        self.assertEqual(job["row_index"], 4)
+        self.assertIs(job["no_ocr"], True)
+
+    def test_a_no_ocr_row_out_of_attempts_is_left_out_not_a_scan(self):
+        run_id = self.make_three_failures()
+        with self.pool.connection() as conn:
+            conn.execute("UPDATE jobs SET no_ocr = true, attempts = 3 WHERE run_id = %s AND row_index = 4",
+                         (run_id,))
+
+        plan, error = retry_plan(self.pool, run_id)
+
+        self.assertIsNone(error)
+        self.assertEqual(plan["jobs"], [])
+        self.assertEqual(plan["scan_not_read"], 1)
+        self.assertEqual(plan["left_out"], 1)
+
+    def test_the_dry_run_names_the_no_ocr_rows_and_the_attempted_rows_apart(self):
+        run_id = self.make_three_failures()
+        service = self.make_service(run_id)
+
+        with self.assertLogs(level="INFO") as captured:
+            summary, error = self.retry(service, run_id, dry_run=True)
+
+        self.assertIsNone(error)
+        self.assertEqual(summary["retryable"], 1)
+        self.assertEqual(summary["scan_not_read"], 1)
+        self.assertEqual(summary["left_out"], 0)
+        output = "\n".join(captured.output)
+        self.assertIn("1 row was left out, its scan was not read (--claims-filter)", output)
+        self.assertNotIn("already tried", output)

@@ -165,6 +165,12 @@ NATIVE_TEXT_WAIT_DETAIL_MS = 1000  # a shorter wait for a free slot is not worth
 # Email lookup only runs on cases the expert's rule says are worth paying for
 EMAIL_LOOKUP_RULES_PATH = "prompts/email_lookup_rules.json"
 
+# Which complaints a tab can fit, from its Claims column. One entry per expert. A run with
+# --claims-filter reads the sheet's own text first, leaves out the claims that cannot fit, and
+# reads only the native text of the unlikely ones, so no scan is paid for on a guess.
+CLAIMS_FILTERS_PATH = "prompts/claims_filters.json"
+SCAN_NOT_READ_ERROR = "ocr: scan not read (--claims-filter)"
+
 # email_check on looked up emails. A flag for review, nothing is rejected.
 GENERIC_EMAIL_PREFIXES = (
     "info", "contact", "office", "admin", "intake", "hello", "mail", "reception",

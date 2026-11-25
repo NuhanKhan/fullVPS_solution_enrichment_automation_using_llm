@@ -20,6 +20,14 @@ class TestDockerfile(unittest.TestCase):
             with self.subTest(entry_point=entry_point):
                 self.assertIn(entry_point, code_copies)
 
+    def test_image_copies_the_prompt_data_files(self):
+        text = DOCKERFILE.read_text(encoding="utf-8")
+
+        self.assertIn("COPY prompts/ ./prompts/", text)
+        for data_file in ("claims_filters.json", "oneliner_fallbacks.json", "email_lookup_rules.json"):
+            with self.subTest(data_file=data_file):
+                self.assertTrue((REPO_ROOT / "prompts" / data_file).is_file())
+
 
 if __name__ == "__main__":
     unittest.main()

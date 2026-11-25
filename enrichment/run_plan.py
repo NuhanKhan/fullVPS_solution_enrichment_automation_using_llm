@@ -163,6 +163,54 @@ def estimate_cost(counts: dict, prompt_change: str, cost_per_row: float) -> floa
     return rows * cost_per_row
 
 
+def estimate_cost_lanes(statuses: list[str], lanes: list[str], prompt_change: str,
+                        cost_per_row: float, llm_cost_per_row: float) -> float:
+    """Rough cost per row, priced by its lane.
+
+    A native_only row never pays OCR, so a new one costs the LLM call alone. A read row is priced
+    as a whole row, as the flat estimate always was. Cached rows and owed lookups cost nothing here.
+    """
+
+    total = 0.0
+    for status, lane in zip(statuses, lanes):
+        paid = status == "new"
+        if status == "prompt changed" and prompt_change != "keep":
+            paid = True
+        if not paid:
+            continue
+        if lane == "native_only":
+            total += llm_cost_per_row
+        else:
+            total += cost_per_row
+    return total
+
+
+def scan_not_read_message(scan_not_read: int) -> str | None:
+    """One log line for the failed rows a retry leaves alone because they may not pay OCR."""
+
+    if not scan_not_read:
+        return None
+    if scan_not_read == 1:
+        return "retry: 1 row was left out, its scan was not read (--claims-filter)"
+    return f"retry: {scan_not_read} rows were left out, their scans were not read (--claims-filter)"
+
+
+def left_out_settings_message(settings: dict) -> str | None:
+    """What a run left out when it was made, for the log of its resume. None when it left out nothing."""
+
+    parts = []
+    if settings.get("skip_done_tabs"):
+        tabs = ", ".join(settings["skip_done_tabs"])
+        parts.append(f"{settings.get('already_done', 0)} already done in {tabs}")
+    if settings.get("claims_filter"):
+        parts.append(f"claims filter on, {settings.get('to_read', 0)} to read, "
+                     f"{settings.get('native_only', 0)} native text only, "
+                     f"{settings.get('left_out_by_claims', 0)} left out by claims")
+    if not parts:
+        return None
+    return "; ".join(parts)
+
+
 def plan_message(counts: dict, current_version: str, prompt_change: str, estimate: float) -> str:
     total = 0
     for status in STATUSES:

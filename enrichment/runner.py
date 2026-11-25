@@ -130,10 +130,10 @@ def run_workers(pool: ConnectionPool, mistral_client: Mistral, openrouter_client
             if on_progress is not None:
                 on_progress(done, total_jobs)
 
-        def default_row_worker(input_row: dict, steps) -> tuple[list[dict], float]:
+        def default_row_worker(input_row: dict, steps, no_ocr: bool = False) -> tuple[list[dict], float]:
             return pipeline.process_row(
                 pool, mistral_client, openrouter_client, prompts, expert,
-                input_row, lookup_enabled, redo_changed, steps=steps,
+                input_row, lookup_enabled, redo_changed, steps=steps, no_ocr=no_ocr,
             )
 
         def worker() -> None:
@@ -163,7 +163,10 @@ def run_workers(pool: ConnectionPool, mistral_client: Mistral, openrouter_client
                 row_index = job["row_index"]
                 recorder = StepRecorder(pool, job["run_id"], job["id"], job["attempt"])
                 try:
-                    output_rows, cost = row_worker(job["input_row"], recorder)
+                    if make_row_worker is None:
+                        output_rows, cost = row_worker(job["input_row"], recorder, job.get("no_ocr", False))
+                    else:
+                        output_rows, cost = row_worker(job["input_row"], recorder)
                 # One buggy row must not stop the other workers.
                 except Exception:
                     logging.exception(f"row {row_index}: worker failed: {job['input_row']}")

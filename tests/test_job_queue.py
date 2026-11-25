@@ -2,6 +2,7 @@ import os
 import threading
 import unittest
 
+from psycopg.types.json import Jsonb
 from psycopg_pool import ConnectionPool
 
 from enrichment.db import apply_schema
@@ -305,3 +306,95 @@ class TestQueueErrors(unittest.TestCase):
                     self.assertTrue(error.startswith("db: "))
         finally:
             bad_pool.close()
+
+
+@unittest.skipUnless(TEST_DATABASE_URL, "TEST_DATABASE_URL is not set")
+class TestJobNoOcr(unittest.TestCase):
+
+    def setUp(self):
+        self.pool = ConnectionPool(TEST_DATABASE_URL, min_size=1, max_size=TEST_DB_POOL_SIZE, open=False)
+        self.pool.open()
+        self.pool.wait()
+        with self.pool.connection() as conn:
+            conn.execute(DROP_TABLES)
+        applied, error = apply_schema(self.pool)
+        self.assertIsNone(error)
+        self.assertTrue(applied)
+        self.run_id, error = create_run(self.pool, "sheet", "Input", "Output", "expert", {})
+        self.assertIsNone(error)
+
+    def tearDown(self):
+        self.pool.close()
+
+    def test_add_jobs_stores_no_ocr_per_row_and_claim_gives_it_back(self):
+        rows = [
+            {"row_index": 2, "Complaint Link": "https://example.com/2.pdf"},
+            {"row_index": 3, "Complaint Link": "https://example.com/3.pdf"},
+        ]
+        added, error = add_jobs(self.pool, self.run_id, rows, no_ocr_rows={2})
+        self.assertIsNone(error)
+        self.assertEqual(added, 2)
+
+        first, first_error = claim_job(self.pool, self.run_id)
+        second, second_error = claim_job(self.pool, self.run_id)
+
+        self.assertIsNone(first_error)
+        self.assertIsNone(second_error)
+        self.assertTrue(first["no_ocr"])
+        self.assertFalse(second["no_ocr"])
+
+    def test_a_job_added_without_the_argument_reads_as_no_ocr_false(self):
+        added, error = add_jobs(self.pool, self.run_id, [{"row_index": 2}])
+        self.assertIsNone(error)
+        self.assertEqual(added, 1)
+
+        job, claim_error = claim_job(self.pool, self.run_id)
+
+        self.assertIsNone(claim_error)
+        self.assertFalse(job["no_ocr"])
+
+    def test_an_old_job_row_reads_as_no_ocr_false(self):
+        with self.pool.connection() as conn:
+            conn.execute(
+                "INSERT INTO jobs (run_id, row_index, input_row) VALUES (%s, %s, %s)",
+                (self.run_id, 2, Jsonb({"row_index": 2})),
+            )
+
+        job, error = claim_job(self.pool, self.run_id)
+
+        self.assertIsNone(error)
+        self.assertFalse(job["no_ocr"])
+
+    def test_input_row_is_exactly_the_sheet_row(self):
+        sheet_row = {"row_index": 2, "Complaint Link": "https://example.com/2.pdf", "Claims": "Lemon Law Claims"}
+        add_jobs(self.pool, self.run_id, [sheet_row], no_ocr_rows={2})
+
+        job, error = claim_job(self.pool, self.run_id)
+
+        self.assertIsNone(error)
+        self.assertEqual(job["input_row"], sheet_row)
+        self.assertNotIn("no_ocr", job["input_row"])
+
+    def test_no_ocr_survives_a_requeue_and_the_next_claim(self):
+        add_jobs(self.pool, self.run_id, [{"row_index": 2}], no_ocr_rows={2})
+        first, _ = claim_job(self.pool, self.run_id)
+        requeued, requeue_error = requeue_working(self.pool, self.run_id)
+
+        second, claim_error = claim_job(self.pool, self.run_id)
+
+        self.assertIsNone(requeue_error)
+        self.assertEqual(requeued, 1)
+        self.assertIsNone(claim_error)
+        self.assertEqual(second["id"], first["id"])
+        self.assertTrue(second["no_ocr"])
+
+    def test_the_schema_can_be_applied_twice_on_a_table_with_rows(self):
+        add_jobs(self.pool, self.run_id, [{"row_index": 2}], no_ocr_rows={2})
+
+        applied, error = apply_schema(self.pool)
+
+        self.assertIsNone(error)
+        self.assertTrue(applied)
+        job, claim_error = claim_job(self.pool, self.run_id)
+        self.assertIsNone(claim_error)
+        self.assertTrue(job["no_ocr"])

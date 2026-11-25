@@ -17,7 +17,11 @@ from enrichment.match_pipeline import resume_match_run, run_match_pipeline
 from enrichment.pdf_text import get_mistral_client
 from enrichment.pipeline import prepare_retry, resume_run, retry_plan, run_pipeline
 from enrichment.run_lock import release_run_lock
-from enrichment.run_plan import largest_row_message, left_out_message
+from enrichment.run_plan import (
+    largest_row_message,
+    left_out_message,
+    scan_not_read_message,
+)
 from enrichment.sheets import get_service
 
 
@@ -39,6 +43,12 @@ def parse_args() -> argparse.Namespace:
                         help="tab to write results to (default: a new 'Output run <run id>' tab)")
     parser.add_argument("--start-row", type=int, default=2, help="first sheet row to process")
     parser.add_argument("--limit", type=int, default=None, help="max rows to process")
+    parser.add_argument("--skip-done-tab", action="append", dest="skip_done_tabs", default=None,
+                        help="tab of the same file that already holds results: its complaints are left out "
+                             "(may be given more than once)")
+    parser.add_argument("--claims-filter", action="store_true",
+                        help="read only the complaints the sheet's Claims column says can fit, and never "
+                             "pay OCR for the unlikely ones")
     parser.add_argument("--workers", type=positive_int, default=WORKERS, help="parallel row workers")
     parser.add_argument("--resume", type=int, default=None,
                         help="continue a stopped run: requeue its working jobs and process the rest")
@@ -65,6 +75,11 @@ def parse_args() -> argparse.Namespace:
     prompt_change.add_argument("--keep-old", action="store_true",
                                help="use the cached answers from an older version of the prompt (free)")
     args = parser.parse_args()
+    if (args.skip_done_tabs or args.claims_filter) and (
+            args.board is not None or args.match or args.resume is not None
+            or args.retry_failed is not None or args.export is not None):
+        parser.error("--skip-done-tab and --claims-filter only work on a new expert run: "
+                     "do not pass --board, --match, --resume, --retry-failed or --export")
     if args.match:
         if not args.link:
             parser.error("--match needs --link")
@@ -192,6 +207,7 @@ def retry_summary(run_id: int, plan: dict, dry_run: bool) -> dict:
         "estimated_cost_usd": plan["estimated_cost_usd"],
         "largest": plan.get("largest"),
         "left_out": plan.get("left_out", 0),
+        "scan_not_read": plan.get("scan_not_read", 0),
     }
 
 
@@ -211,6 +227,9 @@ def retry_failed_run(service: Resource, pool: ConnectionPool, mistral_client, op
     left_out = left_out_message(plan.get("left_out", 0))
     if left_out:
         logging.info(left_out)
+    scan_not_read = scan_not_read_message(plan.get("scan_not_read", 0))
+    if scan_not_read:
+        logging.info(scan_not_read)
     if not plan["jobs"]:
         logging.info(f"retry: run {run_id} has no failed rows to retry")
         return (retry_summary(run_id, plan, dry_run), None)
@@ -310,6 +329,7 @@ def main():
                         pool, service, mistral_client, openrouter_client, args.link, args.expert,
                         args.input_tab, args.output_tab, args.start_row, args.limit, not args.no_email_lookup,
                         prompt_change_mode(args), args.dry_run, args.max_cost, args.workers,
+                        skip_done_tabs=args.skip_done_tabs, claims_filter=args.claims_filter,
                     )
                     if not error:
                         export_after_run(service, pool, summary)

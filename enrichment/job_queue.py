@@ -7,7 +7,7 @@ CREATE_RUN_SQL = (
     "VALUES (%s, %s, %s, %s, %s, 'running') RETURNING id"
 )
 
-ADD_JOBS_SQL = "INSERT INTO jobs (run_id, row_index, input_row) VALUES (%s, %s, %s)"
+ADD_JOBS_SQL = "INSERT INTO jobs (run_id, row_index, input_row, no_ocr) VALUES (%s, %s, %s, %s)"
 
 CLAIM_JOB_SQL = (
     "SELECT id FROM jobs "
@@ -20,7 +20,7 @@ CLAIM_JOB_SQL = (
 MARK_WORKING_SQL = (
     "UPDATE jobs SET status = 'working', started_at = now(), attempts = attempts + 1 "
     "WHERE id = %s "
-    "RETURNING id, run_id, row_index, input_row, attempts"
+    "RETURNING id, run_id, row_index, input_row, attempts, no_ocr"
 )
 
 FINISH_JOB_SQL = (
@@ -100,12 +100,17 @@ def create_run(
     return row[0], None
 
 
-def add_jobs(pool: ConnectionPool, run_id: int, rows: list[dict]) -> tuple[int | None, str | None]:
+def add_jobs(pool: ConnectionPool, run_id: int, rows: list[dict],
+             no_ocr_rows: set[int] | None = None) -> tuple[int | None, str | None]:
+    """Queue the given sheet rows. no_ocr_rows holds the row_index of rows that may not pay OCR."""
+
     if not rows:
         return 0, None
+    if no_ocr_rows is None:
+        no_ocr_rows = set()
     params = []
     for row in rows:
-        params.append((run_id, row["row_index"], Jsonb(row)))
+        params.append((run_id, row["row_index"], Jsonb(row), row["row_index"] in no_ocr_rows))
     try:
         with pool.connection() as conn, conn.cursor() as cur:
             cur.executemany(ADD_JOBS_SQL, params)
@@ -131,6 +136,7 @@ def claim_job(pool: ConnectionPool, run_id: int) -> tuple[dict | None, str | Non
         "row_index": row[2],
         "input_row": row[3],
         "attempt": row[4],
+        "no_ocr": row[5],
     }
     return job, None
 
