@@ -16,6 +16,7 @@ ALL_NAMED = {"all_named": True}
 # except Morhaim, whose own field is named by its lookup rule.
 NO_FIT_FIELD_PROMPTS = {
     "anthony_andre_slip_and_fall",
+    "kenneth_solomon_slip_and_fall",
     "carl_berkowitz_transportation_safety",
     "cassandre_voltaire_wound_care",
     "kit_darby_aviation",

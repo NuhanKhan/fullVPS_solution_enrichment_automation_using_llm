@@ -475,6 +475,22 @@
     ],
     "draft": true
   },
+  "kenneth_solomon_slip_and_fall": {
+    "specialty": "Premises liability and slip, trip and fall injury cases",
+    "group": "premises_and_safety",
+    "accepts": [
+      "slip and fall",
+      "trip and fall",
+      "retail store incident",
+      "restaurant or food service incident",
+      "commercial property incident",
+      "residential property incident",
+      "public property incident",
+      "dangerous premises condition"
+    ],
+    "rejects": [],
+    "draft": true
+  },
   "kevin_meier_neurointensivist": {
     "specialty": "Neurocritical care, stroke, neurological injury and neuroprognostication",
     "group": "medical",
