@@ -28,6 +28,7 @@ from enrichment.steps import NO_STEPS, elapsed_ms, now_utc
 # layout keep working
 __all__ = [
     "cap_text",
+    "clean_text",
     "download_pdf",
     "extract_native_text",
     "get_mistral_client",
@@ -156,6 +157,16 @@ def native_detail(page_count: int, text: str, waited_ms: int) -> str:
     return detail
 
 
+def clean_text(text: str) -> str:
+    """Text that can be sent anywhere. A PDF can hold half of a two part character (a surrogate).
+
+    Such text cannot be encoded, so the AI call would crash on it. Two halves that belong together
+    become the real character, a lone half becomes the usual replacement character.
+    """
+
+    return text.encode("utf-16-le", "surrogatepass").decode("utf-16-le", "replace")
+
+
 def get_pdf_text(client: Mistral, url: str, steps=NO_STEPS, no_ocr: bool = False) -> dict:
     """Get text from a PDF URL. Always returns {"text", "source", "error", "cost"}.
 
@@ -212,4 +223,4 @@ def get_pdf_text(client: Mistral, url: str, steps=NO_STEPS, no_ocr: bool = False
     else:
         text = text.replace(PAGE_END, "\n")
 
-    return {"text": cap_text(text, MAX_TEXT_CHARS), "source": source, "error": None, "cost": cost}
+    return {"text": cap_text(clean_text(text), MAX_TEXT_CHARS), "source": source, "error": None, "cost": cost}
