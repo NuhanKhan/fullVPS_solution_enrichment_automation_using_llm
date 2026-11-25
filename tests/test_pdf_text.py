@@ -9,6 +9,7 @@ from enrichment.config import ENOUGH_REAL_PAGES, MIN_CHARS_PER_REAL_PAGE
 from enrichment.page_text import is_real_page
 from enrichment.pdf_text import (
     cap_text,
+    clean_text,
     get_pdf_text,
     is_ocr_busy,
     needs_ocr,
@@ -353,6 +354,40 @@ class TestNativeTextLeavesNoPageMark(unittest.TestCase):
         self.assertIn("SCANNED TEXT", result["text"])
         self.assertNotIn("attested", result["text"])
         self.assertEqual([entry[0] for entry in steps.recorded], ["download", "native_text", "ocr"])
+
+
+class TestCleanText(unittest.TestCase):
+
+    def test_half_a_character_is_replaced_and_its_neighbours_are_kept(self):
+        for half in ("\ud800", "\udb00", "\uda00", "\udd00"):
+            with self.subTest(half=ascii(half)):
+                self.assertEqual(clean_text(f"a{half}b"), "a\ufffdb")
+                self.assertEqual(clean_text(f"a{half}"), "a\ufffd")
+                self.assertEqual(clean_text(half + half), "\ufffd\ufffd")
+
+    def test_two_halves_that_belong_together_become_the_real_character(self):
+        self.assertEqual(clean_text("a\ud83d\ude00b"), "a\U0001f600b")
+
+    def test_other_text_comes_back_unchanged(self):
+        text = "Plain, \u00a7 1983, \u201cquoted\u201d, \U0001f600, \u4e2d\n\f\x00 end"
+
+        self.assertEqual(clean_text(text), text)
+        self.assertEqual(clean_text(""), "")
+
+    def test_a_document_with_half_a_character_can_be_sent_to_the_ai(self):
+        broken = REAL_PAGE + " \ud800"
+        for source, text, client in (
+            ("native", document(broken), None),
+            ("ocr", document(STAMP_PAGE), SimpleNamespace(ocr=FakeOcr([ocr_response(broken, 1)]))),
+        ):
+            with self.subTest(source=source), \
+                    patch("enrichment.pdf_text.download_pdf", return_value=(b"%PDF-1.7 x", None)), \
+                    patch("enrichment.pdf_text.read_native_text", return_value=(text, 1, None, 0, 10)):
+                result = get_pdf_text(client, "https://example.com/a.pdf")
+
+                self.assertEqual(result["source"], source)
+                self.assertIn("\ufffd", result["text"])
+                result["text"].encode("utf-8")
 
 
 NO_OCR_ERROR = "ocr: scan not read (--claims-filter)"
