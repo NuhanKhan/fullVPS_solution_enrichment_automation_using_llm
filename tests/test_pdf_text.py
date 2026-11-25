@@ -5,6 +5,8 @@ from unittest.mock import call, patch
 import httpx2
 from mistralai.client.errors import SDKError
 
+from enrichment.config import ENOUGH_REAL_PAGES, MIN_CHARS_PER_REAL_PAGE
+from enrichment.page_text import is_real_page
 from enrichment.pdf_text import (
     cap_text,
     get_pdf_text,
@@ -29,37 +31,6 @@ class TestStripWrapper(unittest.TestCase):
         result = strip_wrapper(b"no pdf header here")
         self.assertIsNone(result[0])
         self.assertIsNotNone(result[1])  # Ensure an error message is returned
-
-class TestNeedsOcr(unittest.TestCase):
-
-    def test_normal_text_does_not_need_ocr(self):
-        text = "a" * 500
-        self.assertFalse(needs_ocr(text, 1))
-
-    def test_almost_empty_text_needs_ocr(self):
-        text = "a" * 20
-        self.assertTrue(needs_ocr(text, 1))
-
-    def test_whitespace_only_needs_ocr(self):
-        text = " \n" * 1000
-        self.assertTrue(needs_ocr(text, 5))
-
-    def test_scanned_pdf_with_stamps_needs_ocr(self):
-        # 40 pages, only 8 real chars per page
-        text = "a" * 320
-        self.assertTrue(needs_ocr(text, 40))
-
-    def test_scan_with_only_filing_stamps_padded_by_spaces_needs_ocr(self):
-        # Real case: NJ e-filed scan, 54 pages, each page is 190 spaces plus the court stamp
-        page = " " * 190 + "\n OCN-L-002715-26   09/10/2026 9:46:06 AM   Pg 1 of 54   Trans ID: LCV20262401754 \n"
-        self.assertTrue(needs_ocr(page * 54, 54))
-
-    def test_short_real_letter_does_not_need_ocr(self):
-        # 1 page, 250 chars, real text
-        text = "a" * 250
-        self.assertFalse(needs_ocr(text, 1))
-
-
 
 class TestCapText(unittest.TestCase):
 
@@ -245,3 +216,141 @@ class TestUnreadablePdfIsReadAsAScan(unittest.TestCase):
                 self.assertEqual(client.ocr.calls, 0)
                 self.assertEqual(result["error"], f"native: {native_error}")
                 self.assertEqual(result["cost"], 0.0)
+
+
+# A made-up complaint page: about 1,000 visible characters of plain English
+REAL_PAGE = (
+    "The plaintiff brings this action for damages against the defendant and alleges that the "
+    "defendant was responsible for the repair of the stairs in the building. On the day of the "
+    "accident the plaintiff was walking to the exit and was injured when a step of the stairs "
+    "gave way. "
+) * 5
+SHORT_PAGE = "IN THE COURT OF COMMON PLEAS. Notice to the defendant: you have been sued in this court."
+# The shape of a real case: the same court stamp on every page of a scan, 233 visible characters
+STAMP_PAGE = (
+    "Filed and attested by the office of judicial records in the county and state where this is "
+    "Case ID 260901234 Control No 26091234 Page 1 of 10 "
+) * 2
+# A text layer whose letters are mapped wrongly: long, and no word of it is English
+GARBLED_PAGE = "Wkh sodlqwlii eulqjv wklv dfwlrq iru gdpdjhv djdlqvw wkh ghihqgdqw dqg doohjhv " * 15
+# A layer without any space between the words cannot be trusted either
+GLUED_PAGE = "theplaintiffbringsthisactionfordamagesagainstthedefendant" * 20
+
+
+def document(*pages: str) -> str:
+    """The native text of a PDF as extract_native_text gives it: every page ends with a form feed."""
+
+    text = ""
+    for page in pages:
+        text += page + "\f"
+    return text
+
+
+class TestIsRealPage(unittest.TestCase):
+
+    def test_a_page_of_plain_text_is_real(self):
+        self.assertTrue(is_real_page(REAL_PAGE))
+
+    def test_stamps_short_pages_garbled_and_glued_text_are_not_real(self):
+        for page in (STAMP_PAGE, SHORT_PAGE, GARBLED_PAGE, GLUED_PAGE, "", " \n" * 3000):
+            with self.subTest(page=page[:30]):
+                self.assertFalse(is_real_page(page))
+
+    def test_only_visible_characters_count(self):
+        padded = SHORT_PAGE + " " * 5000
+        self.assertFalse(is_real_page(padded))
+
+    def test_exactly_the_minimum_is_real_and_one_character_less_is_not(self):
+        word = "the "
+        enough = word * (MIN_CHARS_PER_REAL_PAGE // 3)
+        self.assertEqual(len("".join(enough.split())), MIN_CHARS_PER_REAL_PAGE)
+        self.assertTrue(is_real_page(enough))
+        self.assertFalse(is_real_page(enough.rstrip()[:-1]))
+
+    def test_the_share_of_common_words_decides_at_its_limit(self):
+        # 10 of 100 words, then 9 of 100
+        self.assertTrue(is_real_page("the " * 10 + "zzzzzzzzzz " * 90))
+        self.assertFalse(is_real_page("the " * 9 + "zzzzzzzzzz " * 91))
+
+    def test_common_words_count_in_upper_case_and_next_to_punctuation(self):
+        self.assertTrue(is_real_page("THE, (OF) AND; " * 80))
+
+
+class TestNeedsOcr(unittest.TestCase):
+
+    def test_a_normal_document_does_not_need_ocr(self):
+        self.assertFalse(needs_ocr(document(*[REAL_PAGE] * 12), 12))
+
+    def test_one_real_page_does_not_need_ocr(self):
+        self.assertFalse(needs_ocr(document(REAL_PAGE), 1))
+
+    def test_no_text_needs_ocr(self):
+        self.assertTrue(needs_ocr("", 5))
+        self.assertTrue(needs_ocr(document("", "", ""), 3))
+
+    def test_no_pages_needs_ocr(self):
+        self.assertTrue(needs_ocr(REAL_PAGE, 0))
+
+    def test_whitespace_only_needs_ocr(self):
+        self.assertTrue(needs_ocr(document(*[" \n" * 1000] * 5), 5))
+
+    def test_scan_with_a_few_characters_a_page_needs_ocr(self):
+        self.assertTrue(needs_ocr(document(*["Pg 1 8"] * 40), 40))
+
+    def test_scan_with_only_filing_stamps_padded_by_spaces_needs_ocr(self):
+        # Real case: e-filed scan, 54 pages, each page is 190 spaces plus the court stamp
+        page = " " * 190 + "\n OCN-L-002715-26   09/10/2026 9:46:06 AM   Pg 1 of 54   Trans ID: LCV20262401754 \n"
+        self.assertTrue(needs_ocr(document(*[page] * 54), 54))
+
+    def test_scan_with_a_long_stamp_on_every_page_needs_ocr(self):
+        # Real case: 10 pages, 233 visible characters each, judged on the stamps alone
+        self.assertGreater(len("".join(STAMP_PAGE.split())), 200)
+        self.assertTrue(needs_ocr(document(*[STAMP_PAGE] * 10), 10))
+
+    def test_scan_behind_one_cover_page_of_text_needs_ocr(self):
+        # Real case: 5 pages, 742 characters on the first and 124 on each of the others
+        self.assertTrue(needs_ocr(document(REAL_PAGE, *[STAMP_PAGE[:150]] * 4), 5))
+
+    def test_garbled_text_layer_needs_ocr(self):
+        self.assertTrue(needs_ocr(document(*[GARBLED_PAGE] * 18), 18))
+
+    def test_a_complaint_with_scanned_exhibits_behind_it_does_not_need_ocr(self):
+        # Ten real pages are the complaint, whatever the exhibits behind it are
+        pages = [REAL_PAGE] * ENOUGH_REAL_PAGES + [""] * 90
+        self.assertFalse(needs_ocr(document(*pages), 100))
+
+    def test_one_real_page_fewer_than_enough_and_many_scans_needs_ocr(self):
+        pages = [REAL_PAGE] * (ENOUGH_REAL_PAGES - 1) + [""] * 91
+        self.assertTrue(needs_ocr(document(*pages), 100))
+
+    def test_the_share_of_real_pages_decides_at_its_limit(self):
+        self.assertFalse(needs_ocr(document(*[REAL_PAGE] * 3, *[STAMP_PAGE] * 7), 10))
+        self.assertTrue(needs_ocr(document(*[REAL_PAGE] * 2, *[STAMP_PAGE] * 8), 10))
+
+    def test_the_share_is_of_the_pages_of_the_pdf(self):
+        self.assertTrue(needs_ocr(document(REAL_PAGE), 10))
+
+
+class TestNativeTextLeavesNoPageMark(unittest.TestCase):
+
+    def read(self, text: str, pages: int, effects: list) -> tuple[dict, FakeSteps]:
+        steps = FakeSteps()
+        with patch("enrichment.pdf_text.download_pdf", return_value=(b"%PDF-1.7 body", None)), \
+                patch("enrichment.pdf_text.read_native_text", return_value=(text, pages, None, 0, 10)):
+            result = get_pdf_text(fake_client(effects), "https://example.com/a.pdf", steps)
+        return (result, steps)
+
+    def test_the_text_for_the_prompt_has_new_lines_between_pages(self):
+        result, _steps = self.read(document(REAL_PAGE, REAL_PAGE), 2, [])
+
+        self.assertEqual(result["source"], "native")
+        self.assertEqual(result["text"], REAL_PAGE + "\n" + REAL_PAGE + "\n")
+
+    def test_a_stamped_scan_is_read_by_ocr_and_its_text_is_used(self):
+        result, steps = self.read(document(*[STAMP_PAGE] * 10), 10, [ocr_response("SCANNED TEXT", 10)])
+
+        self.assertEqual((result["source"], result["error"]), ("ocr", None))
+        self.assertIn("SCANNED TEXT", result["text"])
+        self.assertNotIn("attested", result["text"])
+        self.assertEqual([entry[0] for entry in steps.recorded], ["download", "native_text", "ocr"])
+

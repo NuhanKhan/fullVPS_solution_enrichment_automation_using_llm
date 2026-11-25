@@ -10,15 +10,21 @@ import logging
 
 from pypdf import PdfReader
 
+PAGE_END = "\f"
+
 
 def extract_native_text(pdf_bytes: bytes) -> tuple[str | None, int, str | None]:
-    """Extract text from a PDF file. Returns (text, page_count, None) on success, (None, 0, error message) on failure."""
+    """Extract text from a PDF file. Returns (text, page_count, None) on success, (None, 0, error message) on failure.
+
+    Every page ends with PAGE_END, so the caller can still look at single pages.
+    """
 
     try:
         reader = PdfReader(io.BytesIO(pdf_bytes))
         text = ""
         for page in reader.pages:
-            text += (page.extract_text() or "") + "\n"
+            page_text = (page.extract_text() or "").replace(PAGE_END, "\n")
+            text += page_text + PAGE_END
 
         page_count = len(reader.pages)
 

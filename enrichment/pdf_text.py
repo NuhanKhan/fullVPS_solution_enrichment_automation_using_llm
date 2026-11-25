@@ -9,16 +9,18 @@ from mistralai.client.errors import SDKError
 
 from enrichment.config import (
     DOWNLOAD_TIMEOUT,
+    ENOUGH_REAL_PAGES,
     MAX_TEXT_CHARS,
-    MIN_CHARS_PER_PAGE,
+    MIN_REAL_PAGE_SHARE,
     MISTRAL_API_KEY,
     MISTRAL_OCR_COST_PER_PAGE,
     MISTRAL_OCR_MODEL,
     NATIVE_TEXT_WAIT_DETAIL_MS,
     OCR_BUSY_WAITS,
 )
-from enrichment.native_text import extract_native_text
+from enrichment.native_text import PAGE_END, extract_native_text
 from enrichment.native_text_runner import read_native_text, reader_failed
+from enrichment.page_text import is_real_page
 from enrichment.steps import NO_STEPS, elapsed_ms, now_utc
 
 # extract_native_text stays importable from here, so callers and tests written for the old
@@ -61,19 +63,23 @@ def strip_wrapper(pdf_bytes: bytes) -> tuple[bytes | None, str | None]:
     return (cleaned_pdf, None)
 
 def needs_ocr(text: str, page_count: int) -> bool:
-    """Determine if OCR is needed based on the extracted text and page count."""
-    
-    # If no text was extracted or the page count is low, assume OCR is needed
+    """True when the text layer is not the document: too few of its pages hold real text.
+
+    The text is what extract_native_text gives, every page ends with PAGE_END. Single pages are
+    counted, never an average: stamps on every page of a scan can add up to a lot of text.
+    """
+
     if not text.strip() or page_count < 1:
         return True
-    
-    # Count only visible characters. Scans can carry a filing stamp padded with hundreds of spaces per page.
-    visible_chars = len("".join(text.split()))
-    chars_per_page = visible_chars / page_count
-    if chars_per_page < MIN_CHARS_PER_PAGE:
-        return True
-    
-    return False
+
+    real_pages = 0
+    for page in text.split(PAGE_END):
+        if is_real_page(page):
+            real_pages += 1
+
+    if real_pages >= ENOUGH_REAL_PAGES:
+        return False
+    return real_pages / page_count < MIN_REAL_PAGE_SHARE
 
 def cap_text(text: str, max_chars: int) -> str:
     """Cap the text to a maximum number of characters."""
@@ -196,5 +202,7 @@ def get_pdf_text(client: Mistral, url: str, steps=NO_STEPS) -> dict:
                      f"{pages} pages, {len(ocr_text):,} chars")
         text = ocr_text
         source = "ocr"
+    else:
+        text = text.replace(PAGE_END, "\n")
 
     return {"text": cap_text(text, MAX_TEXT_CHARS), "source": source, "error": None, "cost": cost}

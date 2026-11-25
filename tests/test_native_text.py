@@ -1,4 +1,6 @@
 import unittest
+from types import SimpleNamespace
+from unittest.mock import patch
 
 from enrichment.native_text import extract_native_text
 from enrichment.pdf_text import extract_native_text as pdf_text_extract_native_text
@@ -16,6 +18,20 @@ class TestNativeText(unittest.TestCase):
         self.assertIsNone(error)
         self.assertEqual(text.strip(), "hello world")
         self.assertEqual(pages, 1)
+
+    def test_every_page_ends_with_a_form_feed(self):
+        text, pages, error = extract_native_text(make_pdf([["first page"], None, ["third page"]]))
+
+        self.assertIsNone(error)
+        self.assertEqual(pages, 3)
+        self.assertEqual([page.strip() for page in text.split("\f")], ["first page", "", "third page", ""])
+
+    def test_a_form_feed_inside_a_page_does_not_make_two_pages(self):
+        page = SimpleNamespace(extract_text=lambda: "left\fright")
+        with patch("enrichment.native_text.PdfReader", return_value=SimpleNamespace(pages=[page])):
+            text, pages, error = extract_native_text(b"%PDF-1.7")
+
+        self.assertEqual((text, pages, error), ("left\nright\f", 1, None))
 
     def test_broken_pdf_is_an_error(self):
         text, pages, error = extract_native_text(b"%PDF-1.7 broken")

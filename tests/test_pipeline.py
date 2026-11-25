@@ -38,7 +38,7 @@ URL = "https://example.com/complaint.pdf"
 COST_PER_CALL = 0.01
 
 NATIVE_BYTES = b"%PDF-1.7 " + b"x" * 2048
-NATIVE_TEXT = "word " * 200  # 1,000 chars over 2 pages, enough for no OCR
+NATIVE_TEXT = "the word of " * 83 + "the "  # 1,000 chars over 2 pages, plain words, enough for no OCR
 NATIVE_PAGES = 2
 
 ONELINER_RULES = {
@@ -286,7 +286,7 @@ class TestProcessRowSteps(unittest.TestCase):
 
     def test_output_is_unchanged_for_a_native_row(self):
         line = "the quick brown fox jumps over the lazy dog and keeps running"
-        pdf_bytes = make_pdf([[line] * 10, [line] * 10])
+        pdf_bytes = make_pdf([[line] * 20, [line] * 20])
         expected_text, expected_pages, expected_error = extract_native_text(pdf_bytes)
         self.assertIsNone(expected_error)
         self.assertEqual(expected_pages, 2)
@@ -297,7 +297,8 @@ class TestProcessRowSteps(unittest.TestCase):
             output_rows, cost = self.process(openrouter=openrouter, steps=self.steps)
 
         prompt = openrouter.chat.completions.requests[0]["messages"][-1]["content"]
-        self.assertEqual(prompt, f"{expected_text} opener 2")
+        prompt_text = expected_text.replace("\f", "\n")
+        self.assertEqual(prompt, f"{prompt_text} opener 2")
         self.assertEqual(output_rows[0]["download_error"], "")
         self.assertEqual(output_rows[0]["pdf_downloaded"], "TRUE")
         self.assertEqual(output_rows[0]["ocr_used"], "FALSE")

@@ -33,7 +33,15 @@ SMARTLEAD_API_KEY = os.getenv("SMARTLEAD_API_KEY", "")
 # ---------- Settings ----------
 
 DOWNLOAD_TIMEOUT = 30
-MIN_CHARS_PER_PAGE = 100
+# When a PDF is read as a scan, measured on 803 real documents on 2026-11-25. An average per page is
+# not enough: a court stamp on every page of a scan is 120 to 600 visible characters. Real complaint
+# pages have 1,300 to 2,000.
+MIN_CHARS_PER_REAL_PAGE = 600
+MIN_COMMON_WORD_SHARE = 0.1
+# Fewer real pages than this share, and fewer than ENOUGH_REAL_PAGES of them: a scan. A complaint
+# with many scanned exhibits behind it has enough real pages and is not paid for.
+MIN_REAL_PAGE_SHARE = 0.3
+ENOUGH_REAL_PAGES = 10
 MAX_TEXT_CHARS = 250000
 MISTRAL_OCR_MODEL = "mistral-ocr-2512"
 MISTRAL_OCR_COST_PER_PAGE = 0.002  # $2 per 1,000 pages, standard API price (not batch)
