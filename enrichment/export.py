@@ -5,6 +5,7 @@ import json
 import logging
 import os
 
+import psycopg
 from googleapiclient.discovery import Resource
 from psycopg_pool import ConnectionPool
 
@@ -26,6 +27,7 @@ from enrichment.job_queue import (
     run_jobs,
     set_run_output_tab,
 )
+from enrichment.run_lock import acquire_run_lock, release_run_lock
 from enrichment.sheets import get_sheet_values, get_tabs, quote_tab, write_table
 
 
@@ -135,9 +137,18 @@ def table_of_run(pool: ConnectionPool, run_id: int) -> tuple[list[str] | None, l
         return (None, None, error)
     if run is None:
         return (None, None, f"export: run {run_id} not found")
+    if run["cleared_at"] is not None:
+        return (None, None, f"export: run {run_id} was cleared after 90 days, its answers are gone")
     jobs, error = run_jobs(pool, run_id)
     if error:
         return (None, None, error)
+    fresh, error = get_run(pool, run_id)
+    if error:
+        return (None, None, error)
+    if fresh is None:
+        return (None, None, f"export: run {run_id} not found")
+    if fresh["cleared_at"] is not None:
+        return (None, None, f"export: run {run_id} was cleared after 90 days, its answers are gone")
     header, rows = build_table(output_rows_from_jobs(run["expert"], jobs))
     return (header, rows, None)
 
@@ -183,13 +194,36 @@ def output_rows_from_jobs(expert: str, jobs: list[dict]) -> list[dict]:
     return output_rows
 
 
-def export_run(service: Resource, pool: ConnectionPool, run_id: int,
-               output_dir: str) -> tuple[dict | None, str | None]:
+def export_run(service: Resource, pool: ConnectionPool, run_id: int, output_dir: str,
+               lock_connection: psycopg.Connection | None = None) -> tuple[dict | None, str | None]:
     """Write a run's output to a CSV and to its tab in the input sheet.
 
+    The whole write is made under the run's advisory lock, so a purge cannot clear the run between
+    the last cleared_at check and the sheet write. lock_connection is passed in when the caller
+    already holds that lock (a retry or a board resume); then this function does not take it again.
+    Returns ({"rows", "csv_path", "tab", "cells"}, None) or (None, error).
+    """
+
+    owns_lock = lock_connection is None
+    if owns_lock:
+        lock_connection, error = acquire_run_lock(pool.conninfo, run_id)
+        if error:
+            if error.startswith("db:"):
+                return (None, error)
+            return (None, f"export: run {run_id} is being worked on by another process")
+    try:
+        return _export_run_locked(service, pool, run_id, output_dir)
+    finally:
+        if owns_lock:
+            release_run_lock(lock_connection)
+
+
+def _export_run_locked(service: Resource, pool: ConnectionPool, run_id: int,
+                       output_dir: str) -> tuple[dict | None, str | None]:
+    """The export itself, with the caller already holding the run lock.
+
     The CSV is saved before the sheet is written, so a sheet failure still leaves the CSV. A run
-    without an output_tab uses OUTPUT_TAB_PATTERN. Returns
-    ({"rows", "csv_path", "tab", "cells"}, None) or (None, error).
+    without an output_tab uses OUTPUT_TAB_PATTERN.
     """
 
     run, error = get_run(pool, run_id)
@@ -197,10 +231,19 @@ def export_run(service: Resource, pool: ConnectionPool, run_id: int,
         return (None, error)
     if run is None:
         return (None, f"export: run {run_id} not found")
+    if run["cleared_at"] is not None:
+        return (None, f"export: run {run_id} was cleared after 90 days, its answers are gone")
 
     jobs, error = run_jobs(pool, run_id)
     if error:
         return (None, error)
+    fresh, error = get_run(pool, run_id)
+    if error:
+        return (None, error)
+    if fresh is None:
+        return (None, f"export: run {run_id} not found")
+    if fresh["cleared_at"] is not None:
+        return (None, f"export: run {run_id} was cleared after 90 days, its answers are gone")
 
     header, rows = build_table(output_rows_from_jobs(run["expert"], jobs))
     csv_path = os.path.join(output_dir, f"run_{run_id}.csv")

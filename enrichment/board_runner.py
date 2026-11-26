@@ -43,6 +43,7 @@ from enrichment.job_queue import (
     set_run_output_tab,
 )
 from enrichment.pipeline import (
+    cleared_run_error,
     load_prompts,
     open_sheet,
     plan_rows,
@@ -200,11 +201,14 @@ def fail_file(file_row: dict, columns: dict, write_cell, message: str, run_id: i
 
 
 def finish_file(pool: ConnectionPool, service: Resource, run_id: int, sheet_id: str, file_row: dict,
-                columns: dict, write_cell, output_dir: str, summary: dict) -> dict:
+                columns: dict, write_cell, output_dir: str, summary: dict,
+                lock_connection: psycopg.Connection | None = None) -> dict:
     """The end of a board file's run: cost stop, export, DONE, Progress, Output link or ERROR.
 
     Shared by the normal run and the resume, so the two cannot drift apart. The row count and the
     cost come from the run's jobs, so a resume reports the whole run, not only its own session.
+    lock_connection is passed when the caller already holds the run lock, so the export does not
+    take it again.
     """
 
     row_index = file_row["row_index"]
@@ -221,7 +225,7 @@ def finish_file(pool: ConnectionPool, service: Resource, run_id: int, sheet_id: 
         return {"row_index": row_index, "status": "stopped", "run_id": run_id,
                 "rows": done, "cost_usd": cost, "error": None, "board": True}
 
-    result, error = export_run(service, pool, run_id, output_dir)
+    result, error = export_run(service, pool, run_id, output_dir, lock_connection=lock_connection)
     if error:
         return fail_file(file_row, columns, write_cell, error, run_id, done, cost)
 
@@ -370,6 +374,9 @@ def resume_board_run(pool: ConnectionPool, service: Resource, mistral_client: Mi
         if error:
             return (None, error)
     try:
+        error = cleared_run_error(pool, run_id)
+        if error:
+            return (None, error)
         lock = threading.Lock()
 
         def write_cell(row_index: int | None, column_index: int | None, value: str) -> None:
@@ -430,7 +437,7 @@ def resume_board_run(pool: ConnectionPool, service: Resource, mistral_client: Mi
         if finished:
             summary = {"stopped_early": False, "jobs_left": 0, "processed": 0}
             saved = finish_file(pool, service, run_id, run["sheet_id"], file_row, columns,
-                                write_cell, output_dir, summary)
+                                write_cell, output_dir, summary, lock_connection=lock_connection)
             return (saved, None)
 
         requeued, error = requeue_working(pool, run_id)
@@ -466,7 +473,7 @@ def resume_board_run(pool: ConnectionPool, service: Resource, mistral_client: Mi
             return (fail_file(file_row, columns, write_cell, error, run_id, 0, 0.0), None)
 
         return (finish_file(pool, service, run_id, run["sheet_id"], file_row, columns, write_cell,
-                            output_dir, summary), None)
+                            output_dir, summary, lock_connection=lock_connection), None)
     finally:
         if owns_lock:
             release_run_lock(lock_connection)

@@ -529,6 +529,22 @@ def prepare_sheet(service: Resource, link: str, input_tab: str | None, output_ta
              "no_ocr_rows": no_ocr_rows}, None)
 
 
+def cleared_run_error(pool: ConnectionPool, run_id: int, step: str = "resume") -> str | None:
+    """Refuse a run whose answers retention deleted. Called again under the run lock.
+
+    A resume reads the run once before it takes the lock. A purge can clear the run in that
+    window, so the check is repeated after the lock is held: from then on the purge cannot take
+    the run lock and cannot clear anything.
+    """
+
+    run, error = get_run(pool, run_id)
+    if error:
+        return error
+    if run is not None and run["cleared_at"] is not None:
+        return f"{step}: run {run_id} was cleared after 90 days, its answers are gone"
+    return None
+
+
 def resume_details(pool: ConnectionPool, run_id: int, expert: str | None,
                    allow_finished: bool = False) -> tuple[dict | None, str | None]:
     """The run and the settings a resume uses, after the checks every resume shares.
@@ -544,6 +560,8 @@ def resume_details(pool: ConnectionPool, run_id: int, expert: str | None,
         return (None, error)
     if run is None:
         return (None, f"resume: run {run_id} not found")
+    if run["cleared_at"] is not None:
+        return (None, f"resume: run {run_id} was cleared after 90 days, its answers are gone")
     if run["status"] == "finished" and not allow_finished:
         return (None, f"resume: run {run_id} is finished, nothing to do")
     if expert is not None and expert != run["expert"]:
@@ -567,6 +585,8 @@ def retry_plan(pool: ConnectionPool, run_id: int,
         return (None, error)
     if run is None:
         return (None, f"retry: run {run_id} not found")
+    if run["cleared_at"] is not None:
+        return (None, f"retry: run {run_id} was cleared after 90 days, its answers are gone")
     if run["status"] != "finished":
         return (None, f"retry: run {run_id} is {run['status']}, continue it with --resume {run_id}")
 
@@ -743,6 +763,9 @@ def resume_run(pool: ConnectionPool, mistral_client: Mistral, openrouter_client:
         if error:
             return (None, error)
     try:
+        error = cleared_run_error(pool, run_id)
+        if error:
+            return (None, error)
         requeued, error = requeue_working(pool, run_id)
         if error:
             return (None, error)

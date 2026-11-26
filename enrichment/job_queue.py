@@ -47,7 +47,7 @@ FINISH_RUN_SQL = "UPDATE runs SET status = %s, finished_at = now() WHERE id = %s
 SET_RUN_OUTPUT_TAB_SQL = "UPDATE runs SET output_tab = %s WHERE id = %s"
 
 GET_RUN_SQL = (
-    "SELECT id, sheet_id, input_tab, output_tab, expert, settings, status "
+    "SELECT id, sheet_id, input_tab, output_tab, expert, settings, status, cleared_at "
     "FROM runs WHERE id = %s"
 )
 
@@ -227,6 +227,7 @@ def get_run(pool: ConnectionPool, run_id: int) -> tuple[dict | None, str | None]
         "expert": row[4],
         "settings": row[5],
         "status": row[6],
+        "cleared_at": row[7],
     }
     return run, None
 

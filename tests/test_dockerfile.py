@@ -28,6 +28,13 @@ class TestDockerfile(unittest.TestCase):
             with self.subTest(data_file=data_file):
                 self.assertTrue((REPO_ROOT / "prompts" / data_file).is_file())
 
+    def test_image_copies_the_retention_module_the_purge_command_needs(self):
+        text = DOCKERFILE.read_text(encoding="utf-8")
+
+        self.assertIn("COPY enrichment/ ./enrichment/", text)
+        self.assertIn("db_tool.py", text)
+        self.assertTrue((REPO_ROOT / "enrichment" / "retention.py").is_file())
+
 
 if __name__ == "__main__":
     unittest.main()
