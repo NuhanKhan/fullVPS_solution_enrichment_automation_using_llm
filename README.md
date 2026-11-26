@@ -70,6 +70,32 @@ uv run python smartlead_tool.py report
 
 The tables are `smartlead_campaigns`, `smartlead_categories`, `smartlead_leads`, `smartlead_emails` and `smartlead_progress`. The read-only `grafana_reader` role cannot read any of them.
 
+## Who may be emailed (the gatekeeper)
+
+For a finished run, `gate_tool.py check` writes one CSV line per attorney output with the first rule that decides whether that attorney may be emailed. It only reads the database and its own prompts, it changes no row, and it never sends anything.
+
+```
+uv run python gate_tool.py check --run 42
+uv run python gate_tool.py check --run 42 --at 2026-12-01T09:00:00Z
+```
+
+The report is `output/gate_run_<run id>.csv`. Its columns are the row number, expert, email, case name, fit, confidence, world, reason, warm/cold/new, the date of the last email and notes. `--at` is the check time; without it the database clock is used. Ineligible rows are kept in the report so a missing email or a non-fit can be explained there.
+
+The reasons, in the order they are tested:
+
+1. `no email` or `bad email`: the attorney row has no address, or one the address pattern rejects. Both stop the row before any history rule.
+2. `no fit`: the case does not fit its expert, by the fit rules in `prompts/email_lookup_rules.json`.
+3. `bounced`, `unsubscribed`, `blocked`, `do not contact`, `wrong person`, `pro se`, `not interested`: a block sign in the address's own world. The sub-account (`medilex_medical`) also honours main-account unsubscribes and `BLOCKED` leads, but not main-account bounces or categories. `not interested` is a sign while `BLOCK_NOT_INTERESTED` is `True` in `config.py`.
+4. `emailed N days ago`: we last emailed this address in the same world less than `MIN_DAYS_BETWEEN_EMAILS` (14) days before the check time. Exactly 14 days is allowed. An email that bounced on our own side never reached anyone and does not count.
+5. `already emailed about this case`: a lead's custom fields, or an email's subject or body, holds the case's short name. Names shorter than 8 characters are not compared.
+6. `older case`: the case was filed on or before our last email for the same expert. A missing or unreadable `Date Filed` is only a note. Which campaign belongs to which expert is `prompts/campaign_experts.json`; without an entry the note says `campaign unknown`.
+7. `better case in this list`: one email per address and world per list. Strong fits come before possible ones, then the higher confidence score, the newer filing date and the lower row number.
+8. Otherwise `may be emailed`.
+
+`generic inbox` is a note, not a reason. The warm/cold/new column is `warm` when a lead or email of this address in the same world has a category in `WARM_CATEGORIES`, `cold` when an email reached it before, `new` otherwise.
+
+The command refuses a run that is still running or stopped (`gate: run N is not finished`) and an empty mailing history (`gate: no mailing history copied`), and it warns when the copy is older than 24 hours. The log holds counts only, never an address or a name.
+
 ## Running
 
 Open the input tab of the sheet in your browser, copy the address bar, and run:
