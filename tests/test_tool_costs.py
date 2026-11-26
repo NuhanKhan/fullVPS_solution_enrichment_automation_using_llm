@@ -9,7 +9,7 @@ from enrichment.store import record_tool_cost
 
 TEST_DATABASE_URL = os.getenv("TEST_DATABASE_URL")
 
-DROP_TABLES = "DROP TABLE IF EXISTS tool_costs, match_checks, matches, job_steps, jobs, runs, ocr_texts, extracts CASCADE"
+DROP_TABLES = "DROP TABLE IF EXISTS spending_reservations, spending_limits, tool_costs, match_checks, matches, job_steps, jobs, runs, ocr_texts, extracts CASCADE"
 
 
 @unittest.skipUnless(TEST_DATABASE_URL, "TEST_DATABASE_URL is not set")

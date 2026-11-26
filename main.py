@@ -8,6 +8,7 @@ from psycopg_pool import ConnectionPool
 
 from enrichment import board
 from enrichment.board_runner import resume_board_run, run_board
+from enrichment.budget import check_month
 from enrichment.config import BOARD_FILES, MATCH_RUN_EXPERT, OUTPUT_DIR, WORKERS
 from enrichment.db import get_db_pool
 from enrichment.export import export_run
@@ -242,6 +243,10 @@ def retry_failed_run(service: Resource, pool: ConnectionPool, mistral_client, op
         if largest:
             logging.info(largest)
         return (retry_summary(run_id, plan, dry_run), None)
+
+    _, error = check_month(pool)
+    if error:
+        return (None, error)
 
     prepared, error = prepare_retry(pool, service, run_id)
     if error:

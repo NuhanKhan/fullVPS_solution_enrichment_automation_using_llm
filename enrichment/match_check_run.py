@@ -7,6 +7,7 @@ from pathlib import Path
 from psycopg_pool import ConnectionPool
 
 from enrichment.answer_key import load_answer_key, load_scales
+from enrichment.budget import MonthBudget, check_month
 from enrichment.config import (
     COMPLAINT_LINK_COLUMN,
     ESTIMATED_COST_PER_CHECK,
@@ -159,7 +160,8 @@ def run_checks(pool: ConnectionPool, mistral_client, openrouter_client, pairs: l
             return None, error
         prompts_by_expert[expert] = prompts
 
-    gate = CostGate(max_cost)
+    month = MonthBudget(pool)
+    gate = CostGate(max_cost, month)
     lock = threading.Lock()
     state = {
         "next": 0,
@@ -185,6 +187,13 @@ def run_checks(pool: ConnectionPool, mistral_client, openrouter_client, pairs: l
                     state["in_flight"] -= 1
                 return
 
+            reservation, budget_error = month.reserve(ESTIMATED_COST_PER_CHECK, "match check")
+            if budget_error:
+                with lock:
+                    state["errors"].append(budget_error)
+                    state["in_flight"] -= 1
+                return
+
             pair = pairs[index]
             row = {"row_index": index + 1, COMPLAINT_LINK_COLUMN: pair["url"]}
             output_rows, cost = process_row(
@@ -193,7 +202,13 @@ def run_checks(pool: ConnectionPool, mistral_client, openrouter_client, pairs: l
             )
             failed = row_failed(output_rows)
             error = row_error(output_rows)
-            record_tool_cost(pool, "match check", cost, not failed)
+            _recorded, record_error = record_tool_cost(
+                pool, "match check", cost, not failed, reservation=reservation,
+            )
+            if record_error:
+                month.settle(reservation, recorded=False)
+                with lock:
+                    state["errors"].append(record_error)
 
             with lock:
                 state["asked"] += 1
@@ -217,6 +232,7 @@ def run_checks(pool: ConnectionPool, mistral_client, openrouter_client, pairs: l
         "failed": state["failed"],
         "cost": round(state["spent"], 6),
         "stopped_early": state["next"] < len(pairs),
+        "stopped_by": gate.stopped_by or month.stopped_by,
         "errors": state["errors"],
     }, None
 
@@ -291,6 +307,13 @@ def run_check_unjudged(pool: ConnectionPool, mistral_client, openrouter_client,
                        profiles: dict, args) -> int:
     """Choose the pairs, store them before the first call, ask them, then report."""
 
+    _, error = check_month(pool, expire_holds=not args.dry_run)
+    if error:
+        if not args.dry_run:
+            logging.error(error)
+            return 1
+        logging.warning(f"a real run would stop here: {error}")
+
     question, error = load_jev_question()
     if error:
         logging.error(error)
@@ -362,7 +385,10 @@ def run_check_unjudged(pool: ConnectionPool, mistral_client, openrouter_client,
     for line in error_kinds([error_kind(error) for error in stats["errors"]]):
         logging.info(f"check: {line}")
     if stats["stopped_early"]:
-        logging.info("check: stopped early at the cost limit, run again with the same check seed")
+        reason = "at the cost limit"
+        if stats.get("stopped_by") == "month":
+            reason = "at the monthly stop amount"
+        logging.info(f"check: stopped early {reason}, run again with the same check seed")
     return 0
 
 

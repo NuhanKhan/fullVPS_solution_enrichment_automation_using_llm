@@ -4,9 +4,21 @@ import psycopg
 from psycopg import sql
 from psycopg_pool import ConnectionPool, PoolTimeout
 
-from enrichment.config import DATABASE_URL, DB_POOL_SIZE
+from enrichment.config import (
+    DATABASE_URL,
+    DB_POOL_SIZE,
+    MONTHLY_ALERT_USD,
+    MONTHLY_STOP_USD,
+)
 
 SCHEMA_PATH = Path(__file__).with_name("schema.sql")
+
+# The defaults live in config.py only. apply_schema stores them when the table is empty; a stored
+# row always wins, so applying the schema again never changes what the user set.
+DEFAULT_LIMITS_SQL = (
+    "INSERT INTO spending_limits (id, alert_usd, stop_usd) VALUES (1, %s, %s) "
+    "ON CONFLICT (id) DO NOTHING"
+)
 
 LIST_TABLES_SQL = (
     "SELECT table_name FROM information_schema.tables "
@@ -40,6 +52,7 @@ def apply_schema(pool: ConnectionPool) -> tuple[bool | None, str | None]:
         with pool.connection() as conn:
             grants = conn.execute(VIEW_GRANTS_SQL).fetchall()
             conn.execute(schema_sql)
+            conn.execute(DEFAULT_LIMITS_SQL, (MONTHLY_ALERT_USD, MONTHLY_STOP_USD))
             for view, role in grants:
                 conn.execute(sql.SQL("GRANT SELECT ON {} TO {}").format(sql.Identifier(view), sql.Identifier(role)))
     except (psycopg.Error, PoolTimeout) as exc:

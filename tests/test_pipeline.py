@@ -30,7 +30,7 @@ TEST_DATABASE_URL = os.getenv("TEST_DATABASE_URL")
 
 TEST_DB_POOL_SIZE = 4
 
-DROP_TABLES = "DROP TABLE IF EXISTS job_steps, jobs, runs, ocr_texts, extracts CASCADE"
+DROP_TABLES = "DROP TABLE IF EXISTS spending_reservations, spending_limits, job_steps, jobs, runs, ocr_texts, extracts CASCADE"
 
 LINK = "Complaint Link"
 EXPERT = "expert-a"
@@ -151,11 +151,13 @@ class FakeOpenRouter:
 class RecordedSteps:
     """Stands in for StepRecorder, keeps every call in order."""
 
+    last_failed = False
+
     def __init__(self):
         self.steps = []
 
     def record(self, step: str, status: str, started_at, duration_ms: int, cost: float, detail: str,
-               meta: dict | None = None) -> None:
+               meta: dict | None = None, reservation=None) -> None:
         self.steps.append({
             "step": step,
             "status": status,
@@ -309,7 +311,7 @@ class TestProcessRowSteps(unittest.TestCase):
     def test_process_row_without_text_source_is_unchanged(self):
         calls = []
 
-        def fake_get_text(pool, mistral, row_index, url, steps=None, no_ocr=False):
+        def fake_get_text(pool, mistral, row_index, url, steps=None, no_ocr=False, month=None):
             calls.append(url)
             return {"text": "GIVEN TEXT", "source": "native", "error": None, "cost": 0.0}
 
@@ -834,7 +836,7 @@ class TestProcessRowNoOcr(unittest.TestCase):
     def test_process_row_hands_no_ocr_to_get_text(self):
         seen = []
 
-        def fake_get_text(pool, mistral, row_index, url, steps=None, no_ocr=False):
+        def fake_get_text(pool, mistral, row_index, url, steps=None, no_ocr=False, month=None):
             seen.append(no_ocr)
             return {"text": "GIVEN TEXT", "source": "native", "error": None, "cost": 0.0}
 

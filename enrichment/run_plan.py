@@ -150,6 +150,15 @@ def count_statuses(statuses: list[str]) -> dict:
     return counts
 
 
+def paid_rows(counts: dict, prompt_change: str) -> int:
+    """How many selected rows may make a paid call: new, an owed lookup, or a redo of a changed prompt."""
+
+    rows = counts["new"] + counts["lookup owed"]
+    if prompt_change != "keep":
+        rows += counts["prompt changed"]
+    return rows
+
+
 def estimate_cost(counts: dict, prompt_change: str, cost_per_row: float) -> float:
     """Rough cost of the rows that need the LLM. Cached rows are free, owed lookups are left out (small).
 

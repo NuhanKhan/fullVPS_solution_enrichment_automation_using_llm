@@ -14,6 +14,7 @@ from psycopg_pool import ConnectionPool
 
 from enrichment import runner
 from enrichment.ask_experts import experts_to_ask
+from enrichment.budget import check_month
 from enrichment.config import (
     COMPLAINT_LINK_COLUMN,
     ESTIMATED_COST_PER_MATCH_ROW,
@@ -32,7 +33,7 @@ from enrichment.decisions import get_decisions_session
 from enrichment.expert_profiles import DEFAULT_PROFILES_PATH, load_profiles
 from enrichment.fit_field import fit_is_missing
 from enrichment.jev_match import JevEngine, jev_version, load_jev_question
-from enrichment.job_queue import add_jobs, create_run, requeue_working
+from enrichment.job_queue import add_jobs, create_run, queued_jobs, requeue_working
 from enrichment.match_row import process_match_row
 from enrichment.pipeline import load_prompts, prepare_sheet, resume_details
 from enrichment.reader import load_reader_prompt, reader_version
@@ -251,6 +252,13 @@ def match_estimate(plan: dict) -> float:
             + plan["answers to buy"] * ESTIMATED_LLM_COST_PER_ROW)
 
 
+def match_paid_work(plan: dict) -> int:
+    """How many complaints or answers of the plan may still make a paid call."""
+
+    return (plan["to read"] + plan["to match"] + plan["answers to buy"]
+            + plan["lookups owed"])
+
+
 def match_plan_message(plan: dict, estimate: float) -> str:
     """The plan as one log line, in the same order as the keys of the plan."""
 
@@ -281,13 +289,14 @@ def make_match_row_worker(pool: ConnectionPool, mistral_client, openrouter_clien
     thread that asks the questions.
     """
 
-    def new_row_worker() -> Callable[[dict, object], tuple[list[dict], float]]:
+    def new_row_worker(month=None) -> Callable[[dict, object], tuple[list[dict], float]]:
         engine = make_engine(setup, make_session())
 
         def row_worker(input_row: dict, steps) -> tuple[list[dict], float]:
             return process_match_row(
                 pool, mistral_client, openrouter_client, engine, setup["reader"],
                 setup["prompts_by_expert"], input_row, lookup_enabled, redo_changed, steps=steps,
+                month=month,
             )
 
         return row_worker
@@ -335,6 +344,17 @@ def run_match_pipeline(pool: ConnectionPool, service, mistral_client, openrouter
         return (None, error)
     estimate = match_estimate(plan)
     logging.info(match_plan_message(plan, estimate))
+
+    paid = match_paid_work(plan)
+    _, month_error = check_month(pool, expire_holds=not dry_run)
+    if month_error:
+        if not dry_run and paid > 0:
+            return (None, month_error)
+        if dry_run:
+            logging.warning(f"a real run would stop here: {month_error}")
+        else:
+            logging.warning(f"{month_error}; every selected complaint is saved, so this run "
+                            "makes no paid calls")
 
     stop_error = match_prompt_change_error(plan, prompt_change)
     if dry_run:
@@ -401,6 +421,20 @@ def resume_match_run(pool: ConnectionPool, mistral_client, openrouter_client, ru
     setup, error = load_match_setup(profiles_path)
     if error:
         return (None, error)
+
+    jobs, error = queued_jobs(pool, run_id)
+    if error:
+        return (None, error)
+    plan, error = match_plan(pool, jobs, setup, prompt_change, lookup_enabled)
+    if error:
+        return (None, error)
+    paid = match_paid_work(plan)
+    _, month_error = check_month(pool)
+    if month_error:
+        if paid:
+            return (None, month_error)
+        logging.warning(f"{month_error}; every remaining complaint is saved, so this resume "
+                        "makes no paid calls")
 
     owns_lock = lock_connection is None
     if owns_lock:

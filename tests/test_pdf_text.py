@@ -160,10 +160,13 @@ class TestOcrBusyRetry(unittest.TestCase):
 
 class FakeSteps:
 
+    last_failed = False
+
     def __init__(self):
         self.recorded = []
 
-    def record(self, step: str, status: str, started_at, duration_ms: int, cost: float, detail: str) -> None:
+    def record(self, step: str, status: str, started_at, duration_ms: int, cost: float, detail: str,
+               reservation=None) -> None:
         self.recorded.append((step, status, cost, detail))
 
 

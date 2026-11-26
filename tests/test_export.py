@@ -27,7 +27,7 @@ INPUT_ROW = {"row_index": 2, "Complaint Link": "https://x.com/a.pdf"}
 PDF_OK = {"text": "body", "source": "native", "error": None}
 
 TEST_DATABASE_URL = os.getenv("TEST_DATABASE_URL")
-DROP_TABLES = "DROP TABLE IF EXISTS job_steps, jobs, runs, ocr_texts, extracts CASCADE"
+DROP_TABLES = "DROP TABLE IF EXISTS spending_reservations, spending_limits, job_steps, jobs, runs, ocr_texts, extracts CASCADE"
 TEST_DB_POOL_SIZE = 4
 LINK = "Complaint Link"
 EXPERT = "expert"

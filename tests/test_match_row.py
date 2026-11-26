@@ -39,7 +39,7 @@ TEST_DATABASE_URL = os.getenv("TEST_DATABASE_URL")
 TEST_DB_POOL_SIZE = 3
 
 DROP_TABLES = (
-    "DROP TABLE IF EXISTS reading_lookups, readings, tool_costs, match_checks, matches, job_steps, jobs, runs, "
+    "DROP TABLE IF EXISTS spending_reservations, spending_limits, reading_lookups, readings, tool_costs, match_checks, matches, job_steps, jobs, runs, "
     "ocr_texts, extracts CASCADE"
 )
 
@@ -282,11 +282,13 @@ class FakeEngine:
 class RecordedSteps:
     """Stands in for StepRecorder, keeps every call in order."""
 
+    last_failed = False
+
     def __init__(self):
         self.steps = []
 
     def record(self, step: str, status: str, started_at, duration_ms: int, cost: float, detail: str,
-               meta: dict | None = None) -> None:
+               meta: dict | None = None, reservation=None) -> None:
         self.steps.append({
             "step": step, "status": status, "started_at": started_at, "duration_ms": duration_ms,
             "cost": cost, "detail": detail, "meta": meta,
@@ -323,7 +325,7 @@ class MatchRowTestCase(unittest.TestCase):
         patcher.start()
         self.addCleanup(patcher.stop)
 
-    def fake_text(self, pool, mistral, row_index, url, steps=None):
+    def fake_text(self, pool, mistral, row_index, url, steps=None, month=None):
         self.text_calls.append(url)
         self.text_args.append((pool, mistral, row_index, url))
         if self.record_text_step and steps is not None:

@@ -94,6 +94,31 @@ CREATE TABLE IF NOT EXISTS match_checks (
 
 CREATE INDEX IF NOT EXISTS match_checks_version_seed_idx ON match_checks (version, seed);
 
+-- The two monthly amounts every paid command checks. One row only. The defaults from config.py are
+-- stored here by apply_schema when the table is empty; applying the schema never changes the row.
+CREATE TABLE IF NOT EXISTS spending_limits (
+    id int PRIMARY KEY CHECK (id = 1),
+    alert_usd numeric NOT NULL,
+    stop_usd numeric NOT NULL,
+    changed_at timestamptz NOT NULL DEFAULT now()
+);
+
+-- Money held for paid calls that have started but not recorded their cost yet. One row per call,
+-- written and settled under the spending_limits row lock, so two commands cannot both take the
+-- last affordable dollars. An unresolved row means a cost could not be written: no new paid work
+-- until `db_tool.py limits --clear-unresolved` counts it and releases it. An expired row belongs
+-- to a process that died and is ignored.
+CREATE TABLE IF NOT EXISTS spending_reservations (
+    id bigserial PRIMARY KEY,
+    amount numeric NOT NULL,
+    note text NOT NULL DEFAULT '',
+    created_at timestamptz NOT NULL DEFAULT now(),
+    expires_at timestamptz NOT NULL,
+    unresolved boolean NOT NULL DEFAULT false
+);
+
+CREATE INDEX IF NOT EXISTS spending_reservations_expires_idx ON spending_reservations (expires_at);
+
 -- Paid calls outside a run (matchmaker tests and checks), failed ones too, so no spending is hidden.
 CREATE TABLE IF NOT EXISTS tool_costs (
     id bigserial PRIMARY KEY,
@@ -249,7 +274,7 @@ CREATE INDEX IF NOT EXISTS smartlead_emails_campaign_id_idx ON smartlead_emails 
 -- and no view hands out output_rows or input_row as a whole.
 -- The views are dropped before creation because a new column (live, state, in_progress) cannot
 -- be added with CREATE OR REPLACE VIEW. They hold no data, so this is safe to run again.
-DROP VIEW IF EXISTS v_job_experts, v_spend, v_steps, v_runs, v_jobs, v_run_live CASCADE;
+DROP VIEW IF EXISTS v_month, v_job_experts, v_spend, v_steps, v_runs, v_jobs, v_run_live CASCADE;
 
 -- One row per run and whether its process is alive right now. A live run holds the advisory
 -- run lock on a connection of its own (run_lock.py, class id 482013, object id is the run id).
@@ -457,3 +482,18 @@ WHERE s.cost > 0
 UNION ALL
 SELECT c.created_at, c.cost, c.tool
 FROM tool_costs c;
+
+-- This month's spending against the two amounts. The defaults are not written here: apply_schema
+-- stores them as the one row of spending_limits, so config.py is the only place they live.
+CREATE OR REPLACE VIEW v_month AS
+SELECT
+    (date_trunc('month', now() AT TIME ZONE 'UTC'))::date AS month,
+    (
+        SELECT coalesce(sum(cost), 0)
+        FROM v_spend
+        WHERE spent_at >= (date_trunc('month', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC')
+    ) AS spent,
+    l.alert_usd AS alert,
+    l.stop_usd AS stop
+FROM spending_limits l
+WHERE l.id = 1;

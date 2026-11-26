@@ -25,7 +25,7 @@ DASHBOARD_FILES = {"now.json", "run.json", "complaint.json", "trends.json"}
 
 PROVISIONED_UID = "enrichment"
 
-VIEWS = {"v_runs", "v_jobs", "v_steps", "v_spend", "v_job_experts"}
+VIEWS = {"v_runs", "v_jobs", "v_steps", "v_spend", "v_job_experts", "v_month"}
 
 PINNED_IMAGE = "grafana/grafana:13.2.6"
 
@@ -33,7 +33,7 @@ TEST_DATABASE_URL = os.getenv("TEST_DATABASE_URL")
 
 TEST_DB_POOL_SIZE = 2
 
-DROP_TABLES = "DROP TABLE IF EXISTS tool_costs, job_steps, jobs, runs, ocr_texts, extracts CASCADE"
+DROP_TABLES = "DROP TABLE IF EXISTS spending_reservations, spending_limits, tool_costs, job_steps, jobs, runs, ocr_texts, extracts CASCADE"
 
 PASSWORD_LINE = re.compile(r"(?i)\bpassword\s*:\s*(\S.*)$")
 

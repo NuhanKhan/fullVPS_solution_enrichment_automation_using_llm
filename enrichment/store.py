@@ -4,6 +4,7 @@ import psycopg
 from psycopg.types.json import Jsonb
 from psycopg_pool import ConnectionPool, PoolTimeout
 
+from enrichment.budget import DELETE_RESERVATION_SQL
 from enrichment.email_lookup import name_key
 
 LOAD_EXTRACT_SQL = (
@@ -416,16 +417,26 @@ def save_ocr_text(pool: ConnectionPool, url: str, text: str, cost: float) -> tup
 RECORD_TOOL_COST_SQL = "INSERT INTO tool_costs (tool, cost, ok) VALUES (%s, %s, %s)"
 
 
-def record_tool_cost(pool: ConnectionPool, tool: str, cost: float, ok: bool) -> None:
-    """Remember what a paid call outside a run cost. A failure is only logged: the call is already paid."""
+def record_tool_cost(pool: ConnectionPool, tool: str, cost: float, ok: bool,
+                     reservation: int | None = None) -> tuple[bool | None, str | None]:
+    """Remember what a paid call outside a run cost, and settle its reservation in the same commit.
 
-    if cost <= 0:
-        return
+    Returns (True, None) or (None, "db: ..."). A failed write leaves the reservation held, and the
+    caller marks it unresolved. A call that cost nothing still releases its reservation.
+    """
+
+    if cost <= 0 and not reservation:
+        return (True, None)
     try:
         with pool.connection() as conn:
-            conn.execute(RECORD_TOOL_COST_SQL, (tool, cost, ok))
+            if cost > 0:
+                conn.execute(RECORD_TOOL_COST_SQL, (tool, cost, ok))
+            if reservation:
+                conn.execute(DELETE_RESERVATION_SQL, (reservation,))
     except (psycopg.Error, PoolTimeout) as exc:
         logging.warning(f"db: {tool} cost ${cost:.4f} not recorded: {type(exc).__name__}")
+        return None, f"db: {tool} cost not recorded: {type(exc).__name__}"
+    return (True, None)
 
 
 def save_check_pairs(pool: ConnectionPool, pairs: list[dict], version: str,

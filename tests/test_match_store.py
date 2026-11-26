@@ -12,7 +12,7 @@ TEST_DB_POOL_SIZE = 2
 BAD_DB_URL = "postgresql://nobody:nothing@127.0.0.1:1/nothing"  # port 1 is never open
 BAD_DB_TIMEOUT = 0.5  # seconds to wait before the pool gives up
 
-DROP_TABLES = "DROP TABLE IF EXISTS matches, job_steps, jobs, runs, ocr_texts, extracts CASCADE"
+DROP_TABLES = "DROP TABLE IF EXISTS spending_reservations, spending_limits, matches, job_steps, jobs, runs, ocr_texts, extracts CASCADE"
 
 URL = "https://example.com/a.pdf"
 VERSION = "abc123def456"

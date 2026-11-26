@@ -2,7 +2,12 @@ import logging
 import time
 
 from enrichment.ask_experts import experts_to_ask
-from enrichment.config import COMPLAINT_LINK_COLUMN, MATCH_FROM_READING
+from enrichment.budget import MonthBudget
+from enrichment.config import (
+    COMPLAINT_LINK_COLUMN,
+    ESTIMATED_COST_PER_READING,
+    MATCH_FROM_READING,
+)
 from enrichment.email_lookup import fill_missing_emails, known_from_saved, name_key
 from enrichment.format_output import build_output_rows, format_value
 from enrichment.pipeline import get_text, process_row
@@ -34,12 +39,14 @@ class TextOnce:
     again within the row: the failure is a property of the document, not of the expert.
     """
 
-    def __init__(self, pool, mistral_client, row_index: int, url: str, steps=NO_STEPS):
+    def __init__(self, pool, mistral_client, row_index: int, url: str, steps=NO_STEPS,
+                 month: MonthBudget | None = None):
         self.pool = pool
         self.mistral_client = mistral_client
         self.row_index = row_index
         self.url = url
         self.steps = steps
+        self.month = month
         self.asked = False
         self.result = None
 
@@ -47,7 +54,11 @@ class TextOnce:
         if self.asked:
             return {**self.result, "cost": 0.0}
 
-        self.result = get_text(self.pool, self.mistral_client, self.row_index, self.url, steps=self.steps)
+        self.result = get_text(self.pool, self.mistral_client, self.row_index, self.url,
+                               steps=self.steps, month=self.month)
+        if self.result.get("reservation") and self.month is not None:
+            self.month.settle(self.result["reservation"], recorded=True)
+            self.result["reservation"] = None
         self.asked = True
         return self.result
 
@@ -59,13 +70,26 @@ class ExpertSteps:
         self.steps = steps
         self.expert = expert
 
+    last_failed = False
+
+    @property
+    def budget_stopped(self) -> bool:
+        return getattr(self.steps, "budget_stopped", False)
+
+    @budget_stopped.setter
+    def budget_stopped(self, value: bool) -> None:
+        self.steps.budget_stopped = value
+
     def record(self, step: str, status: str, started_at, duration_ms: int, cost: float = 0.0,
-               detail: str = "", meta: dict | None = None) -> None:
+               detail: str = "", meta: dict | None = None,
+               reservation: int | None = None) -> None:
         if detail:
             marked = f"{self.expert}: {detail}"
         else:
             marked = self.expert
-        self.steps.record(step, status, started_at, duration_ms, cost, marked, meta=meta)
+        self.steps.record(step, status, started_at, duration_ms, cost, marked, meta=meta,
+                          reservation=reservation)
+        self.last_failed = getattr(self.steps, "last_failed", False)
 
 
 def match_detail(predictions: list[dict], unknown: list[str]) -> str:
@@ -180,7 +204,7 @@ def reading_rows(row: dict, reading: dict, source: str | None, extract_error: st
 
 
 def read_complaint(pool, openrouter_client, reader: dict, row_index: int, url: str,
-                   text_source, steps) -> dict:
+                   text_source, steps, month: MonthBudget | None = None) -> dict:
     """A stored reading, or the text then the reader. Never raises for a failed call.
 
     Returns a reading dict with the reading, its source, what the text and the reading cost, the
@@ -204,6 +228,15 @@ def read_complaint(pool, openrouter_client, reader: dict, row_index: int, url: s
         return {"reading": None, "source": pdf_result["source"], "text_cost": text_cost,
                 "read_cost": 0.0, "pdf_result": pdf_result, "error": pdf_result["error"]}
 
+    reservation = None
+    if month is not None:
+        reservation, budget_error = month.reserve(ESTIMATED_COST_PER_READING, "read")
+        if budget_error:
+            if budget_error.startswith("budget:"):
+                steps.budget_stopped = True
+            return {"reading": None, "source": pdf_result["source"], "text_cost": text_cost,
+                    "read_cost": 0.0, "pdf_result": pdf_result, "error": budget_error}
+
     started = time.monotonic()
     started_at = now_utc()
     reading, read_cost, meta, error = read_case(openrouter_client, reader["template"],
@@ -211,7 +244,10 @@ def read_complaint(pool, openrouter_client, reader: dict, row_index: int, url: s
     duration = elapsed_ms(started)
     seconds = time.monotonic() - started
     if error:
-        steps.record("read", "failed", started_at, duration, read_cost, error, meta=meta)
+        steps.record("read", "failed", started_at, duration, read_cost, error, meta=meta,
+                     reservation=reservation)
+        if reservation and steps.last_failed and month is not None:
+            month.settle(reservation, recorded=False)
         return {"reading": None, "source": pdf_result["source"], "text_cost": text_cost,
                 "read_cost": read_cost, "pdf_result": pdf_result, "error": error}
 
@@ -232,12 +268,16 @@ def read_complaint(pool, openrouter_client, reader: dict, row_index: int, url: s
         logging.warning(f"row {row_index}: reading not kept: {save_error}")
 
     attorneys = len(reading.get("attorneys") or [])
-    steps.record("read", "ok", started_at, duration, read_cost, f"{attorneys} attorneys", meta=meta)
+    steps.record("read", "ok", started_at, duration, read_cost, f"{attorneys} attorneys", meta=meta,
+                 reservation=reservation)
+    if reservation and steps.last_failed and month is not None:
+        month.settle(reservation, recorded=False)
     return {"reading": reading, "source": pdf_result["source"], "text_cost": text_cost,
             "read_cost": read_cost, "pdf_result": pdf_result, "error": None}
 
 
-def match_complaint(pool, engine, url: str, reader_summary: str, row_index: int, steps) -> dict:
+def match_complaint(pool, engine, url: str, reader_summary: str, row_index: int, steps,
+                    month: MonthBudget | None = None) -> dict:
     """A stored match, or the engine's answer then the store. Never raises for a failed call.
 
     Returns the entry, its cost, the error, and the raw scores the engine kept.
@@ -252,6 +292,14 @@ def match_complaint(pool, engine, url: str, reader_summary: str, row_index: int,
         steps.record("match", "skipped", started_at, elapsed_ms(started), 0.0, "saved match used")
         return {"entry": stored, "cost": 0.0, "error": None, "raw": stored.get("raw") or {}}
 
+    reservation = None
+    if month is not None:
+        reservation, budget_error = month.reserve(engine.estimated_cost, "match")
+        if budget_error:
+            if budget_error.startswith("budget:"):
+                steps.budget_stopped = True
+            return {"entry": None, "cost": 0.0, "error": budget_error, "raw": {}}
+
     started = time.monotonic()
     started_at = now_utc()
     matches, cost, meta, error = engine.ask({"url": url, "reader_summary": reader_summary})
@@ -259,7 +307,10 @@ def match_complaint(pool, engine, url: str, reader_summary: str, row_index: int,
     seconds = time.monotonic() - started
     raw = meta.get("raw") or {}
     if error:
-        steps.record("match", "failed", started_at, duration, cost, error, meta=meta)
+        steps.record("match", "failed", started_at, duration, cost, error, meta=meta,
+                     reservation=reservation)
+        if reservation and steps.last_failed and month is not None:
+            month.settle(reservation, recorded=False)
         return {"entry": None, "cost": cost, "error": error, "raw": raw}
 
     entry = {
@@ -281,7 +332,9 @@ def match_complaint(pool, engine, url: str, reader_summary: str, row_index: int,
 
     predictions = engine.predictions(entry)
     steps.record("match", "ok", started_at, duration, cost, match_detail(predictions, raw.get("unknown") or []),
-                 meta=meta)
+                 meta=meta, reservation=reservation)
+    if reservation and steps.last_failed and month is not None:
+        month.settle(reservation, recorded=False)
     return {"entry": entry, "cost": cost, "error": None, "raw": raw}
 
 
@@ -309,7 +362,7 @@ def saved_lookups(pool, row_index: int, url: str) -> dict:
 
 def from_reading_rows(pool, openrouter_client, expert: str, prompts: dict | None, row: dict,
                       reading: dict, source: str | None, lookup_enabled: bool, known: dict,
-                      steps) -> tuple[list[dict], float]:
+                      steps, month: MonthBudget | None = None) -> tuple[list[dict], float]:
     """The rows of an expert in MATCH_FROM_READING: the reading's data, its own email lookups.
 
     Nothing is read from or written to extracts. A lookup is remembered in reading_lookups, so an
@@ -331,7 +384,7 @@ def from_reading_rows(pool, openrouter_client, expert: str, prompts: dict | None
         extract, cost, errors = fill_missing_emails(
             openrouter_client, prompts["lookup_system"], prompts["lookup_user"], extract,
             lookup_enabled, prompts["lookup_rule"], known=known, steps=expert_steps,
-            remembered_only=True,
+            remembered_only=True, month=month,
         )
         for lookup_error in errors:
             logging.error(f"row {row_index}: {lookup_error}")
@@ -352,7 +405,7 @@ def from_reading_rows(pool, openrouter_client, expert: str, prompts: dict | None
 
 def process_match_row(pool, mistral_client, openrouter_client, engine, reader, prompts_by_expert,
                       row: dict, lookup_enabled: bool, redo_changed: bool,
-                      steps=NO_STEPS) -> tuple[list[dict], float]:
+                      steps=NO_STEPS, month: MonthBudget | None = None) -> tuple[list[dict], float]:
     """One complaint that nobody sorted: read it, match it, then run the experts that fit.
 
     The text is read once, the email of an attorney is looked up once, and nothing already paid
@@ -364,10 +417,11 @@ def process_match_row(pool, mistral_client, openrouter_client, engine, reader, p
 
     row_index = row["row_index"]
     url = row[COMPLAINT_LINK_COLUMN].strip()
-    text_source = TextOnce(pool, mistral_client, row_index, url, steps)
+    text_source = TextOnce(pool, mistral_client, row_index, url, steps, month=month)
     cost = 0.0
 
-    read = read_complaint(pool, openrouter_client, reader, row_index, url, text_source, steps)
+    read = read_complaint(pool, openrouter_client, reader, row_index, url, text_source, steps,
+                          month=month)
     cost += read["text_cost"] + read["read_cost"]
     if read["error"]:
         logging.error(f"row {row_index}: {read['error']}")
@@ -378,7 +432,8 @@ def process_match_row(pool, mistral_client, openrouter_client, engine, reader, p
 
     reading = read["reading"]
     source = read["source"]
-    match = match_complaint(pool, engine, url, reading.get("summary") or "", row_index, steps)
+    match = match_complaint(pool, engine, url, reading.get("summary") or "", row_index, steps,
+                            month=month)
     cost += match["cost"]
 
     if match["error"]:
@@ -407,7 +462,7 @@ def process_match_row(pool, mistral_client, openrouter_client, engine, reader, p
         if expert in MATCH_FROM_READING:
             expert_rows, expert_cost = from_reading_rows(
                 pool, openrouter_client, expert, prompts, row, reading, source, lookup_enabled,
-                known, steps,
+                known, steps, month=month,
             )
             cost += expert_cost
         elif prompts is None:
@@ -418,7 +473,7 @@ def process_match_row(pool, mistral_client, openrouter_client, engine, reader, p
             expert_rows, expert_cost = process_row(
                 pool, mistral_client, openrouter_client, prompts, expert, row, lookup_enabled,
                 redo_changed, steps=ExpertSteps(steps, expert), text_source=text_source,
-                known_emails=known,
+                known_emails=known, month=month,
             )
             cost += expert_cost
         add_match_columns(expert_rows, ranks[expert], entry["fit"], entry["confidence"], matched,

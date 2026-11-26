@@ -3,8 +3,10 @@ import time
 
 from openai import OpenAI
 
+from enrichment.budget import MonthBudget
 from enrichment.config import (
     EMAIL_LOOKUP_MODEL,
+    ESTIMATED_LOOKUP_COST,
     FIRM_NAME_STOPWORDS,
     GENERIC_EMAIL_PREFIXES,
     LOOKUP_PROVIDER,
@@ -13,7 +15,7 @@ from enrichment.config import (
 from enrichment.llm import chat, parse_json_response
 from enrichment.lookup_rules import DEFAULT_RULE, case_wants_lookup
 from enrichment.prompt_template import fill_template
-from enrichment.steps import NO_STEPS, elapsed_ms, now_utc
+from enrichment.steps import NO_STEPS, NoSteps, elapsed_ms, now_utc
 
 EMAIL_PATTERN = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 WORD = re.compile(r"[a-z0-9]+")
@@ -157,7 +159,8 @@ def lookup_email(client: OpenAI, messages: list[dict]) -> tuple[str | None, floa
 
 def fill_missing_emails(client: OpenAI, system: str, user_template: str, extract: dict,
                         lookup_enabled: bool, rule: dict | None = None, known: dict | None = None,
-                        steps=NO_STEPS, remembered_only: bool = False) -> tuple[dict, float, list[str]]:
+                        steps=NO_STEPS, remembered_only: bool = False,
+                        month: MonthBudget | None = None) -> tuple[dict, float, list[str]]:
     """Look up missing emails. Adds needs_email_search, search_query, email_source and email_check to every attorney.
 
     With lookup_enabled False no call is made, but every attorney is still marked, so the columns stay the same.
@@ -221,6 +224,16 @@ def fill_missing_emails(client: OpenAI, system: str, user_template: str, extract
             attorneys.append(result)
             continue
 
+        reservation = None
+        if month is not None:
+            reservation, budget_error = month.reserve(ESTIMATED_LOOKUP_COST, "email_lookup")
+            if budget_error:
+                errors.append(budget_error)
+                if budget_error.startswith("budget:"):
+                    steps.budget_stopped = True
+                attorneys.append(result)
+                break
+
         result["search_query"] = messages[1]["content"]
         started = time.monotonic()
         started_at = now_utc()
@@ -229,15 +242,21 @@ def fill_missing_emails(client: OpenAI, system: str, user_template: str, extract
         total_cost += cost
         if error:
             errors.append(f"email lookup for {attorney.get('first_name')} {attorney.get('last_name')}: {error}")
-            steps.record("email_lookup", "failed", started_at, duration, cost, error, meta=meta)
+            steps.record("email_lookup", "failed", started_at, duration, cost, error, meta=meta,
+                         reservation=reservation)
         elif email:
             result = merge_email(result, email)
             result["email_source"] = "lookup"
             result["email_check"] = email_check(email, firm)
             steps.record("email_lookup", "ok", started_at, duration, cost,
-                         f"found, {result['email_check']}", meta=meta)
+                         f"found, {result['email_check']}", meta=meta, reservation=reservation)
         else:
-            steps.record("email_lookup", "ok", started_at, duration, cost, "not found", meta=meta)
+            steps.record("email_lookup", "ok", started_at, duration, cost, "not found", meta=meta,
+                         reservation=reservation)
+        if reservation and steps.last_failed and month is not None:
+            month.settle(reservation, recorded=False)
+        if reservation and isinstance(steps, NoSteps) and month is not None:
+            month.settle(reservation, recorded=True)
 
         if not error and known is not None and key is not None:
             known[key] = {

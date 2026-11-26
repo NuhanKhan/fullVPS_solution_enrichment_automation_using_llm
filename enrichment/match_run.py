@@ -8,6 +8,7 @@ from pathlib import Path
 
 from psycopg_pool import ConnectionPool
 
+from enrichment.budget import MonthBudget, check_month
 from enrichment.config import MATCH_APART, MATCH_MISSES_PATTERN
 from enrichment.match_baseline import MIN_SCORE, TOP, predict
 from enrichment.match_eval import evaluate, format_report
@@ -128,7 +129,8 @@ def run_cases(pool: ConnectionPool, engine, sample: list[dict],
     when the database stops the run.
     """
 
-    gate = CostGate(max_cost)
+    month = MonthBudget(pool)
+    gate = CostGate(max_cost, month)
     lock = threading.Lock()
     state = {
         "next": 0,
@@ -181,10 +183,25 @@ def run_cases(pool: ConnectionPool, engine, sample: list[dict],
                     add_dropped(state["dropped"], entry["dropped"] or empty_dropped())
                 continue
 
+            reservation, budget_error = month.reserve(engine.estimated_cost,
+                                                      f"matchmaker {engine.name}")
+            if budget_error:
+                with lock:
+                    state["errors"].append(budget_error)
+                    state["in_flight"] -= 1
+                return
+
             started = time.monotonic()
             matches, cost, meta, error = engine.ask(case)
             seconds = time.monotonic() - started
-            record_tool_cost(pool, f"matchmaker {engine.name}", cost, error is None)
+            _recorded, record_error = record_tool_cost(
+                pool, f"matchmaker {engine.name}", cost, error is None, reservation=reservation,
+            )
+            if record_error:
+                month.settle(reservation, recorded=False)
+                with lock:
+                    state["store_errors"] += 1
+                    state["errors"].append(record_error)
 
             if error:
                 with lock:
@@ -237,6 +254,7 @@ def run_cases(pool: ConnectionPool, engine, sample: list[dict],
         "seconds_per_case": state["seconds"] / called if called else None,
         "dropped": state["dropped"],
         "stopped_early": state["next"] < cases,
+        "stopped_by": gate.stopped_by or month.stopped_by,
         "errors": state["errors"],
         "predictions": state["predictions"],
         "unknown": state["unknown"],
@@ -368,7 +386,10 @@ def format_run_report(ai_result: dict, baseline_result: dict, stats: dict) -> st
     lines.append(f"{len(stats['predictions'])} of {stats['cases']} cases answered; only those are in the rates")
     lines.extend(error_kinds(stats["errors"]))
     if stats["stopped_early"]:
-        lines.append("stopped early at the cost limit")
+        reason = "at the cost limit"
+        if stats.get("stopped_by") == "month":
+            reason = "at the monthly stop amount"
+        lines.append(f"stopped early {reason}")
     return "\n".join(lines)
 
 
@@ -377,6 +398,12 @@ def run_ai_eval(pool: ConnectionPool, engine, profiles: dict,
                 dry_run: bool = False, short_experts: dict | None = None,
                 misses_path: str | None = None) -> tuple[dict | None, str | None]:
     """Dry run or full evaluation with one engine. Returns (result, None) or (None, error)."""
+
+    _, error = check_month(pool, expire_holds=not dry_run)
+    if error:
+        if not dry_run:
+            return None, error
+        logging.warning(f"a real run would stop here: {error}")
 
     if dry_run:
         return dry_run_counts(pool, sample, engine.version, engine.estimated_cost, short_experts)

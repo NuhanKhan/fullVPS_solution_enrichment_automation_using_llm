@@ -21,12 +21,12 @@ TEST_ROLE = "grafana_reader_test"
 FIRST_PASSWORD = "first-reader-password"
 SECOND_PASSWORD = "second-reader-password"
 
-DROP_TABLES = "DROP TABLE IF EXISTS reading_lookups, readings, tool_costs, matches, job_steps, jobs, runs, ocr_texts, extracts CASCADE"
+DROP_TABLES = "DROP TABLE IF EXISTS spending_reservations, spending_limits, reading_lookups, readings, tool_costs, matches, job_steps, jobs, runs, ocr_texts, extracts CASCADE"
 
 TABLES = ["runs", "jobs", "job_steps", "extracts", "ocr_texts", "matches", "readings",
-          "reading_lookups", "tool_costs"]
+          "reading_lookups", "tool_costs", "spending_limits", "spending_reservations"]
 
-VIEWS = ["v_runs", "v_jobs", "v_steps", "v_spend", "v_job_experts"]
+VIEWS = ["v_runs", "v_jobs", "v_steps", "v_spend", "v_job_experts", "v_month"]
 
 ROLE_CONNECTION_LIMIT = 5
 
@@ -104,6 +104,9 @@ class TestGrafanaReader(unittest.TestCase):
         with psycopg.connect(self.reader_url()) as conn:
             for view in VIEWS:
                 rows = conn.execute(f"SELECT * FROM {view}").fetchall()
+                if view == "v_month":
+                    self.assertEqual(len(rows), 1, "v_month holds this month and the limits")
+                    continue
                 self.assertEqual(rows, [], f"{view} should answer with no rows")
 
     def test_reader_can_read_the_new_columns(self):

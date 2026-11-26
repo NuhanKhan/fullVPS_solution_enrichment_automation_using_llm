@@ -7,9 +7,11 @@ import requests
 from mistralai.client import Mistral
 from mistralai.client.errors import SDKError
 
+from enrichment.budget import MonthBudget
 from enrichment.config import (
     DOWNLOAD_TIMEOUT,
     ENOUGH_REAL_PAGES,
+    ESTIMATED_OCR_COST,
     MAX_TEXT_CHARS,
     MIN_REAL_PAGE_SHARE,
     MISTRAL_API_KEY,
@@ -22,7 +24,7 @@ from enrichment.config import (
 from enrichment.native_text import PAGE_END, extract_native_text
 from enrichment.native_text_runner import read_native_text, reader_failed
 from enrichment.page_text import is_real_page
-from enrichment.steps import NO_STEPS, elapsed_ms, now_utc
+from enrichment.steps import NO_STEPS, NoSteps, elapsed_ms, now_utc
 
 # extract_native_text stays importable from here, so callers and tests written for the old
 # layout keep working
@@ -167,14 +169,19 @@ def clean_text(text: str) -> str:
     return text.encode("utf-16-le", "surrogatepass").decode("utf-16-le", "replace")
 
 
-def get_pdf_text(client: Mistral, url: str, steps=NO_STEPS, no_ocr: bool = False) -> dict:
-    """Get text from a PDF URL. Always returns {"text", "source", "error", "cost"}.
+def get_pdf_text(client: Mistral, url: str, steps=NO_STEPS, no_ocr: bool = False,
+                 month: MonthBudget | None = None) -> dict:
+    """Get text from a PDF URL. Always returns {"text", "source", "error", "cost", "reservation"}.
 
     The download step covers the download and the wrapper strip. Every step is recorded when it
     ends, so a killed run still shows the paid work it finished. With no_ocr, a document that only
     OCR could read fails at the ocr: step for free instead of paying, because the claims filter says
     it is unlikely to fit. A native error that is not a scan, such as a timeout, stays a native:
     error as it does today.
+
+    An OCR call reserves its estimate before it starts. The reservation is settled in the same
+    transaction as the ocr step. A caller that records no steps (NoSteps) gets the reservation back
+    and must settle it with the tool cost it writes.
     """
 
     started = time.monotonic()
@@ -182,12 +189,14 @@ def get_pdf_text(client: Mistral, url: str, steps=NO_STEPS, no_ocr: bool = False
     pdf_bytes, error = download_pdf(url)
     if error:
         steps.record("download", "failed", started_at, elapsed_ms(started), 0.0, f"download: {error}")
-        return {"text": "", "source": "", "error": f"download: {error}", "cost": 0.0}
+        return {"text": "", "source": "", "error": f"download: {error}", "cost": 0.0,
+                "reservation": None}
 
     clean_bytes, error = strip_wrapper(pdf_bytes)
     if error:
         steps.record("download", "failed", started_at, elapsed_ms(started), 0.0, f"strip: {error}")
-        return {"text": "", "source": "", "error": f"strip: {error}", "cost": 0.0}
+        return {"text": "", "source": "", "error": f"strip: {error}", "cost": 0.0,
+                "reservation": None}
     size_kb = f"{len(pdf_bytes) / 1024:,.0f} KB"
     steps.record("download", "ok", started_at, elapsed_ms(started), 0.0, size_kb)
 
@@ -196,7 +205,8 @@ def get_pdf_text(client: Mistral, url: str, steps=NO_STEPS, no_ocr: bool = False
     if native_error:
         steps.record("native_text", "failed", started_at, run_ms, 0.0, f"native: {native_error}")
         if not reader_failed(native_error):
-            return {"text": "", "source": "", "error": f"native: {native_error}", "cost": 0.0}
+            return {"text": "", "source": "", "error": f"native: {native_error}", "cost": 0.0,
+                    "reservation": None}
         logging.warning(f"native: {native_error}, reading the PDF as a scan")
     else:
         steps.record("native_text", "ok", started_at, run_ms, 0.0, native_detail(page_count, text, waited_ms))
@@ -206,21 +216,41 @@ def get_pdf_text(client: Mistral, url: str, steps=NO_STEPS, no_ocr: bool = False
     if native_error or needs_ocr(text, page_count):
         if no_ocr:
             steps.record("ocr", "skipped", now_utc(), 0, 0.0, "scan not read")
-            return {"text": "", "source": "", "error": SCAN_NOT_READ_ERROR, "cost": 0.0}
+            return {"text": "", "source": "", "error": SCAN_NOT_READ_ERROR, "cost": 0.0,
+                    "reservation": None}
+        reservation = None
+        if month is not None:
+            reservation, budget_error = month.reserve(ESTIMATED_OCR_COST, "ocr")
+            if budget_error:
+                steps.record("ocr", "failed", now_utc(), 0, 0.0, budget_error)
+                if budget_error.startswith("budget:"):
+                    steps.budget_stopped = True
+                return {"text": "", "source": "", "error": budget_error, "cost": 0.0,
+                        "reservation": None}
         started = time.monotonic()
         started_at = now_utc()
         ocr_text, pages, error = ocr_pdf(client, clean_bytes)
         if error:
             if native_error:
                 error = f"{error} (native: {native_error})"
-            steps.record("ocr", "failed", started_at, elapsed_ms(started), 0.0, f"ocr: {error}")
-            return {"text": "", "source": "", "error": f"ocr: {error}", "cost": 0.0}
+            steps.record("ocr", "failed", started_at, elapsed_ms(started), 0.0, f"ocr: {error}",
+                         reservation=reservation)
+            if reservation and steps.last_failed and month is not None:
+                month.settle(reservation, recorded=False)
+            return {"text": "", "source": "", "error": f"ocr: {error}", "cost": 0.0,
+                    "reservation": reservation if isinstance(steps, NoSteps) else None}
         cost = pages * MISTRAL_OCR_COST_PER_PAGE
         steps.record("ocr", "ok", started_at, elapsed_ms(started), cost,
-                     f"{pages} pages, {len(ocr_text):,} chars")
+                     f"{pages} pages, {len(ocr_text):,} chars", reservation=reservation)
+        if reservation and steps.last_failed and month is not None:
+            month.settle(reservation, recorded=False)
         text = ocr_text
         source = "ocr"
+        if isinstance(steps, NoSteps):
+            return {"text": cap_text(clean_text(text), MAX_TEXT_CHARS), "source": source,
+                    "error": None, "cost": cost, "reservation": reservation}
     else:
         text = text.replace(PAGE_END, "\n")
 
-    return {"text": cap_text(clean_text(text), MAX_TEXT_CHARS), "source": source, "error": None, "cost": cost}
+    return {"text": cap_text(clean_text(text), MAX_TEXT_CHARS), "source": source, "error": None,
+            "cost": cost, "reservation": None}

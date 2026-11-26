@@ -16,7 +16,7 @@ BAD_DB_URL = "postgresql://nobody:nothing@127.0.0.1:1/nothing"  # port 1 is neve
 BAD_DB_TIMEOUT = 1  # seconds to wait before the pool gives up
 
 DROP_TABLES = (
-    "DROP TABLE IF EXISTS smartlead_emails, smartlead_leads, smartlead_progress, "
+    "DROP TABLE IF EXISTS spending_reservations, spending_limits, smartlead_emails, smartlead_leads, smartlead_progress, "
     "smartlead_campaigns, smartlead_categories, reading_lookups, readings, match_checks, matches, "
     "job_steps, jobs, runs, ocr_texts, extracts CASCADE"
 )
@@ -24,7 +24,8 @@ DROP_TABLES = (
 SCHEMA_TABLES = {
     "extracts", "ocr_texts", "matches", "match_checks", "reading_lookups", "readings", "runs",
     "jobs", "job_steps", "smartlead_campaigns", "smartlead_categories", "smartlead_leads",
-    "smartlead_emails", "smartlead_progress", "tool_costs",
+    "smartlead_emails", "smartlead_progress", "tool_costs", "spending_limits",
+    "spending_reservations",
 }
 
 INSERT_STEP_SQL = (
@@ -267,7 +268,8 @@ class TestApplySchema(unittest.TestCase):
         self.assertEqual(tables, [
             "extracts", "job_steps", "jobs", "match_checks", "matches", "ocr_texts",
             "reading_lookups", "readings", "runs", "smartlead_campaigns", "smartlead_categories",
-            "smartlead_emails", "smartlead_leads", "smartlead_progress", "tool_costs",
+            "smartlead_emails", "smartlead_leads", "smartlead_progress", "spending_limits",
+            "spending_reservations", "tool_costs",
         ])
 
 

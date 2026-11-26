@@ -311,8 +311,8 @@ def progress_done(run_id: int, rows: int, cost: float) -> str:
     return f"run {run_id}: {rows} rows, ${cost:.2f}"
 
 
-def progress_stopped(run_id: int, done: int, rows: int) -> str:
-    return f"stopped at cost limit, run {run_id}: {done}/{rows}, resume with --resume {run_id}"
+def progress_stopped(run_id: int, done: int, rows: int, limit: str = "cost limit") -> str:
+    return f"stopped at {limit}, run {run_id}: {done}/{rows}, resume with --resume {run_id}"
 
 
 def progress_error(message: str, run_id: int | None) -> str:

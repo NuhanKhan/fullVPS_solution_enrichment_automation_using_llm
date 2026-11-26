@@ -22,6 +22,7 @@ from openai import OpenAI
 from psycopg_pool import ConnectionPool
 
 from enrichment import board
+from enrichment.budget import MonthBudget, check_month
 from enrichment.config import (
     BOARD_OUTPUT_TAB,
     BOARD_PROGRESS_SECONDS,
@@ -46,11 +47,12 @@ from enrichment.pipeline import (
     load_prompts,
     open_sheet,
     plan_rows,
+    remaining_paid_work,
     resume_details,
     select_rows,
 )
 from enrichment.run_lock import acquire_run_lock, release_run_lock
-from enrichment.run_plan import count_statuses, estimate_cost
+from enrichment.run_plan import count_statuses, estimate_cost, paid_rows
 from enrichment.runner import CostGate, run_workers
 from enrichment.sheets import (
     get_sheet_links,
@@ -216,8 +218,11 @@ def finish_file(pool: ConnectionPool, service: Resource, run_id: int, sheet_id: 
     cost = float(progress["cost"])
 
     if summary["stopped_early"]:
-        write_cell(row_index, columns["progress"], board.progress_stopped(run_id, done, total))
-        logging.warning(f"board: row {row_index}: stopped at the cost limit, run {run_id}")
+        limit = "cost limit"
+        if summary.get("stopped_by") == "month":
+            limit = "monthly limit"
+        write_cell(row_index, columns["progress"], board.progress_stopped(run_id, done, total, limit))
+        logging.warning(f"board: row {row_index}: stopped at the {limit}, run {run_id}")
         return {"row_index": row_index, "status": "stopped", "run_id": run_id,
                 "rows": done, "cost_usd": cost, "error": None, "board": True}
 
@@ -275,6 +280,15 @@ def run_file(pool: ConnectionPool, service: Resource, mistral_client: Mistral,
         logging.warning(f"board: row {row_index}: {message}")
         return {"row_index": row_index, "status": "prompt_changed", "run_id": None,
                 "rows": 0, "cost_usd": 0.0, "error": None}
+
+    if paid_rows(counts, prompt_change) > 0:
+        _, month_error = check_month(pool)
+        if month_error:
+            if gate.month is not None:
+                gate.month.mark_stopped("month", month_error)
+            logging.warning(f"board: row {row_index}: {month_error}")
+            return {"row_index": row_index, "status": "stopped", "run_id": None,
+                    "rows": 0, "cost_usd": 0.0, "error": None}
 
     write_cell(row_index, columns["status"], BOARD_STATUS_RUNNING)
     write_cell(row_index, columns["progress"], board.progress_starting())
@@ -363,6 +377,16 @@ def resume_board_run(pool: ConnectionPool, service: Resource, mistral_client: Mi
         prompts, error = load_prompts(run["expert"])
         if error:
             return (None, error)
+        paid, error = remaining_paid_work(pool, run_id, run["expert"], prompts,
+                                          details["lookup_enabled"], details["prompt_change"])
+        if error:
+            return (None, error)
+        _, month_error = check_month(pool)
+        if month_error:
+            if paid:
+                return (None, month_error)
+            logging.warning(f"{month_error}; every remaining row is cached, so this resume makes "
+                            "no paid calls")
 
     owns_lock = lock_connection is None
     if owns_lock:
@@ -601,6 +625,10 @@ def run_board(pool: ConnectionPool, board_service: Resource, file_services: list
     logging.info(f"board {sheet_id}, tab {tab!r}: {len(runnable)} files to run, "
                  f"{len(skipped)} rows skipped, {len(not_chosen)} rows not chosen")
 
+    _, month_error = check_month(pool, expire_holds=not dry_run)
+    if month_error:
+        logging.warning(f"{month_error}; each file is checked again before it starts")
+
     if dry_run:
         return dry_run_board(pool, file_services, runnable, skipped, lookup_enabled, prompt_change,
                              len(not_chosen))
@@ -637,7 +665,7 @@ def run_board(pool: ConnectionPool, board_service: Resource, file_services: list
             return (None, f"board: write header: {error}")
     columns = board_columns(headers)
 
-    gate = CostGate(max_cost)
+    gate = CostGate(max_cost, MonthBudget(pool))
     results = []
     results_lock = threading.Lock()
     start = {"index": 0, "left": 0}
@@ -700,9 +728,10 @@ def run_board(pool: ConnectionPool, board_service: Resource, file_services: list
         "left_not_started": start["left"],
         "rows": counts["rows"],
         "cost_usd": round(cost, 4),
+        "stopped_by": gate.stopped_by,
     }
     logging.info(f"board: {counts['done']} files done, {counts['errors']} errors, "
-                 f"{counts['stopped']} stopped at the cost limit, "
+                 f"{counts['stopped']} stopped at a limit, "
                  f"{counts['prompt_changed']} left NOT STARTED by prompt, "
                  f"{len(skipped)} rows skipped, {len(not_chosen)} rows not chosen, "
                  f"{start['left']} files not started, "

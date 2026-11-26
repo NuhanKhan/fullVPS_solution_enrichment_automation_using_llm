@@ -35,6 +35,11 @@ REQUEUE_WORKING_SQL = (
     "WHERE run_id = %s AND status = 'working'"
 )
 
+REQUEUE_JOB_SQL = (
+    "UPDATE jobs SET status = 'queued', started_at = NULL, cost = cost + %s "
+    "WHERE id = %s AND status = 'working'"
+)
+
 RUN_PROGRESS_SQL = (
     "SELECT status, count(*), coalesce(sum(cost), 0) "
     "FROM jobs "
@@ -49,6 +54,11 @@ SET_RUN_OUTPUT_TAB_SQL = "UPDATE runs SET output_tab = %s WHERE id = %s"
 GET_RUN_SQL = (
     "SELECT id, sheet_id, input_tab, output_tab, expert, settings, status "
     "FROM runs WHERE id = %s"
+)
+
+QUEUED_JOBS_SQL = (
+    "SELECT input_row FROM jobs WHERE run_id = %s AND status IN ('queued', 'working') "
+    "ORDER BY row_index"
 )
 
 RUN_OUTPUT_SQL = "SELECT output_rows FROM jobs WHERE run_id = %s ORDER BY row_index"
@@ -173,6 +183,17 @@ def requeue_working(pool: ConnectionPool, run_id: int) -> tuple[int | None, str 
     return count, None
 
 
+def requeue_job(pool: ConnectionPool, job_id: int, cost: float = 0.0) -> tuple[bool | None, str | None]:
+    """Put one claimed job back in the queue and keep the cost it already paid for."""
+
+    try:
+        with pool.connection() as conn:
+            conn.execute(REQUEUE_JOB_SQL, (cost, job_id))
+    except psycopg.Error as exc:
+        return None, f"db: requeue job: {exc}"
+    return True, None
+
+
 def run_progress(pool: ConnectionPool, run_id: int) -> tuple[dict | None, str | None]:
     progress = {"queued": 0, "working": 0, "done": 0, "cost": 0.0}
     try:
@@ -229,6 +250,17 @@ def get_run(pool: ConnectionPool, run_id: int) -> tuple[dict | None, str | None]
         "status": row[6],
     }
     return run, None
+
+
+def queued_jobs(pool: ConnectionPool, run_id: int) -> tuple[list[dict] | None, str | None]:
+    """The input rows of the jobs still queued or working, in row order."""
+
+    try:
+        with pool.connection() as conn:
+            rows = conn.execute(QUEUED_JOBS_SQL, (run_id,)).fetchall()
+    except psycopg.Error as exc:
+        return None, f"db: queued jobs: {exc}"
+    return [row[0] for row in rows], None
 
 
 def run_output(pool: ConnectionPool, run_id: int) -> tuple[list[dict] | None, str | None]:

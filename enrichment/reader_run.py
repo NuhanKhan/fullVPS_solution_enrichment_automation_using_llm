@@ -9,6 +9,7 @@ from openai import OpenAI
 from psycopg_pool import ConnectionPool
 
 from enrichment.answer_key import load_answer_key
+from enrichment.budget import MonthBudget, check_month
 from enrichment.config import ESTIMATED_COST_PER_READING, JEV_MODEL
 from enrichment.jev_match import jev_version, load_jev_question
 from enrichment.match_run import error_kinds
@@ -114,7 +115,8 @@ def run_reads(pool: ConnectionPool, mistral_client: Mistral, openrouter_client: 
     the database itself stops the read.
     """
 
-    gate = CostGate(max_cost)
+    month = MonthBudget(pool)
+    gate = CostGate(max_cost, month)
     lock = threading.Lock()
     state = {
         "next": 0,
@@ -159,8 +161,15 @@ def run_reads(pool: ConnectionPool, mistral_client: Mistral, openrouter_client: 
                     state["in_flight"] -= 1
                 continue
 
-            pdf = get_text(pool, mistral_client, index + 1, case["url"])
-            record_tool_cost(pool, "reader ocr", pdf["cost"], pdf["error"] is None)
+            pdf = get_text(pool, mistral_client, index + 1, case["url"], month=month)
+            _recorded, record_error = record_tool_cost(
+                pool, "reader ocr", pdf["cost"], pdf["error"] is None,
+                reservation=pdf.get("reservation"),
+            )
+            if record_error:
+                month.settle(pdf.get("reservation"), recorded=False)
+                with lock:
+                    state["errors"].append(record_error)
             if pdf["error"]:
                 with lock:
                     state["failures"] += 1
@@ -170,11 +179,34 @@ def run_reads(pool: ConnectionPool, mistral_client: Mistral, openrouter_client: 
                     state["errors"].append(pdf["error"])
                 gate.add(pdf["cost"])
                 continue
+            if month.stopped:
+                with lock:
+                    state["processed"] += 1
+                    state["in_flight"] -= 1
+                    state["spent"] += pdf["cost"]
+                gate.add(pdf["cost"])
+                return
+
+            reservation, budget_error = month.reserve(ESTIMATED_COST_PER_READING, "reader")
+            if budget_error:
+                with lock:
+                    state["processed"] += 1
+                    state["in_flight"] -= 1
+                    state["spent"] += pdf["cost"]
+                    state["errors"].append(budget_error)
+                gate.add(pdf["cost"])
+                return
 
             started = time.monotonic()
             reading, cost, meta, error = read_case(openrouter_client, template, pdf["text"])
             seconds = time.monotonic() - started
-            record_tool_cost(pool, "reader", cost, error is None)
+            _recorded, record_error = record_tool_cost(
+                pool, "reader", cost, error is None, reservation=reservation,
+            )
+            if record_error:
+                month.settle(reservation, recorded=False)
+                with lock:
+                    state["errors"].append(record_error)
 
             if error:
                 with lock:
@@ -214,6 +246,7 @@ def run_reads(pool: ConnectionPool, mistral_client: Mistral, openrouter_client: 
         "cost": round(state["spent"], 6),
         "seconds": round(state["seconds"], 3),
         "stopped_early": state["next"] < len(cases),
+        "stopped_by": gate.stopped_by or month.stopped_by,
         "errors": state["errors"],
     }, None
 
@@ -230,7 +263,10 @@ def format_run_report(stats: dict) -> str:
     for line in error_kinds([error_kind(error) for error in stats["errors"]]):
         lines.append(f"read: {line}")
     if stats["stopped_early"]:
-        lines.append("read: stopped early at the cost limit, run again to continue")
+        reason = "at the cost limit"
+        if stats.get("stopped_by") == "month":
+            reason = "at the monthly stop amount"
+        lines.append(f"read: stopped early {reason}, run again to continue")
     return "\n".join(lines)
 
 
@@ -244,6 +280,13 @@ def log_dry_run(summary: dict) -> None:
 def run_read(pool: ConnectionPool, mistral_client: Mistral, openrouter_client: OpenAI,
              profiles: dict, args) -> int:
     """Pick the sample, read what is not stored yet, then report. Returns the exit status."""
+
+    _, error = check_month(pool, expire_holds=not args.dry_run)
+    if error:
+        if not args.dry_run:
+            logging.error(error)
+            return 1
+        logging.warning(f"a real run would stop here: {error}")
 
     template, error = load_reader_prompt()
     if error:

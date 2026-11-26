@@ -28,7 +28,7 @@ TEST_DATABASE_URL = os.getenv("TEST_DATABASE_URL")
 
 TEST_DB_POOL_SIZE = 16
 
-DROP_TABLES = "DROP TABLE IF EXISTS job_steps, jobs, runs, ocr_texts, extracts CASCADE"
+DROP_TABLES = "DROP TABLE IF EXISTS spending_reservations, spending_limits, job_steps, jobs, runs, ocr_texts, extracts CASCADE"
 
 LINK = "Complaint Link"
 EXPERT = "expert-a"
@@ -156,7 +156,7 @@ class FakeOpenRouter:
         return self.chat.completions.calls
 
 
-def native_text(client, url: str, steps=None, no_ocr: bool = False) -> dict:
+def native_text(client, url: str, steps=None, no_ocr: bool = False, month=None) -> dict:
     return {"text": f"complaint text {url}", "source": "native", "error": None, "cost": NATIVE_TEXT_COST}
 
 
@@ -330,7 +330,7 @@ class TestRunWorkers(RunWorkersTestCase):
     def test_ocr_text_is_saved_before_the_extract_call(self):
         rows = make_rows(1)
 
-        def ocr_text(client, url: str, steps=None, no_ocr: bool = False) -> dict:
+        def ocr_text(client, url: str, steps=None, no_ocr: bool = False, month=None) -> dict:
             return {"text": "scanned page text", "source": "ocr", "error": None, "cost": 0.02}
 
         with patch("enrichment.pipeline.get_pdf_text", side_effect=ocr_text):
@@ -466,7 +466,7 @@ class TestRunWorkers(RunWorkersTestCase):
         self.assertEqual(summary["failed"], 1)
 
     def test_job_error_holds_the_download_error(self):
-        def download_failed(client, url: str, steps=None, no_ocr: bool = False) -> dict:
+        def download_failed(client, url: str, steps=None, no_ocr: bool = False, month=None) -> dict:
             return {"text": "", "source": "", "error": "download: 404 Not Found", "cost": 0.0}
 
         with patch("enrichment.pipeline.get_pdf_text", side_effect=download_failed):
@@ -701,7 +701,7 @@ class TestRowWorkerFactory(RunWorkersTestCase):
         run_id = self.make_run(rows)
         made = []
 
-        def make_row_worker():
+        def make_row_worker(month):
             made.append(threading.get_ident())
             return lambda input_row, steps: ([{"row_index": input_row["row_index"]}], 0.0)
 
@@ -721,7 +721,7 @@ class TestRowWorkerFactory(RunWorkersTestCase):
         run_id = self.make_run(rows)
         seen = []
 
-        def make_row_worker():
+        def make_row_worker(month):
             def row_worker(input_row, steps):
                 seen.append((input_row, steps))
                 return ([{"row_index": input_row["row_index"]}], 0.0)
@@ -745,7 +745,7 @@ class TestRowWorkerFactory(RunWorkersTestCase):
         rows = make_rows(3)
         run_id = self.make_run(rows)
 
-        def make_row_worker():
+        def make_row_worker(month):
             raise RuntimeError("cannot build the row worker")
 
         with self.assertLogs(level="ERROR") as captured:
@@ -765,7 +765,7 @@ class TestRowWorkerFactory(RunWorkersTestCase):
         rows = make_rows(1)
         run_id = self.make_run(rows)
 
-        def make_row_worker():
+        def make_row_worker(month):
             def row_worker(input_row, steps):
                 return ([
                     {"row_index": input_row["row_index"], "download_error": "", "extract_error": ""},
@@ -790,7 +790,7 @@ class TestRowWorkerFactory(RunWorkersTestCase):
         rows = make_rows(3)
         run_id = self.make_run(rows)
 
-        def make_row_worker():
+        def make_row_worker(month):
             def row_worker(input_row, steps):
                 steps.record("read", "ok", now_utc(), 5, 0.3, "")
                 steps.record("match", "ok", now_utc(), 5, 0.2, "")
@@ -813,7 +813,7 @@ class TestRowWorkerFactory(RunWorkersTestCase):
         rows = make_rows(2)
         run_id = self.make_run(rows)
 
-        def make_row_worker():
+        def make_row_worker(month):
             def row_worker(input_row, steps):
                 steps.record("read", "ok", now_utc(), 5, 0.3, "")
                 if input_row["row_index"] == 3:
@@ -834,7 +834,7 @@ class TestRowWorkerFactory(RunWorkersTestCase):
         rows = make_rows(4)
         run_id = self.make_run(rows)
 
-        def make_row_worker():
+        def make_row_worker(month):
             return lambda input_row, steps: ([{"row_index": input_row["row_index"]}], 0.5)
 
         summary, error = run_workers(

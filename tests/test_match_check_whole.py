@@ -13,7 +13,7 @@ from enrichment.store import load_check_pairs, save_extract, save_match, save_oc
 
 TEST_DATABASE_URL = os.getenv("TEST_DATABASE_URL")
 
-DROP_TABLES = "DROP TABLE IF EXISTS tool_costs, match_checks, matches, job_steps, jobs, runs, ocr_texts, extracts CASCADE"
+DROP_TABLES = "DROP TABLE IF EXISTS spending_reservations, spending_limits, tool_costs, match_checks, matches, job_steps, jobs, runs, ocr_texts, extracts CASCADE"
 
 JUDGE = "expert-judge"      # judged every case, so every case is in the sample
 STRONG = "expert-strong"
