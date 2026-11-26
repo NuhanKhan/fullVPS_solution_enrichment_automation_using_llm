@@ -14,7 +14,7 @@ TEST_DB_POOL_SIZE = 2
 BAD_DB_URL = "postgresql://nobody:nothing@127.0.0.1:1/nothing"  # port 1 is never open
 BAD_DB_TIMEOUT = 0.5  # seconds to wait before the pool gives up
 
-DROP_TABLES = "DROP TABLE IF EXISTS job_steps, jobs, runs, ocr_texts, extracts CASCADE"
+DROP_TABLES = "DROP TABLE IF EXISTS spending_reservations, spending_limits, job_steps, jobs, runs, ocr_texts, extracts CASCADE"
 
 STARTED_AT = datetime(2026, 11, 24, 9, 30, 0, tzinfo=UTC)
 LONG_DETAIL_CHARS = 200

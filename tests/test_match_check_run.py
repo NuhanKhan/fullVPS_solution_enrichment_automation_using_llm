@@ -34,7 +34,7 @@ TEST_DATABASE_URL = os.getenv("TEST_DATABASE_URL")
 TEST_DB_POOL_SIZE = 2
 
 DROP_TABLES = (
-    "DROP TABLE IF EXISTS tool_costs, match_checks, matches, job_steps, jobs, runs, ocr_texts, extracts CASCADE"
+    "DROP TABLE IF EXISTS spending_reservations, spending_limits, tool_costs, match_checks, matches, job_steps, jobs, runs, ocr_texts, extracts CASCADE"
 )
 
 URL_A = "https://example.com/a.pdf"

@@ -151,6 +151,18 @@ EXTRACT_PROVIDER_NAMES = ("CoreWeave", "InferenceNet", "OpenInference")
 LOOKUP_PROVIDER = {"only": ["perplexity"], "zdr": True, "data_collection": "deny"}
 LOOKUP_PROVIDER_NAMES = ("Perplexity",)
 
+# The two monthly amounts every paid command checks against. The stop amount starts no new paid
+# work in any command; the alert amount only writes a warning. A stored row in spending_limits wins
+# over these, so they can be changed with db_tool.py limits without a new deploy.
+MONTHLY_ALERT_USD = 1600.0
+MONTHLY_STOP_USD = 2000.0
+# A reservation left by a killed process is ignored after this many seconds, so a resume can go on.
+BUDGET_RESERVATION_SECONDS = 900
+# What one paid call reserves before it starts. The actual bill is recorded when the call ends, so
+# a call that costs more than this still counts in full and blocks the next admission.
+ESTIMATED_OCR_COST = 0.05  # a scan, measured at about $0.050 per row over 258 rows
+ESTIMATED_LOOKUP_COST = 0.005  # not measured; a Perplexity sonar answer is a few tenths of a cent
+
 # Database
 DB_POOL_SIZE = 12
 WORKERS = 10  # parallel row workers; each one waits on HTTP most of the time

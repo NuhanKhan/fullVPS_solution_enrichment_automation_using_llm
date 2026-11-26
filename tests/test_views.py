@@ -15,7 +15,7 @@ TEST_DATABASE_URL = os.getenv("TEST_DATABASE_URL")
 
 TEST_DB_POOL_SIZE = 2
 
-DROP_TABLES = "DROP TABLE IF EXISTS tool_costs, job_steps, jobs, runs, ocr_texts, extracts CASCADE"
+DROP_TABLES = "DROP TABLE IF EXISTS spending_reservations, spending_limits, tool_costs, job_steps, jobs, runs, ocr_texts, extracts CASCADE"
 
 VIEWS = ["v_runs", "v_jobs", "v_steps", "v_job_experts"]
 

@@ -9,7 +9,14 @@ from openai import OpenAI
 from psycopg_pool import ConnectionPool
 
 from enrichment import pipeline
-from enrichment.job_queue import claim_job, finish_job, finish_run, run_progress
+from enrichment.budget import MonthBudget
+from enrichment.job_queue import (
+    claim_job,
+    finish_job,
+    finish_run,
+    requeue_job,
+    run_progress,
+)
 from enrichment.run_lock import acquire_run_lock, release_run_lock
 from enrichment.steps import StepRecorder
 
@@ -17,16 +24,20 @@ PROGRESS_EVERY_JOBS = 25
 
 
 class CostGate:
-    """A dollars total and its limit, shared by the runs of one job board.
+    """A dollars total and its limits, shared by the runs of one job board.
 
     A board uses one gate for all its files, so the --max-cost total is the whole board's.
-    run_workers makes its own gate when none is passed, which is the single run case.
+    run_workers makes its own gate when none is passed, which is the single run case. The month
+    is checked beside the command's own limit, and `stopped_by` says which one stopped the work:
+    None, "max_cost", "month" or "database" when the month could not be read.
     """
 
-    def __init__(self, max_cost: float | None):
+    def __init__(self, max_cost: float | None, month: MonthBudget | None = None):
         self.max_cost = max_cost
+        self.month = month
         self.spent = 0.0
-        self.lock = threading.Lock()
+        self.lock = threading.RLock()
+        self.stopped_by = None
 
     def total(self) -> float:
         with self.lock:
@@ -37,7 +48,24 @@ class CostGate:
             self.spent += cost
 
     def reached(self, projected: float) -> bool:
-        return self.max_cost is not None and projected >= self.max_cost
+        """True when projected dollars pass the command's limit or the month has stopped paying.
+
+        The month is enforced at each paid call, not here: a cached row makes no paid call and is
+        still written at the stop amount. Once a paid call was refused, `month.stopped` is set and
+        the workers claim no more jobs.
+        """
+
+        with self.lock:
+            if self.max_cost is not None and projected >= self.max_cost:
+                if self.stopped_by is None:
+                    self.stopped_by = "max_cost"
+                return True
+            if self.month is None or not self.month.stopped:
+                return False
+            reason = self.month.stopped_by or "month"
+            if self.stopped_by is None:
+                self.stopped_by = reason
+            return True
 
 
 def run_workers(pool: ConnectionPool, mistral_client: Mistral, openrouter_client: OpenAI, prompts: dict,
@@ -85,7 +113,9 @@ def run_workers(pool: ConnectionPool, mistral_client: Mistral, openrouter_client
         done_before = progress["done"]
         total_jobs = progress["queued"] + progress["working"] + progress["done"]
         if gate is None:
-            gate = CostGate(max_cost)
+            gate = CostGate(max_cost, MonthBudget(pool))
+        elif gate.month is None:
+            gate.month = MonthBudget(pool)
 
         lock = threading.Lock()
         state = {"spent": 0.0, "processed": 0, "failed": 0, "warnings": 0, "in_flight": 0}
@@ -134,6 +164,7 @@ def run_workers(pool: ConnectionPool, mistral_client: Mistral, openrouter_client
             return pipeline.process_row(
                 pool, mistral_client, openrouter_client, prompts, expert,
                 input_row, lookup_enabled, redo_changed, steps=steps, no_ocr=no_ocr,
+                month=gate.month,
             )
 
         def worker() -> None:
@@ -141,7 +172,7 @@ def run_workers(pool: ConnectionPool, mistral_client: Mistral, openrouter_client
                 row_worker = default_row_worker
             else:
                 try:
-                    row_worker = make_row_worker()
+                    row_worker = make_row_worker(gate.month)
                 except Exception:
                     logging.exception(f"run {run_id}: the row worker could not be made, this worker stops")
                     return
@@ -180,8 +211,21 @@ def run_workers(pool: ConnectionPool, mistral_client: Mistral, openrouter_client
                     report_progress(processed, spent)
                     continue
 
-                _, finish_error = finish_job(pool, job["id"], output_rows, cost,
-                                             pipeline.row_error(output_rows))
+                error = pipeline.row_error(output_rows)
+                if getattr(recorder, "budget_stopped", False):
+                    # A paid call of this job was refused by the month. The work already paid for
+                    # is saved (OCR text, extract, reading or match), so a resume continues the
+                    # job without paying for it again.
+                    _, requeue_error = requeue_job(pool, job["id"], recorder.spent)
+                    if requeue_error:
+                        logging.error(f"row {row_index}: {requeue_error}")
+                    gate.add(recorder.spent)
+                    with lock:
+                        state["spent"] += recorder.spent
+                        state["in_flight"] -= 1
+                    return
+
+                _, finish_error = finish_job(pool, job["id"], output_rows, cost, error)
                 if finish_error:
                     logging.error(f"row {row_index}: {finish_error}")
                 processed, spent = count_output(output_rows, cost)
@@ -202,6 +246,18 @@ def run_workers(pool: ConnectionPool, mistral_client: Mistral, openrouter_client
         if error:
             return (None, error)
 
+        stopped_by = gate.stopped_by
+        if stopped_by is None and gate.month is not None and gate.month.stopped:
+            stopped_by = gate.month.stopped_by
+        if stopped_by == "month":
+            stop = gate.month.stop if gate.month is not None and gate.month.stop is not None else 0.0
+            logging.warning(f"run {run_id}: monthly stop amount of ${stop:.2f} reached, continue "
+                            f"with --resume {run_id} after the limit is raised or in a new month")
+        elif stopped_by == "database":
+            reason = gate.month.error if gate.month is not None else "unknown"
+            logging.error(f"run {run_id}: the month's spending could not be settled, nothing more "
+                          f"was started: {reason}")
+
         if errors:
             return (None, errors[0])
 
@@ -212,6 +268,7 @@ def run_workers(pool: ConnectionPool, mistral_client: Mistral, openrouter_client
             "warnings": state["warnings"],
             "cost_usd": round(state["spent"], 4),
             "stopped_early": remaining > 0,
+            "stopped_by": stopped_by,
             "jobs_left": remaining,
         }
         return (summary, None)

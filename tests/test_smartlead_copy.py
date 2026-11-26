@@ -23,7 +23,7 @@ TEST_DATABASE_URL = os.getenv("TEST_DATABASE_URL")
 TEST_DB_POOL_SIZE = 2
 
 DROP_TABLES = (
-    "DROP TABLE IF EXISTS smartlead_emails, smartlead_leads, smartlead_progress, "
+    "DROP TABLE IF EXISTS spending_reservations, spending_limits, smartlead_emails, smartlead_leads, smartlead_progress, "
     "smartlead_campaigns, smartlead_categories, job_steps, jobs, runs, ocr_texts, extracts CASCADE"
 )
 

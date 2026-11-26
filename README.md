@@ -46,6 +46,8 @@ uv run python db_tool.py init    # create the five tables; safe to run again
 
 `db_tool.py init` reads `DATABASE_URL` from `.env` and applies `enrichment/schema.sql`. `docker-compose.yml` takes `POSTGRES_USER`, `POSTGRES_PASSWORD` and `POSTGRES_DB` from the same `.env`, so the two must agree. The data lives in the `pgdata` Docker volume; `docker compose down -v` deletes it.
 
+`db_tool.py limits` shows the monthly alert and stop amounts and what this month has spent. `db_tool.py limits --alert 1600 --stop 2000` sets both (both are needed) and prints the old and the new amounts. `db_tool.py limits --clear-unresolved` counts a reservation whose cost could not be recorded and releases it. See [Monthly spending stop](#monthly-spending-stop).
+
 Every run also records what happened to each complaint in `job_steps`: one row per finished step (`cache`, `download`, `native_text`, `ocr`, `extract`, `email_lookup`) with its start, duration, cost, status and a short detail. A step row is written when the step ends, not when the row ends, so a run whose process is killed still shows what it already paid for. The detail never holds an attorney name, an email address or a prompt. The `extract` and `email_lookup` steps also record which AI provider answered and how many tokens it took. After updating the code, run `db_tool.py init` once: it adds the `job_steps` table, the `jobs.attempts` column and the provider and token columns to a database made by an earlier version and keeps every existing run and job.
 
 ## Smartlead history (read only)
@@ -437,6 +439,31 @@ Measured on real runs: about $0.0085 per native PDF and $0.050 per scan, $0.015 
 Paid calls are never retried, so a failure is not billed twice. The one exception is an OCR call that Mistral refuses with HTTP 503 because it is overloaded: the scan reader waits 15 and then 45 seconds and asks once more with the same document (a refused call was not billed). No other OCR error, LLM call or email lookup is ever repeated.
 
 The expert call has an output limit of 40,000 tokens (`EXTRACT_MAX_TOKENS` in `enrichment/config.py`), and reasoning tokens count toward it. A reply that stops at the limit is a failed row, never a half cut JSON, and its cost is kept. The limit comes from 204 real answers: the highest was about 29,000 output tokens ($0.048 at $1.20 per million), while one runaway reply spent about 72,000 reasoning tokens twice and answered nothing.
+
+## Monthly spending stop
+
+There are two amounts for a month: an **alert** amount and a **stop** amount. Their defaults are in `enrichment/config.py` (`MONTHLY_ALERT_USD = 1600.0`, `MONTHLY_STOP_USD = 2000.0`). `db_tool.py init` stores them in the one row of `spending_limits` when that table is empty; a stored row always wins, so applying the schema again never changes what you set.
+
+```
+uv run python db_tool.py limits                                  # this month's spending, both amounts
+uv run python db_tool.py limits --alert 1800 --stop 2200         # set both, no new deploy
+```
+
+The amount spent is every paid call whose time is in this month, 00:00 UTC to now: the steps of runs and the tools' own calls, from `v_spend`. The database's clock decides the month, not the machine that runs the command.
+
+Every paid call takes a reservation in `spending_reservations` before it starts. The reservation is written in one transaction that locks the one `spending_limits` row, so two commands cannot both take the last affordable dollars. Spending and holds are read in one statement, so an admission never counts an old amount beside a hold that was settled in between. The reservation is settled in the same transaction as the durable cost (the `job_steps` or `tool_costs` row), so a dollar is counted once: either both the cost and the settle commit, or neither does. A call that costs more than its estimate still records its real bill and blocks the next admission.
+
+At the alert amount a command writes one warning with both numbers and keeps going. At the stop amount no new paid work starts in any command:
+
+- A new expert run, match run, board run, resume or retry with paid work stops before it creates a run, puts a job back in the queue or writes a board row. The command fails with `budget: this month's stop amount of $S is reached ($M spent or held), nothing was started`.
+- A run already in progress claims no more jobs after a paid call was refused. A job with a refused paid call goes back to `queued`, and the work already paid for is kept (OCR text, extract, reading or match), so `--resume` after the limit is raised continues it without paying for that work again. The run ends `stopped`, its summary has `stopped_by: "month"`, and the log says `run N: monthly stop amount of $S reached, continue with --resume N after the limit is raised or in a new month`.
+- On a board, later files stay `NOT STARTED` and the file that stopped keeps `IN PROGRESS` with `Progress` `stopped at monthly limit, run <id>: <done>/<rows>, resume with --resume <id>`.
+
+A run whose rows are already cached makes no paid call, so it still runs at the stop amount and writes its answers. Dry runs, `--export` and the free commands are never refused; a dry run at the stop amount still prints the plan and logs this month's spending. A dry run only reads the budget: it warns about an expired hold and still shows the plan, while a real run marks the hold unresolved and blocks new paid work. A resume or retry with nothing paid left (a finished board run that only redoes its export) is not refused either.
+
+If a cost could not be written to the database, its reservation stays unresolved and no new paid work starts until it is reconciled. `db_tool.py limits` shows such a reservation; `db_tool.py limits --clear-unresolved` counts the reserved amount as spent and releases it, and two operators running it at once count each hold only once. A reservation left by a process that died expires after 15 minutes (`BUDGET_RESERVATION_SECONDS`) and is kept as unresolved, because its call may have been billed. Confirmed zero-cost work releases its hold at once.
+
+The `Runs now` screen in Grafana has one panel, `This month vs stop`, with this month's spending beside the stop amount, from the `v_month` view.
 
 ## Cache
 

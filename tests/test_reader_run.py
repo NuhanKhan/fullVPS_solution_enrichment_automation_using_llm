@@ -22,7 +22,7 @@ TEST_DATABASE_URL = os.getenv("TEST_DATABASE_URL")
 TEST_DB_POOL_SIZE = 2
 
 DROP_TABLES = (
-    "DROP TABLE IF EXISTS readings, tool_costs, match_checks, matches, job_steps, jobs, runs, "
+    "DROP TABLE IF EXISTS spending_reservations, spending_limits, readings, tool_costs, match_checks, matches, job_steps, jobs, runs, "
     "ocr_texts, extracts CASCADE"
 )
 
@@ -121,7 +121,7 @@ class TestRunReads(unittest.TestCase):
         self.assertIsNone(apply_schema(self.pool)[1])
         self.asked = []
 
-    def get_text(self, pool, mistral, row_index, url, steps=None):
+    def get_text(self, pool, mistral, row_index, url, steps=None, month=None):
         self.asked.append(("text", url))
         return dict(TEXT)
 
@@ -168,7 +168,7 @@ class TestRunReads(unittest.TestCase):
     def test_text_clients_and_source_reach_the_right_place(self):
         seen = []
 
-        def text(pool, mistral, row_index, url, steps=None):
+        def text(pool, mistral, row_index, url, steps=None, month=None):
             seen.append(("mistral", mistral))
             return {"text": f"text of {url}", "source": "ocr", "error": None, "cost": 0.0}
 
@@ -223,7 +223,7 @@ class TestRunReads(unittest.TestCase):
         self.assertEqual(len(self.rows("SELECT url FROM readings")), 2)
 
     def test_unreadable_pdf_is_a_failure_by_kind(self):
-        def unreadable(pool, mistral, row_index, url, steps=None):
+        def unreadable(pool, mistral, row_index, url, steps=None, month=None):
             return {"text": "", "source": None, "error": f"download: 404 not found for {url}",
                     "cost": 0.0}
 
@@ -253,7 +253,9 @@ class TestRunReadPassesItsSettings(unittest.TestCase):
                                workers=2, dry_run=False, **changes)
         stats = {"cases": 1, "asked": 0, "stored": 1, "failures": 0, "cost": 0.0,
                  "stopped_early": False, "errors": []}
-        with patch("enrichment.reader_run.load_reader_prompt", return_value=("template", None)), \
+        with patch("enrichment.reader_run.check_month",
+                   return_value=({"spent": 0.0, "alert": 1.0, "stop": 2.0}, None)), \
+                patch("enrichment.reader_run.load_reader_prompt", return_value=("template", None)), \
                 patch("enrichment.reader_run.load_jev_question", return_value=({}, None)), \
                 patch("enrichment.reader_run.load_answer_key", return_value=(["case"], None)), \
                 patch("enrichment.reader_run.sample_cases",

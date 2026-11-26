@@ -51,7 +51,7 @@ TEST_DATABASE_URL = os.getenv("TEST_DATABASE_URL")
 TEST_DB_POOL_SIZE = 6
 
 DROP_TABLES = (
-    "DROP TABLE IF EXISTS reading_lookups, readings, tool_costs, match_checks, matches, job_steps, jobs, runs, "
+    "DROP TABLE IF EXISTS spending_reservations, spending_limits, reading_lookups, readings, tool_costs, match_checks, matches, job_steps, jobs, runs, "
     "ocr_texts, extracts CASCADE"
 )
 
@@ -216,7 +216,8 @@ class MatchPipelineTestCase(unittest.TestCase):
         self.high_for = {URL_A: [EXPERT_A]}
         patchers = [
             patch("enrichment.match_row.get_text",
-                  side_effect=lambda pool, mistral, row_index, url, steps=None: fake_text_reply(url)),
+                  side_effect=lambda pool, mistral, row_index, url, steps=None, month=None:
+                  fake_text_reply(url)),
             patch("enrichment.jev_match.ask_decisions",
                   side_effect=lambda *args, **kwargs: self.fake_ask_factory(self.high_for)(*args, **kwargs)),
         ]
@@ -829,7 +830,7 @@ class TestEveryValueArrives(MatchPipelineTestCase):
         self.text_clients = []
         self.asked = []
 
-        def fake_text(pool, mistral, row_index, url, steps=None):
+        def fake_text(pool, mistral, row_index, url, steps=None, month=None):
             self.text_clients.append(mistral)
             return fake_text_reply(url)
 

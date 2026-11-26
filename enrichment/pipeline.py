@@ -10,6 +10,7 @@ from openai import OpenAI
 from psycopg_pool import ConnectionPool
 
 from enrichment import runner
+from enrichment.budget import MonthBudget, check_month
 from enrichment.claims_filter import (
     LEAVE_OUT,
     NATIVE_ONLY,
@@ -47,6 +48,7 @@ from enrichment.job_queue import (
     add_jobs,
     create_run,
     get_run,
+    queued_jobs,
     requeue_working,
     run_jobs_for_retry,
     set_retry_guard,
@@ -70,6 +72,7 @@ from enrichment.run_plan import (
     left_out_settings_message,
     lookup_still_owed,
     pages_in_detail,
+    paid_rows,
     plan_message,
     prompt_change_error,
     retry_row_estimate,
@@ -249,19 +252,24 @@ def correct_extract(extract: dict, row_index: int, rules: dict) -> dict:
 
 def lookup_and_cache(pool: ConnectionPool, openrouter_client: OpenAI, prompts: dict, row_index: int,
                      entry: dict, lookup_enabled: bool, known: dict | None = None,
-                     steps=NO_STEPS) -> tuple[dict, float]:
+                     steps=NO_STEPS, month: MonthBudget | None = None) -> tuple[dict, float]:
     """Run the email lookup on entry["extract"], then save the entry. Returns (extract, lookup cost)."""
 
     extract, cost, lookup_errors = fill_missing_emails(
         openrouter_client, prompts["lookup_system"], prompts["lookup_user"], entry["extract"], lookup_enabled,
-        prompts["lookup_rule"], known=known, steps=steps,
+        prompts["lookup_rule"], known=known, steps=steps, month=month,
     )
+    budget_stopped = False
     for lookup_error in lookup_errors:
         logging.error(f"row {row_index}: {lookup_error}")
+        if lookup_error.startswith("budget:"):
+            budget_stopped = True
 
-    # A failed lookup is not cached, so the next run tries it again
-    if not lookup_errors:
-        new_entry = {**entry, "cost": entry["cost"] + cost, "email_lookup": lookup_enabled, "extract": extract}
+    # A failed lookup is not cached, so the next run tries it again. A lookup the month refused is
+    # cached with the extract, so the resume pays only the owed lookup and not the extract again.
+    if not lookup_errors or budget_stopped:
+        new_entry = {**entry, "cost": entry["cost"] + cost,
+                     "email_lookup": lookup_enabled and not budget_stopped, "extract": extract}
         _, error = save_extract(pool, new_entry)
         if error:
             logging.warning(f"row {row_index}: not cached: {error}")
@@ -270,7 +278,7 @@ def lookup_and_cache(pool: ConnectionPool, openrouter_client: OpenAI, prompts: d
 
 
 def get_text(pool: ConnectionPool, mistral_client: Mistral, row_index: int, url: str,
-             steps=NO_STEPS, no_ocr: bool = False) -> dict:
+             steps=NO_STEPS, no_ocr: bool = False, month: MonthBudget | None = None) -> dict:
     """get_pdf_text, but OCR text is kept by URL, so a scanned document is never OCR'd twice.
 
     A saved OCR text is free and is used even by a no_ocr row. Otherwise no_ocr goes on to
@@ -285,9 +293,10 @@ def get_text(pool: ConnectionPool, mistral_client: Mistral, row_index: int, url:
     if stored:
         steps.record("ocr", "skipped", started_at, elapsed_ms(started), 0.0, "saved text reused")
         logging.info(f"row {row_index}: OCR text reused, no OCR paid")
-        return {"text": stored["text"], "source": "ocr", "error": None, "cost": 0.0}
+        return {"text": stored["text"], "source": "ocr", "error": None, "cost": 0.0,
+                "reservation": None}
 
-    pdf_result = get_pdf_text(mistral_client, url, steps=steps, no_ocr=no_ocr)
+    pdf_result = get_pdf_text(mistral_client, url, steps=steps, no_ocr=no_ocr, month=month)
     if pdf_result["source"] == "ocr" and not pdf_result["error"]:
         _, error = save_ocr_text(pool, url, pdf_result["text"], pdf_result["cost"])
         if error:
@@ -297,17 +306,18 @@ def get_text(pool: ConnectionPool, mistral_client: Mistral, row_index: int, url:
 
 def use_cached(pool: ConnectionPool, openrouter_client: OpenAI, prompts: dict, expert: str, row: dict,
                cached: dict, lookup_enabled: bool, known: dict | None = None,
-               steps=NO_STEPS) -> tuple[list[dict], float]:
+               steps=NO_STEPS, month: MonthBudget | None = None) -> tuple[list[dict], float]:
     """Build the row from its stored entry. Only an owed email lookup is paid for."""
 
     row_index = row["row_index"]
-    pdf_result = {"text": "", "source": cached["source"], "error": None, "cost": 0.0}
+    pdf_result = {"text": "", "source": cached["source"], "error": None, "cost": 0.0,
+                  "reservation": None}
     entry = {**cached, "cost": cached.get("cost", 0.0)}
 
     if lookup_still_owed(cached, lookup_enabled, prompts["lookup_rule"]):
         logging.info(f"row {row_index}: cache hit, running the email lookup it skipped before")
         extract, cost = lookup_and_cache(pool, openrouter_client, prompts, row_index, entry, lookup_enabled,
-                                         known=known, steps=steps)
+                                         known=known, steps=steps, month=month)
         logging.info(f"row {row_index}: cost ${cost:.4f}")
         return (build_output_rows(expert, row, COMPLAINT_LINK_COLUMN, pdf_result, extract, None), cost)
 
@@ -321,7 +331,8 @@ def use_cached(pool: ConnectionPool, openrouter_client: OpenAI, prompts: dict, e
 def process_row(pool: ConnectionPool, mistral_client: Mistral, openrouter_client: OpenAI, prompts: dict,
                 expert: str, row: dict, lookup_enabled: bool, redo_changed: bool,
                 steps=NO_STEPS, text_source=None,
-                known_emails: dict | None = None, no_ocr: bool = False) -> tuple[list[dict], float]:
+                known_emails: dict | None = None, no_ocr: bool = False,
+                month: MonthBudget | None = None) -> tuple[list[dict], float]:
     """Run one input row end to end. Returns (output rows, dollars spent on this row).
 
     Never raises, a failure becomes an output row with the error. A cache hit costs 0.0, unless the
@@ -352,7 +363,7 @@ def process_row(pool: ConnectionPool, mistral_client: Mistral, openrouter_client
         if not missing_fit and (not changed or not redo_changed):
             steps.record("cache", "ok", started_at, duration, 0.0, "saved answer used")
             return use_cached(pool, openrouter_client, prompts, expert, row, cached, lookup_enabled,
-                              known=known_emails, steps=steps)
+                              known=known_emails, steps=steps, month=month)
         if missing_fit:
             steps.record("cache", "skipped", started_at, duration, 0.0, f"saved answer has no {fit_field}")
             logging.info(f"row {row_index}: saved answer has no {fit_field}, extracting again")
@@ -363,14 +374,28 @@ def process_row(pool: ConnectionPool, mistral_client: Mistral, openrouter_client
         steps.record("cache", "skipped", started_at, duration, 0.0, "no saved answer")
 
     if text_source is None:
-        pdf_result = get_text(pool, mistral_client, row_index, url, steps=steps, no_ocr=no_ocr)
+        pdf_result = get_text(pool, mistral_client, row_index, url, steps=steps, no_ocr=no_ocr,
+                              month=month)
     else:
         pdf_result = text_source()
+    if pdf_result.get("reservation") and month is not None:
+        month.settle(pdf_result["reservation"], recorded=True)
     cost = pdf_result["cost"]
     if pdf_result["error"]:
         logging.error(f"row {row_index}: {pdf_result['error']}")
         return (build_output_rows(expert, row, COMPLAINT_LINK_COLUMN, pdf_result, None, None), cost)
     logging.info(f"row {row_index}: {pdf_result['source']} text, {len(pdf_result['text'])} chars")
+
+    reservation = None
+    if month is not None:
+        reservation, budget_error = month.reserve(ESTIMATED_LLM_COST_PER_ROW, "extract")
+        if budget_error:
+            steps.record("extract", "failed", now_utc(), 0, 0.0, budget_error)
+            if budget_error.startswith("budget:"):
+                steps.budget_stopped = True
+            logging.error(f"row {row_index}: {budget_error}")
+            return (build_output_rows(expert, row, COMPLAINT_LINK_COLUMN, pdf_result, None,
+                                      budget_error), cost)
 
     started = time.monotonic()
     started_at = now_utc()
@@ -379,11 +404,17 @@ def process_row(pool: ConnectionPool, mistral_client: Mistral, openrouter_client
     duration = elapsed_ms(started)
     cost += extract_cost
     if error:
-        steps.record("extract", "failed", started_at, duration, extract_cost, error, meta=extract_meta)
+        steps.record("extract", "failed", started_at, duration, extract_cost, error, meta=extract_meta,
+                     reservation=reservation)
+        if reservation and steps.last_failed and month is not None:
+            month.settle(reservation, recorded=False)
         logging.error(f"row {row_index}: extract: {error} (${cost:.4f} spent)")
         return (build_output_rows(expert, row, COMPLAINT_LINK_COLUMN, pdf_result, None, error), cost)
     steps.record("extract", "ok", started_at, duration, extract_cost,
-                 f"{extract.get('expert_fit')}, {len(extract['attorneys'])} attorneys", meta=extract_meta)
+                 f"{extract.get('expert_fit')}, {len(extract['attorneys'])} attorneys", meta=extract_meta,
+                 reservation=reservation)
+    if reservation and steps.last_failed and month is not None:
+        month.settle(reservation, recorded=False)
     extract = correct_extract(extract, row_index, prompts["oneliner_rules"])
     logging.info(f"row {row_index}: {extract.get('expert_fit')}, {len(extract['attorneys'])} attorneys")
     if extract["extract_warning"]:
@@ -392,7 +423,7 @@ def process_row(pool: ConnectionPool, mistral_client: Mistral, openrouter_client
     entry = {"url": url, "expert": expert, "prompt_version": prompts["expert_version"],
              "source": pdf_result["source"], "cost": cost, "extract": extract}
     extract, lookup_cost = lookup_and_cache(pool, openrouter_client, prompts, row_index, entry, lookup_enabled,
-                                            known=known_emails, steps=steps)
+                                            known=known_emails, steps=steps, month=month)
     cost += lookup_cost
 
     logging.info(f"row {row_index}: cost ${cost:.4f}")
@@ -527,6 +558,30 @@ def prepare_sheet(service: Resource, link: str, input_tab: str | None, output_ta
              "done_tabs_used": done_tabs_used, "to_read": to_read, "native_only": native_only,
              "left_out_by_claims": left_out_by_claims, "lanes": lanes,
              "no_ocr_rows": no_ocr_rows}, None)
+
+
+def remaining_paid_work(pool: ConnectionPool, run_id: int, expert: str, prompts: dict,
+                        lookup_enabled: bool, prompt_change: str) -> tuple[bool | None, str | None]:
+    """True when a queued or working job of the run may still make a paid call.
+
+    Reads the store only. A cache that cannot be read counts as paid work, because the row may pay.
+    """
+
+    jobs, error = queued_jobs(pool, run_id)
+    if error:
+        return None, error
+    for input_row in jobs:
+        url = str(input_row.get(COMPLAINT_LINK_COLUMN, "")).strip()
+        cached, error = peek_extract(pool, expert, url)
+        if error:
+            return True, None
+        status = row_status(cached, prompts["expert_version"], lookup_enabled,
+                            prompts["lookup_rule"], url, NON_PDF_HOSTS, prompts["fit_field"])
+        if status in ("new", "lookup owed"):
+            return True, None
+        if status == "prompt changed" and prompt_change != "keep":
+            return True, None
+    return False, None
 
 
 def resume_details(pool: ConnectionPool, run_id: int, expert: str | None,
@@ -733,6 +788,16 @@ def resume_run(pool: ConnectionPool, mistral_client: Mistral, openrouter_client:
     if error:
         return (None, error)
 
+    paid, error = remaining_paid_work(pool, run_id, expert, prompts, lookup_enabled, prompt_change)
+    if error:
+        return (None, error)
+    _, month_error = check_month(pool)
+    if month_error:
+        if paid:
+            return (None, month_error)
+        logging.warning(f"{month_error}; every remaining row is cached, so this resume makes "
+                        "no paid calls")
+
     left_out = left_out_settings_message(run["settings"] or {})
     if left_out:
         logging.info(f"run {run_id}: {left_out}")
@@ -834,6 +899,16 @@ def run_pipeline(pool: ConnectionPool, service: Resource, mistral_client: Mistra
     estimate = estimate_cost_lanes(statuses, lanes, prompt_change, ESTIMATED_COST_PER_ROW,
                                    ESTIMATED_LLM_COST_PER_ROW)
     logging.info(plan_message(counts, prompts["expert_version"], prompt_change, estimate))
+    paid = paid_rows(counts, prompt_change)
+    _, month_error = check_month(pool, expire_holds=not dry_run)
+    if month_error:
+        if not dry_run and paid > 0:
+            return (None, month_error)
+        if dry_run:
+            logging.warning(f"a real run would stop here: {month_error}")
+        else:
+            logging.warning(f"{month_error}; every selected row is cached, so this run makes "
+                            "no paid calls")
     stop_error = prompt_change_error(counts, prompt_change)
     if dry_run:
         if stop_error:
