@@ -130,11 +130,13 @@ def prompt_change_mode(args: argparse.Namespace) -> str:
 
 
 def export_after_run(service: Resource, pool: ConnectionPool, summary: dict | None,
-                     output_dir: str = OUTPUT_DIR) -> dict | None:
+                     output_dir: str = OUTPUT_DIR,
+                     lock_connection: psycopg.Connection | None = None) -> dict | None:
     """Export a run only when its summary says no jobs are left.
 
     A summary without jobs_left is not a plain finished run (for example a board run, which exports
-    inside its own end), so it is never exported from here.
+    inside its own end), so it is never exported from here. lock_connection is passed by a retry,
+    which still holds the run lock, so the export does not take it again.
     """
 
     if not summary or "run_id" not in summary or "jobs_left" not in summary:
@@ -145,7 +147,7 @@ def export_after_run(service: Resource, pool: ConnectionPool, summary: dict | No
         logging.warning(f"run {run_id}: {jobs_left} jobs left, not exported yet, "
                         f"continue with --resume {run_id}")
         return None
-    result, error = export_run(service, pool, run_id, output_dir)
+    result, error = export_run(service, pool, run_id, output_dir, lock_connection=lock_connection)
     if error:
         logging.error(f"{error}; the rows are in the database, retry with --export {run_id}")
         return None
@@ -177,11 +179,13 @@ def resume_existing_run(pool: ConnectionPool, service: Resource, mistral_client,
 
 
 def finish_resumed_run(service: Resource, pool: ConnectionPool, summary: dict | None,
-                       error: str | None, output_dir: str = OUTPUT_DIR) -> tuple[dict | None, str | None]:
+                       error: str | None, output_dir: str = OUTPUT_DIR,
+                       lock_connection: psycopg.Connection | None = None) -> tuple[dict | None, str | None]:
     """What main does after a resume: a board run was already finished by its own end.
 
     The board path exports inside finish_file, so a board summary is never exported here, also
     when it has no jobs_left key. A board row that ended in error fails the command.
+    lock_connection is passed by a retry, which still holds the run lock.
     """
 
     if error or not summary:
@@ -193,7 +197,7 @@ def finish_resumed_run(service: Resource, pool: ConnectionPool, summary: dict | 
                 message = f"resume: run {summary.get('run_id')} ended in error"
             return (summary, message)
         return (summary, None)
-    export_after_run(service, pool, summary, output_dir)
+    export_after_run(service, pool, summary, output_dir, lock_connection=lock_connection)
     return (summary, None)
 
 
@@ -264,7 +268,8 @@ def retry_failed_run(service: Resource, pool: ConnectionPool, mistral_client, op
         )
         if error:
             return (summary, error)
-        return finish_resumed_run(service, pool, summary, error, output_dir)
+        return finish_resumed_run(service, pool, summary, error, output_dir,
+                                  lock_connection=lock_connection)
     finally:
         release_run_lock(lock_connection)
 

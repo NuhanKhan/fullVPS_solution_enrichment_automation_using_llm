@@ -348,6 +348,29 @@ Inside the compose network `DATABASE_URL` is `db:5432`, whatever `.env` says: th
 
 The dumps hold client case data; `backups/` is git-ignored. Copying them somewhere off the server is a separate step.
 
+## Retention
+
+Complaint texts and the answers made from them are kept for 90 days after they were made (`RETENTION_DAYS` in `enrichment/config.py`), then deleted. The date is `created_at`, not the last time a row was used, and the database's clock decides. There is no option for a shorter time.
+
+Deleted after 90 days: the rows of `extracts`, `ocr_texts`, `readings`, `reading_lookups`, `matches` and `match_checks`, the saved content of every job of an old run (`output_rows` becomes NULL, `input_row` keeps only `row_index` and `Complaint Link`, and `error` keeps only a safe step label such as `extract` or `download`), and the `output/run_<id>.csv` files whose run is that old. A CSV without a run row in the table goes by its own file time. Each old run row stays and gets `cleared_at`; every other file in `output/` is left alone. A run that a resume still holds is cleared, and its file deleted, by a later purge, never in the middle of the run.
+
+Kept for ever: the run and job rows (so the screens still count rows, failures and money), `job_steps`, `tool_costs`, the `smartlead_*` tables and the spending views, and the backups. The screens keep working for a cleared run; only columns that need the deleted text become empty. A cleared run's `--export`, `--resume` and `--retry-failed` stop before writing anything, so a tab is never overwritten with an empty table. A resume holds the run lock before it reads `cleared_at`, so a purge and a resume cannot overlap.
+
+`db_tool.py purge` only prints the counts and changes nothing. `db_tool.py purge --yes` deletes them and prints the same counts. Rows are handled in transactions of at most 1,000, so a stopped purge can be started again, and two purges at once do not fight: the second says another purge is running and exits 0. A database error in one part is reported and the other parts still run, then the command exits 1. No text of a row is ever printed.
+
+```
+uv run python db_tool.py purge          # dry run: counts only
+uv run python db_tool.py purge --yes    # delete
+```
+
+Run it every night after the backup, from the server:
+
+```
+30 3 * * * cd /srv/enrichment_automation_using_llm && docker compose run --rm --entrypoint uv app run --no-sync python db_tool.py purge --yes >> backups/purge.log 2>&1
+```
+
+After updating the code, run `db_tool.py init` once to add `runs.cleared_at` and `jobs.cleared`.
+
 ## Grafana screens
 
 Grafana shows what is running, how far it is, what it cost, what failed, and the steps of one complaint. It only reads: nothing on the screens starts, stops or changes a run. It listens on `127.0.0.1:3000` only and is reached through an SSH tunnel, and it logs in to PostgreSQL with its own role, `grafana_reader`, which may select the three `v_` views and cannot read a table. Attorney names, emails, phones and addresses are not in the views at all.
@@ -589,7 +612,7 @@ The unit tests make no network calls and cost nothing.
 ```
 main.py                  command line options, logging, builds the API clients
 cache_tool.py            command line for cache stats and prune
-db_tool.py               command line for the PostgreSQL schema and the Grafana reader role
+db_tool.py               command line for the PostgreSQL schema, retention purge and the Grafana reader role
 docker-compose.yml       local PostgreSQL on port 5433, Grafana behind the grafana profile
 enrichment/              the pipeline code, one job per file
   pipeline.py            the loop: open the sheet, queue rows, process them with workers
@@ -609,6 +632,7 @@ enrichment/              the pipeline code, one job per file
   cache.py               the .cache/ files
   cache_maintenance.py   cache stats and age based pruning
   db.py                  PostgreSQL pool, schema apply, table list
+  retention.py           delete texts and answers after 90 days, keep the counts and costs
   steps.py               one job_steps row per finished step, never fails a row
   grafana_reader.py      the read-only grafana_reader role and the three views it may read
   schema.sql             the tables, including job_steps, and the views for Grafana

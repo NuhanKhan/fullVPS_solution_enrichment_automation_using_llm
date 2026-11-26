@@ -15,6 +15,7 @@ from enrichment.cache_import import import_cache
 from enrichment.config import CACHE_DIR, GRAFANA_DB_PASSWORD, GRAFANA_READER_ROLE
 from enrichment.db import apply_schema, get_db_pool, list_tables
 from enrichment.grafana_reader import GRAFANA_VIEWS, ensure_reader, reader_password
+from enrichment.retention import counts_text, purge
 
 
 def parse_args() -> argparse.Namespace:
@@ -25,6 +26,11 @@ def parse_args() -> argparse.Namespace:
     import_cache_command = commands.add_parser("import-cache", help="copy the JSON cache into PostgreSQL once")
     import_cache_command.add_argument("--cache-dir", default=CACHE_DIR,
                                       help=f"folder with the JSON cache (default {CACHE_DIR})")
+    purge_command = commands.add_parser(
+        "purge", help="delete complaint texts and answers older than 90 days, then their CSV files"
+    )
+    purge_command.add_argument("--yes", action="store_true",
+                               help="delete the rows; without it only the counts are printed")
     commands.add_parser("grafana-reader",
                         help="create or update the read-only role Grafana logs in with")
 
@@ -127,6 +133,18 @@ def run_limits(pool: ConnectionPool, alert: float | None, stop: float | None,
                  f"stop ${old['stop']:.2f} -> ${stop:.2f}")
 
 
+def run_purge(pool: ConnectionPool, dry_run: bool) -> None:
+    counts, error = purge(pool, dry_run=dry_run)
+    if counts:
+        if dry_run:
+            logging.info(f"purge (dry run): {counts_text(counts)}")
+        else:
+            logging.info(f"purge: {counts_text(counts)}")
+    if error:
+        logging.error(error)
+        sys.exit(1)
+
+
 def main():
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     args = parse_args()
@@ -137,6 +155,8 @@ def main():
             run_init(pool)
         elif args.command == "import-cache":
             run_import_cache(pool, args.cache_dir)
+        elif args.command == "purge":
+            run_purge(pool, dry_run=not args.yes)
         elif args.command == "grafana-reader":
             run_grafana_reader(pool, GRAFANA_READER_ROLE, GRAFANA_DB_PASSWORD)
         elif args.command == "limits":

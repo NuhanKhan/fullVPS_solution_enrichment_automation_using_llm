@@ -35,7 +35,12 @@ from enrichment.fit_field import fit_is_missing
 from enrichment.jev_match import JevEngine, jev_version, load_jev_question
 from enrichment.job_queue import add_jobs, create_run, queued_jobs, requeue_working
 from enrichment.match_row import process_match_row
-from enrichment.pipeline import load_prompts, prepare_sheet, resume_details
+from enrichment.pipeline import (
+    cleared_run_error,
+    load_prompts,
+    prepare_sheet,
+    resume_details,
+)
 from enrichment.reader import load_reader_prompt, reader_version
 from enrichment.run_lock import acquire_run_lock, release_run_lock
 from enrichment.run_plan import is_non_pdf_link, lookup_still_owed
@@ -442,6 +447,9 @@ def resume_match_run(pool: ConnectionPool, mistral_client, openrouter_client, ru
         if error:
             return (None, error)
     try:
+        error = cleared_run_error(pool, run_id)
+        if error:
+            return (None, error)
         requeued, error = requeue_working(pool, run_id)
         if error:
             return (None, error)

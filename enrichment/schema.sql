@@ -137,8 +137,13 @@ CREATE TABLE IF NOT EXISTS runs (
     settings jsonb,
     status text CHECK (status IN ('running', 'finished', 'stopped')),
     created_at timestamptz NOT NULL DEFAULT now(),
-    finished_at timestamptz
+    finished_at timestamptz,
+    cleared_at timestamptz
 );
+
+-- Retention cleared this run's answers and set this. It is set before the first batch, so an
+-- export refuses a run that a stopped purge only partly cleared. The run row itself always stays.
+ALTER TABLE runs ADD COLUMN IF NOT EXISTS cleared_at timestamptz;
 
 CREATE TABLE IF NOT EXISTS jobs (
     id bigserial PRIMARY KEY,
@@ -155,6 +160,11 @@ CREATE TABLE IF NOT EXISTS jobs (
 );
 
 CREATE INDEX IF NOT EXISTS jobs_run_id_status_idx ON jobs (run_id, status);
+
+-- Retention: one entry per output row with only its expert and the kind of its error, so
+-- v_job_experts keeps the same attorney counts and failed rows after output_rows is NULL.
+-- NULL means this job's content was not cleared yet.
+ALTER TABLE jobs ADD COLUMN IF NOT EXISTS cleared jsonb;
 
 -- One row per finished step of a job. Written when the step ends, so a killed run keeps what it paid for.
 CREATE TABLE IF NOT EXISTS job_steps (
@@ -360,7 +370,7 @@ WITH job_rows AS (
         j.row_index,
         item.value AS output_row
     FROM jobs j
-    CROSS JOIN LATERAL jsonb_array_elements(coalesce(j.output_rows, '[]'::jsonb)) AS item
+    CROSS JOIN LATERAL jsonb_array_elements(coalesce(j.output_rows, j.cleared, '[]'::jsonb)) AS item
 ),
 clean_rows AS (
     SELECT
@@ -374,7 +384,8 @@ clean_rows AS (
         regexp_replace(
             coalesce(
                 nullif(output_row->>'download_error', ''),
-                nullif(output_row->>'extract_error', '')
+                nullif(output_row->>'extract_error', ''),
+                nullif(output_row->>'error', '')
             ),
             '[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}', '<email>', 'g'
         ) AS error

@@ -236,6 +236,10 @@ PROMPTS_DIR = "prompts"
 ONELINER_FALLBACKS_PATH = "prompts/oneliner_fallbacks.json"
 CACHE_DIR = ".cache"
 CACHE_MAX_AGE_DAYS = 90  # cache_tool.py prune default: entries not written or used for this many days
+# Complaint texts and answers are kept this many days after they were made, then deleted. There is
+# no option for a shorter time. Costs, times, run history and the Smartlead copy stay for ever.
+RETENTION_DAYS = 90
+RETENTION_BATCH_ROWS = 1000  # rows per transaction; a purge is safe to stop and start again
 OCR_CACHE_DIR = ".cache/ocr"  # OCR text by PDF link, reused when a prompt changes so OCR is never paid twice
 ESTIMATED_COST_PER_ROW = 0.015  # for the run plan only; a 258 row trial averaged $0.0085 per native PDF, $0.050 per scan, $0.015 over all paid rows
 ESTIMATED_LLM_COST_PER_ROW = 0.0085  # a native PDF with no OCR, measured on the same 258 row trial
