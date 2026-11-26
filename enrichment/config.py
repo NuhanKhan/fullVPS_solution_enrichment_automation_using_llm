@@ -230,6 +230,40 @@ SMARTLEAD_RETRY_STATUSES = (429, 500, 502, 503, 504)
 SMARTLEAD_EMAIL_PAGE = 1000  # the largest limit the statistics endpoint allows
 SMARTLEAD_MAX_FAILURES_IN_A_ROW = 3
 
+# The gatekeeper decides who may be emailed. It never sends anything: it only writes a CSV.
+# An address emailed less than this many days ago is left alone; exactly this many days is allowed.
+MIN_DAYS_BETWEEN_EMAILS = 14
+# "Not interested" is a block sign by default. The user can turn this one sign off in config.py.
+BLOCK_NOT_INTERESTED = True
+BLOCK_CATEGORIES = ("do not contact", "wrong person", "pro se")
+NOT_INTERESTED_CATEGORY = "not interested"
+# A reply in one of these categories makes an address warm. The names come from Smartlead and are
+# compared trimmed and in lower case.
+WARM_CATEGORIES = (
+    "Interested",
+    "Information Request",
+    "Meeting Request",
+    "CV Requested",
+    "Call with Expert Requested",
+    "Call with EWG Requested",
+    "Needs Expert For Another Case/Specialty",
+    "Case Settled",
+    "Not for this case",
+)
+# A prompt key in this list belongs to the sub-account. It is a separate world: only its own signs
+# block it, plus unsubscribes and BLOCKED leads from the main account.
+SUB_EXPERTS = ("medilex_medical",)
+# Which campaign belongs to which expert. Ship it empty: without an entry the older case rule
+# cannot apply and the report says so.
+CAMPAIGN_EXPERTS_PATH = "prompts/campaign_experts.json"
+# The gatekeeper warns when the mailing history copy is older than this, because then its answer
+# may be out of date.
+GATE_HISTORY_MAX_AGE_HOURS = 24
+# Every gatekeeper query has this statement timeout. The copy holds 600,000 emails; a query that
+# cannot answer in this time is a database error, never a guess.
+GATE_STATEMENT_TIMEOUT = "15s"
+GATE_REPORT_PATTERN = "output/gate_run_{run_id}.csv"
+
 # Local paths
 OUTPUT_DIR = "output"
 PROMPTS_DIR = "prompts"

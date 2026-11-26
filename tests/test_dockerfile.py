@@ -24,7 +24,8 @@ class TestDockerfile(unittest.TestCase):
         text = DOCKERFILE.read_text(encoding="utf-8")
 
         self.assertIn("COPY prompts/ ./prompts/", text)
-        for data_file in ("claims_filters.json", "oneliner_fallbacks.json", "email_lookup_rules.json"):
+        for data_file in ("claims_filters.json", "oneliner_fallbacks.json",
+                          "email_lookup_rules.json", "campaign_experts.json"):
             with self.subTest(data_file=data_file):
                 self.assertTrue((REPO_ROOT / "prompts" / data_file).is_file())
 
