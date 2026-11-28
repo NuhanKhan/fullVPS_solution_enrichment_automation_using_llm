@@ -272,6 +272,30 @@
     ],
     "draft": true
   },
+  "doug_seeman_entomology": {
+    "specialty": "Entomology, pest control operations, infestations and pesticide application",
+    "group": "premises_and_safety",
+    "accepts": [
+      "bed bug or other infestation",
+      "termite or wood-destroying pest damage",
+      "pest control service failure",
+      "pesticide or fumigant exposure",
+      "pesticide drift or off-target application",
+      "insect, spider or bee sting injury",
+      "rodent infestation and hantavirus exposure",
+      "mosquito or vector-borne disease source",
+      "workplace or shipboard pest exposure",
+      "pest control product performance"
+    ],
+    "rejects": [
+      "pest control company in an unrelated dispute",
+      "clinical diagnosis or treatment only",
+      "general pollution, mold or asbestos",
+      "ordinary dog or cat bite",
+      "disease named without a pest source"
+    ],
+    "draft": true
+  },
   "dr_phil_beron_med_mal": {
     "specialty": "Radiation oncology, cancer diagnosis, treatment and disease progression",
     "group": "medical",
@@ -427,6 +451,32 @@
     ],
     "draft": true
   },
+  "john_bornsworth_arborist": {
+    "specialty": "Arboriculture, tree risk and failure, tree appraisal and vegetation ecology",
+    "group": "business_and_property",
+    "accepts": [
+      "falling tree or limb injury or damage",
+      "hazardous tree or negligent tree care",
+      "unauthorized tree removal or timber trespass",
+      "tree or plant damage appraisal",
+      "construction damage to trees or roots",
+      "root or branch nuisance",
+      "utility vegetation management",
+      "tree care worker injury",
+      "wildfire vegetation mitigation",
+      "wetland or shoreline restoration dispute",
+      "vegetation-related erosion or slope failure",
+      "herbicide damage to trees or plants"
+    ],
+    "rejects": [
+      "property or boundary dispute without trees",
+      "insurance coverage only",
+      "structural or geotechnical engineering only",
+      "pest control without tree health",
+      "pollution or contamination without vegetation"
+    ],
+    "draft": true
+  },
   "katie_maxwell_family_medicine": {
     "specialty": "Family medicine, urgent care, outpatient diagnosis and medication management",
     "group": "medical",
@@ -565,6 +615,28 @@
     "rejects": [],
     "draft": true
   },
+  "nick_spallone_car_wash": {
+    "specialty": "Car wash operations, equipment, design and facility layout",
+    "group": "premises_and_safety",
+    "accepts": [
+      "car wash conveyor or tunnel injury",
+      "vehicle damage in a car wash",
+      "car wash loading or staff direction",
+      "wash water or drainage slip and fall",
+      "car wash equipment maintenance or shutdown",
+      "car wash worker injury",
+      "car wash design, construction or performance dispute",
+      "car wash entrance, exit or circulation design"
+    ],
+    "rejects": [
+      "car wash only as the location or employer",
+      "generic wage or overtime claim",
+      "discrimination or wrongful termination",
+      "routine ADA parking or signage claim",
+      "billing, lease or ownership dispute"
+    ],
+    "draft": true
+  },
   "paul_johnson_construction_defects": {
     "specialty": "Construction defects, workmanship, building envelope and contractor negligence",
     "group": "engineering",
@@ -701,6 +773,28 @@
     ],
     "draft": true
   },
+  "rick_larkin_emergency_management": {
+    "specialty": "Emergency management, preparedness plans, EMS coordination and emergency response",
+    "group": "premises_and_safety",
+    "accepts": [
+      "missing or unused emergency plan",
+      "staff emergency training or drills",
+      "delayed 911 call, CPR or AED response",
+      "evacuation or warning failure",
+      "event or venue emergency preparedness",
+      "EMS or fire-rescue coordination failure",
+      "mass-casualty or crowd emergency planning",
+      "disaster or business continuity plan failure"
+    ],
+    "rejects": [
+      "police excessive force",
+      "clinical diagnosis or medical causation only",
+      "routine premises defect without an emergency response issue",
+      "general security or crime prevention",
+      "insurance or business-loss dispute"
+    ],
+    "draft": true
+  },
   "rob_wallace_trademark": {
     "specialty": "Trademark, trade dress, false advertising and consumer perception",
     "group": "technology_and_ip",
@@ -737,6 +831,26 @@
     "rejects": [
       "no dog or dog behavior meaningfully involved",
       "dog mentioned only as background"
+    ],
+    "draft": true
+  },
+  "ryan_dahlstrom_dram_shop": {
+    "specialty": "Dram shop liability and commercial alcohol service practices",
+    "group": "premises_and_safety",
+    "accepts": [
+      "alcohol served to a visibly intoxicated person",
+      "alcohol served or sold to a minor",
+      "drunk driving crash after bar or restaurant service",
+      "assault linked to alcohol service",
+      "bar staff training and refusal of service",
+      "alcohol service timeline dispute"
+    ],
+    "rejects": [
+      "drunk driving without a claim against the alcohol provider",
+      "private social host",
+      "liquor license or regulatory dispute",
+      "venue assault without an alcohol service issue",
+      "toxicology or BAC calculation only"
     ],
     "draft": true
   },

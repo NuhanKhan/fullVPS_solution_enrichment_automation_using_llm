@@ -28,6 +28,7 @@ PRODUCTION_DEVIATIONS = {
     "crista_lopes_ai_software_ip": {"no_hard_coded_opener", "one_outreach_section"},
     "darrin_mangiacarne_addiction_medicine": {"no_drafting_leftovers", "no_hard_coded_opener"},
     "david_smith_product_liability": {"no_hard_coded_opener", "shared_case_name_format"},
+    "doug_seeman_entomology": {"no_hard_coded_opener"},
     "dr_phil_beron_med_mal": {"no_hard_coded_opener", "shared_case_name_format"},
     "dr_phil_beron_product_liability": {"shared_case_name_format"},
     "elevators_escalators": {"shared_case_name_format"},
@@ -35,19 +36,23 @@ PRODUCTION_DEVIATIONS = {
     "george_miller_surgical_oncology": {"no_hard_coded_opener", "shared_case_name_format", "shared_column_names"},
     "jeffrey_grusenmeyer_forensic_architect": {"no_hard_coded_opener"},
     "jim_wheeler_obgyn": {"fit_scale_triggers_email_lookup", "shared_column_names"},
+    "john_bornsworth_arborist": {"no_hard_coded_opener"},
     "katie_maxwell_family_medicine": {"no_hard_coded_opener", "shared_column_names"},
     "keith_chamberlin": {"no_drafting_leftovers", "shared_column_names"},
     "kenneth_solomon_slip_and_fall": {"fit_scale_triggers_email_lookup", "not_a_near_copy"},
     "kit_darby_aviation": {"fit_scale_triggers_email_lookup"},
     "laura_van_de_laar_ent": {"no_hard_coded_opener"},
     "medilex_medical": {"fit_scale_triggers_email_lookup"},
+    "nick_spallone_car_wash": {"no_hard_coded_opener"},
     "paul_johnson_construction_defects": {"no_hard_coded_opener", "shared_case_name_format", "shared_column_names"},
     "phil_simmons_real_estate": {"no_hard_coded_opener"},
     "prison_medicine": {"fit_scale_triggers_email_lookup", "shared_case_name_format", "shared_column_names"},
     "raphael_sadiwa_life_care_planner": {"no_drafting_leftovers", "shared_case_name_format"},
     "raphael_sadiwa_physical_therapy": {"no_drafting_leftovers", "shared_case_name_format"},
     "richard_brue_hospitalist": {"fit_scale_triggers_email_lookup", "shared_column_names"},
+    "rick_larkin_emergency_management": {"no_hard_coded_opener"},
     "rob_wallace_trademark": {"no_drafting_leftovers", "shared_case_name_format"},
+    "ryan_dahlstrom_dram_shop": {"no_hard_coded_opener"},
     "sam_morhaim_periodontics": {"fit_scale_triggers_email_lookup", "shared_column_names"},
     "sameer_somal_defamation_valuations": {"shared_column_names"},
     "sandra_clark_andrew_zimbaldi_property_management": {"no_drafting_leftovers", "shared_case_name_format"},
@@ -151,6 +156,13 @@ class TestSchemaAfterReturnHeading(unittest.TestCase):
             with self.subTest(heading=heading):
                 text = f'Rules first.\n{heading}\n{{"attorneys": []}}'
                 self.assertEqual(schema_after_return_heading(text), {"attorneys": []})
+
+    def test_schema_is_found_when_the_return_line_itself_holds_a_brace_that_is_not_json(self):
+        # The 2026-11-26 production template: "Start with { and end with }." on the return line.
+        text = ('OUTPUT REQUIREMENTS\nReturn RAW JSON ONLY. Start with { and end with }.\n'
+                'Return exactly the following keys.\n\n'
+                '{\n  "attorneys": [],\n  "expert_fit": null\n}\n\nRULES\nDOCUMENT {{pdf_text}}')
+        self.assertEqual(schema_after_return_heading(text), {"attorneys": [], "expert_fit": None})
 
     def test_text_without_a_return_heading_gives_no_schema(self):
         self.assertIsNone(schema_after_return_heading('Rules about {"attorneys": []} only.'))

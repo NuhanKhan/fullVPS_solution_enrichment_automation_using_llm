@@ -9,22 +9,28 @@ MISSING_SPELLINGS = ("", "null", "none", "n/a", "na", "undefined", "nan", "unkno
 
 
 def schema_after_return_heading(text: str) -> dict | None:
-    """The first JSON object after a line that asks for the return structure or raw JSON only."""
+    """The first JSON object after a line that asks for the return structure or raw JSON only.
 
+    A brace that does not start a JSON object (the return line "Start with { and end with }.")
+    is passed over and the next one is tried.
+    """
+
+    decoder = json.JSONDecoder()
     lines = text.splitlines()
     for index, line in enumerate(lines):
         lowered = line.lower()
         if "return" in lowered and ("structure" in lowered or "json" in lowered):
             rest = "\n".join(lines[index:])
             start = rest.find("{")
-            if start == -1:
-                continue
-            try:
-                schema, _ = json.JSONDecoder().raw_decode(rest[start:])
-            except json.JSONDecodeError:
-                continue
-            if isinstance(schema, dict):
-                return schema
+            while start != -1:
+                try:
+                    schema, _ = decoder.raw_decode(rest[start:])
+                except json.JSONDecodeError:
+                    start = rest.find("{", start + 1)
+                    continue
+                if isinstance(schema, dict):
+                    return schema
+                start = rest.find("{", start + 1)
     return None
 
 

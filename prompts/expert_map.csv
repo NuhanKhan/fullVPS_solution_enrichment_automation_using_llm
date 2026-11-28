@@ -1,4 +1,5 @@
 board_label,prompt_key
+"Richard J. (Rick) Larkin, MA, CEM - Beacon Safety Services",rick_larkin_emergency_management
 Al Vangura - Back Spine Low Impact,al_vangura_motor_vehicle
 Al Vangura - Product Liability,al_vangura_product_liability
 Amanda Sedlik - Medical Malpractice,amanda_sedlik_ehr_nurse_consultant
@@ -7,7 +8,9 @@ Attorney Bob Stolzberg - Legal Malpractice,bob_stolzberg_legal_malpractice
 Bob Kingsbery - Livestock,bob_kingsbery_fencing_livestock
 Carl Berkowitz - Combined,carl_berkowitz_transportation_safety
 Coach Wayne Evans - Gymnastics Cheerleading Trampoline,wayne_evans_gymnastics
+DRAM Shop,ryan_dahlstrom_dram_shop
 David Smith - Combined,david_smith_product_liability
+Doug Seeman - Entomology,doug_seeman_entomology
 Dr. Ariel Cohen - Broad Emergency,ariel_cohen_emergency_medicine
 Dr. Ariel Cohen - Child Abuse,ariel_cohen_emergency_medicine
 Dr. Ariel Cohen - Pediatric Emergency Medicine - Combined,ariel_cohen_emergency_medicine
@@ -26,9 +29,11 @@ Dr. Steven White - Wrongful Death,steve_white_forensic_pathology
 Dr. Voltaire - Wound Care,cassandre_voltaire_wound_care
 Elevator Escalators,elevators_escalators
 Gary White - Retail Personal Injury,gary_white_retail
+John Bornsworth - Arborist,john_bornsworth_arborist
 Kevin Meier - Neurointensivist - Combined,kevin_meier_neurointensivist
 Kit Darby - Combined,kit_darby_aviation
 MEDILEX - Medical Malpractice PI and Wrongful Death,medilex_medical
+Nick Spallone - Car Wash,nick_spallone_car_wash
 Paul Johnson - Combined,paul_johnson_construction_defects
 Phil Simmon - Real Estate,phil_simmons_real_estate
 Raphael Sadiwa - Physical Therapy,raphael_sadiwa_physical_therapy
