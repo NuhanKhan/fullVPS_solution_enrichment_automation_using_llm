@@ -2,12 +2,13 @@ import json
 import unittest
 from types import SimpleNamespace
 
-from enrichment.config import EXTRACT_MAX_TOKENS, EXTRACT_PROVIDER
+from enrichment.config import EXTRACT_MAX_TOKENS, EXTRACT_PROVIDER, REPLY_WRAPPER_KEYS
 from enrichment.extract import (
     build_extract_prompt,
     clean_attorneys,
     extract_case,
     pick_opener,
+    unwrap_reply,
     validate_extract,
 )
 
@@ -161,6 +162,95 @@ class TestValidateExtract(unittest.TestCase):
         self.assertIn("[CASE_NAME]", result["extract_warning"])
 
 
+GOOD_ANSWER = {"attorneys": [], "expert_fit": "not_fit", "outreach_one_liner": "An opening line."}
+
+
+class TestUnwrapReply(unittest.TestCase):
+
+    def test_a_wrapped_answer_is_taken_out_of_every_known_wrapper(self):
+        # Seen in real replies 2026-11-24 to 2026-12-02: content 27, response 7, data 3, value 2, payload 1
+        self.assertEqual(REPLY_WRAPPER_KEYS, ("content", "response", "data", "value", "payload"))
+        for key in REPLY_WRAPPER_KEYS:
+            with self.subTest(key=key):
+                data, wrapper = unwrap_reply({"type": "json_object", key: dict(GOOD_ANSWER)})
+
+                self.assertEqual(data, GOOD_ANSWER)
+                self.assertEqual(wrapper, key)
+
+    def test_a_wrapped_json_string_is_read(self):
+        data, wrapper = unwrap_reply({"type": "text", "content": "```json\n" + json.dumps(GOOD_ANSWER) + "\n```"})
+
+        self.assertEqual(data, GOOD_ANSWER)
+        self.assertEqual(wrapper, "content")
+
+    def test_a_normal_answer_is_left_alone_even_with_type_and_content(self):
+        reply = {**GOOD_ANSWER, "type": "x", "content": {"attorneys": [{"first_name": "Ana"}]}}
+
+        self.assertEqual(unwrap_reply(reply), (reply, None))
+
+    def test_a_bare_stub_is_left_alone(self):
+        reply = {"type": "json_object"}
+
+        self.assertEqual(unwrap_reply(reply), (reply, None))
+
+    def test_a_wrapped_object_without_attorneys_is_left_alone(self):
+        reply = {"type": "object", "content": {"summary": "A fall."}}
+
+        self.assertEqual(unwrap_reply(reply), (reply, None))
+
+    def test_more_than_one_other_key_is_left_alone(self):
+        reply = {"type": "object", "content": dict(GOOD_ANSWER), "data": dict(GOOD_ANSWER)}
+
+        self.assertEqual(unwrap_reply(reply), (reply, None))
+
+    def test_a_wrapper_without_type_is_left_alone(self):
+        reply = {"content": dict(GOOD_ANSWER)}
+
+        self.assertEqual(unwrap_reply(reply), (reply, None))
+
+    def test_prose_in_the_wrapper_is_left_alone(self):
+        reply = {"type": "text", "content": "I could not read the document."}
+
+        self.assertEqual(unwrap_reply(reply), (reply, None))
+
+    def test_the_input_is_not_changed(self):
+        reply = {"type": "json_object", "content": dict(GOOD_ANSWER)}
+        before = json.dumps(reply, sort_keys=True)
+
+        unwrap_reply(reply)
+
+        self.assertEqual(json.dumps(reply, sort_keys=True), before)
+
+
+class TestReplyShapeHint(unittest.TestCase):
+
+    def test_a_stub_shows_its_short_type(self):
+        _, error = validate_extract({"type": "json_object"})
+
+        self.assertEqual(error, "attorneys is missing or not a list (keys: type=json_object)")
+
+    def test_a_type_with_spaces_or_a_long_value_is_not_shown(self):
+        for value in ("Ana Ruiz", "t" * 31, 5):
+            with self.subTest(value=value):
+                _, error = validate_extract({"type": value})
+
+                self.assertEqual(error, "attorneys is missing or not a list (keys: type)")
+
+    def test_a_wrapper_shows_only_the_kind_and_size_of_its_value(self):
+        cases = (
+            ("I could not read Ana Ruiz's complaint.", "content=text 38 chars"),
+            ({"summary": "A fall.", "court": "Ana Ruiz"}, "content=object 2 keys"),
+            (["Ana", "Ruiz", "x"], "content=list 3 items"),
+            (None, "content=null"),
+        )
+        for value, shown in cases:
+            with self.subTest(shown=shown):
+                _, error = validate_extract({"type": "text", "content": value})
+
+                self.assertEqual(error, f"attorneys is missing or not a list (keys: {shown}, type=text)")
+                self.assertNotIn("Ana", error)
+
+
 class FakeCompletions:
 
     def __init__(self, reply: dict):
@@ -234,6 +324,28 @@ class TestExtractCase(unittest.TestCase):
 
         self.assertIsNone(error)
         self.assertEqual(extract["attorneys"], [])
+
+    def test_a_wrapped_answer_is_used(self):
+        client = FakeClient({"type": "json_object", "content": dict(GOOD_ANSWER)})
+
+        with self.assertLogs(level="INFO") as logs:
+            extract, cost, _, error = extract_case(client, "{{pdf_text}}", "COMPLAINT TEXT", 2,
+                                                   fit_field="expert_fit")
+
+        self.assertIsNone(error)
+        self.assertEqual(extract["expert_fit"], "not_fit")
+        self.assertAlmostEqual(cost, 0.01)
+        self.assertIn("reply was wrapped in 'content'", logs.output[0])
+
+    def test_a_stub_is_still_an_error_with_its_cost(self):
+        client = FakeClient({"type": "json_object"})
+
+        extract, cost, _, error = extract_case(client, "{{pdf_text}}", "COMPLAINT TEXT", 2,
+                                               fit_field="expert_fit")
+
+        self.assertIsNone(extract)
+        self.assertAlmostEqual(cost, 0.01)
+        self.assertEqual(error, "validate: attorneys is missing or not a list (keys: type=json_object)")
 
     def test_morhaim_status_is_required(self):
         client = FakeClient({"attorneys": [], "expert_fit": "not_fit",

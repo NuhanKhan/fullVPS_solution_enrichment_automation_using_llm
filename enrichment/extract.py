@@ -1,3 +1,4 @@
+import logging
 import re
 
 from openai import OpenAI
@@ -7,6 +8,7 @@ from enrichment.config import (
     EXTRACT_MODEL,
     EXTRACT_PROVIDER,
     EXTRACT_PROVIDER_NAMES,
+    REPLY_WRAPPER_KEYS,
 )
 from enrichment.fit_field import fit_is_missing
 from enrichment.llm import chat, empty_meta, parse_json_response
@@ -19,6 +21,8 @@ OPENER_PLACEHOLDER = "{{opener_number}}"
 PLAIN_KEY = re.compile(r"^[A-Za-z0-9_]+$")
 KEY_HINT_COUNT = 6
 KEY_HINT_LENGTH = 30
+# A short type value such as json_object. No spaces, so it cannot hold a name from the document.
+SHORT_TYPE_VALUE = re.compile(r"^[A-Za-z0-9_.-]{1,30}$")
 
 
 def pick_opener(row_index: int) -> int:
@@ -74,8 +78,26 @@ def one_liner_warning(one_liner: object) -> str | None:
     return None
 
 
+def value_shape(value: object) -> str:
+    """The kind and size of a value, never the value itself."""
+
+    if value is None:
+        return "null"
+    if isinstance(value, str):
+        return f"text {len(value)} chars"
+    if isinstance(value, dict):
+        return f"object {len(value)} keys"
+    if isinstance(value, list):
+        return f"list {len(value)} items"
+    return type(value).__name__
+
+
 def reply_keys_hint(data: dict) -> str:
-    """The first plain top-level keys of a reply, for finding why its shape came back wrong."""
+    """The first plain top-level keys of a reply, for finding why its shape came back wrong.
+
+    A short plain type value is shown (type=json_object), and a wrapper key shows the kind and
+    size of its value, so a wrapped or stub reply says what it was without any of its content.
+    """
 
     keys = []
     for key in data:
@@ -88,8 +110,39 @@ def reply_keys_hint(data: dict) -> str:
 
     shown = []
     for key in keys[:KEY_HINT_COUNT]:
-        shown.append(key[:KEY_HINT_LENGTH])
+        value = data[key]
+        if key == "type" and isinstance(value, str) and SHORT_TYPE_VALUE.match(value):
+            shown.append(f"type={value}")
+        elif key in REPLY_WRAPPER_KEYS:
+            shown.append(f"{key}={value_shape(value)}")
+        else:
+            shown.append(key[:KEY_HINT_LENGTH])
     return f"(keys: {', '.join(shown)})"
+
+
+def unwrap_reply(data: dict) -> tuple[dict, str | None]:
+    """The answer inside a reply wrapped as {"type": ..., <wrapper>: answer}, and the wrapper's name.
+
+    The inner answer may be an object or a JSON text. It is used only when it holds attorneys, the
+    key every answer has. Any other reply comes back unchanged with None.
+    """
+
+    if "type" not in data or len(data) != 2:
+        return (data, None)
+
+    for key in REPLY_WRAPPER_KEYS:
+        if key not in data:
+            continue
+        inner = data[key]
+        if isinstance(inner, str):
+            inner, error = parse_json_response(inner)
+            if error:
+                return (data, None)
+        if isinstance(inner, dict) and "attorneys" in inner:
+            return (inner, key)
+        return (data, None)
+
+    return (data, None)
 
 
 def validate_extract(data: dict) -> tuple[dict | None, str | None]:
@@ -134,6 +187,10 @@ def extract_case(client: OpenAI, template: str, text: str, row_index: int,
     data, error = parse_json_response(content)
     if error:
         return (None, cost, meta, f"parse: {error}")
+
+    data, wrapper = unwrap_reply(data)
+    if wrapper:
+        logging.info(f"reply was wrapped in '{wrapper}', the answer inside was used")
 
     extract, error = validate_extract(data)
     if error:

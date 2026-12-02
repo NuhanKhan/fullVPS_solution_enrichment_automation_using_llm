@@ -58,6 +58,10 @@ EXTRACT_MODEL = "deepseek/deepseek-v4.1-flash"
 # 40,000 leaves headroom and stops a runaway: one complaint spent about 72,000 reasoning tokens
 # twice and still answered nothing. Reasoning tokens count toward this limit.
 EXTRACT_MAX_TOKENS = 40000
+# About 0.25% of replies come back wrapped as {"type": ..., <one of these>: answer} (40 of 64,600
+# extract and reader calls, 2026-11-24 to 2026-12-02); the answer inside is used. Only the wrapper
+# keys seen in real replies are listed. A bare {"type": ...} stub has no answer and stays an error.
+REPLY_WRAPPER_KEYS = ("content", "response", "data", "value", "payload")
 # One neutral reading per complaint for the matchmaker: a summary, the attorneys and the case
 # data, written by a call that knows no expert. About 11,000 tokens in, roughly $0.003 a case.
 # The version is a fingerprint of the prompt and the model, so a changed prompt reads again.

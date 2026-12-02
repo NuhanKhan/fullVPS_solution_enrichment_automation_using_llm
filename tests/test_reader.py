@@ -250,6 +250,25 @@ class TestReadCase(unittest.TestCase):
                 self.assertEqual(meta["provider"], "CoreWeave")
                 self.assertEqual(error, "reader: summary is missing or too short")
 
+    def test_a_wrapped_reading_is_used(self):
+        client = FakeClient({"type": "json_object", "response": json.dumps(reading_reply())})
+
+        reading, cost, _, error = read_case(client, "{{pdf_text}}", "COMPLAINT TEXT")
+
+        self.assertIsNone(error)
+        self.assertEqual(reading["case_name_short"], "Parker v Mercy Hospital")
+        self.assertAlmostEqual(cost, 0.01)
+
+    def test_a_stub_reading_is_an_error_that_shows_its_type(self):
+        client = FakeClient({"type": "json_object"})
+
+        reading, cost, _, error = read_case(client, "{{pdf_text}}", "COMPLAINT TEXT")
+
+        self.assertIsNone(reading)
+        self.assertAlmostEqual(cost, 0.01)
+        self.assertEqual(error, "reader: attorneys is missing or not a list (keys: type=json_object)")
+
+
 class TestReaderVersion(unittest.TestCase):
 
     def test_version_changes_with_prompt_and_model(self):

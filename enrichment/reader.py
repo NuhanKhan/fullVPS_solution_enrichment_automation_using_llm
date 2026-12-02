@@ -1,3 +1,5 @@
+import logging
+
 from openai import OpenAI
 
 from enrichment.config import (
@@ -8,7 +10,7 @@ from enrichment.config import (
     READER_PROMPT_PATH,
     READER_SUMMARY_MIN_CHARS,
 )
-from enrichment.extract import clean_attorneys, reply_keys_hint
+from enrichment.extract import clean_attorneys, reply_keys_hint, unwrap_reply
 from enrichment.llm import chat, empty_meta, parse_json_response
 from enrichment.prompt_template import fill_template, load_prompt, prompt_version
 
@@ -123,6 +125,10 @@ def read_case(client: OpenAI, template: str, text: str) -> tuple[dict | None, fl
     data, error = parse_json_response(content)
     if error:
         return (None, cost, meta, f"parse: {error}")
+
+    data, wrapper = unwrap_reply(data)
+    if wrapper:
+        logging.info(f"reading was wrapped in '{wrapper}', the reading inside was used")
 
     reading, error = validate_reading(data)
     if error:
