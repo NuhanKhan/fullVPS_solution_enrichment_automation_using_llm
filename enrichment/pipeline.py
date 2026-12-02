@@ -29,6 +29,7 @@ from enrichment.config import (
     OUTPUT_TAB_PATTERN,
     PROMPTS_DIR,
     RETRY_MAX_ATTEMPTS,
+    RETRY_NO_PDF_STEPS,
     SCAN_NOT_READ_ERROR,
 )
 from enrichment.done_rows import read_done_links
@@ -169,7 +170,8 @@ def is_retryable(job: dict, hosts: tuple, fit_field: str | None = None) -> bool:
 
     A job that only carries a warning is not retried, a job that was never finished is not touched,
     a link on a host that never holds a PDF fails again just as free, a scan the claims filter left
-    unread would be left unread again, and a row that already used up RETRY_MAX_ATTEMPTS is left alone
+    unread would be left unread again, a row whose PDF never came back (download or strip failed) may
+    have no PDF behind its link (user's rule), and a row that already used up RETRY_MAX_ATTEMPTS is left alone
     so one bad complaint cannot be paid for for ever.
     """
 
@@ -177,6 +179,8 @@ def is_retryable(job: dict, hosts: tuple, fit_field: str | None = None) -> bool:
     if failure is None:
         return False
     if failure == SCAN_NOT_READ_ERROR:
+        return False
+    if failure.startswith(RETRY_NO_PDF_STEPS):
         return False
     if job.get("attempts", 0) >= RETRY_MAX_ATTEMPTS:
         return False

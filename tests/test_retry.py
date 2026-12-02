@@ -130,10 +130,30 @@ def make_job(status: str = "done", output_rows: list[dict] | None = None,
 
 class TestIsRetryable(unittest.TestCase):
 
-    def test_failed_pdf_row_is_retryable(self):
-        job = make_job(output_rows=failed_download_row(2, "https://example.com/a.pdf"))
+    def test_failed_ocr_row_is_retryable(self):
+        job = make_job(output_rows=failed_ocr_row(2, "https://example.com/a.pdf"))
 
         self.assertTrue(is_retryable(job, ()))
+
+    def test_row_whose_pdf_never_came_back_is_never_retryable(self):
+        # The user's rule (2026-12-01): retry only rows whose PDF link really exists. A download that
+        # failed (404, 500, a time-out) or an answer with no PDF in it proves no PDF, so it is left alone.
+        for error in ("download: 404 Client Error: Not Found", "download: 500 Server Error",
+                      "download: timed out", "strip: no %PDF marker found"):
+            with self.subTest(error=error, where="output row"):
+                rows = failed_download_row(2, "https://example.com/a.pdf")
+                rows[0]["download_error"] = error
+                self.assertFalse(is_retryable(make_job(output_rows=rows), ()))
+            with self.subTest(error=error, where="jobs.error"):
+                job = make_job(output_rows=failed_download_row(2, "https://example.com/a.pdf"), error=error)
+                self.assertFalse(is_retryable(job, ()))
+
+    def test_failure_after_the_pdf_came_back_is_retryable(self):
+        for error in ("ocr: The read operation timed out", "native: timed out", "llm: empty reply",
+                      "validate: attorneys is missing or not a list", "worker: row failed"):
+            with self.subTest(error=error):
+                job = make_job(output_rows=failed_extract_row(2, "https://example.com/a.pdf"), error=error)
+                self.assertTrue(is_retryable(job, ()))
 
     def test_failed_ai_row_is_retryable(self):
         job = make_job(output_rows=failed_extract_row(2, "https://example.com/a.pdf"))
@@ -185,13 +205,13 @@ class TestIsRetryable(unittest.TestCase):
 
     def test_link_that_only_mentions_formsite_is_retryable(self):
         url = "https://pdfserver.amlaw.com/a.pdf?from=formsite.com"
-        job = make_job(output_rows=failed_download_row(2, url), url=url)
+        job = make_job(output_rows=failed_ocr_row(2, url), url=url)
 
         self.assertTrue(is_retryable(job, ("formsite.com",)))
 
     def test_lookalike_host_is_retryable(self):
         url = "https://notformsite.com/a.pdf"
-        job = make_job(output_rows=failed_download_row(2, url), url=url)
+        job = make_job(output_rows=failed_ocr_row(2, url), url=url)
 
         self.assertTrue(is_retryable(job, ("formsite.com",)))
 
@@ -207,13 +227,13 @@ class TestIsRetryable(unittest.TestCase):
         self.assertFalse(is_retryable(job, ()))
 
     def test_row_tried_twice_is_retryable(self):
-        job = make_job(output_rows=failed_download_row(2, "https://example.com/a.pdf"))
+        job = make_job(output_rows=failed_ocr_row(2, "https://example.com/a.pdf"))
         job["attempts"] = RETRY_MAX_ATTEMPTS - 1
 
         self.assertTrue(is_retryable(job, ()))
 
     def test_old_job_without_attempts_is_retryable(self):
-        job = make_job(output_rows=failed_download_row(2, "https://example.com/a.pdf"))
+        job = make_job(output_rows=failed_ocr_row(2, "https://example.com/a.pdf"))
 
         self.assertNotIn("attempts", job)
         self.assertTrue(is_retryable(job, ()))
@@ -229,7 +249,7 @@ class TestIsRetryable(unittest.TestCase):
 
     def test_a_no_ocr_row_that_failed_for_another_reason_is_retryable(self):
         for error in ("validate: attorneys is missing or not a list", "llm: empty reply",
-                      "download: timed out", "native: timed out"):
+                      "native: timed out"):
             with self.subTest(error=error):
                 job = make_job(
                     output_rows=failed_extract_row(2, "https://example.com/a.pdf"),
@@ -420,8 +440,8 @@ class TestRetryRun(RetryBase):
         openrouter = FakeOpenRouter()
         run_id = self.make_finished_run([
             (good_row(2, "https://example.com/2.pdf"), None, COST_PER_CALL),
-            (failed_download_row(3, "https://example.com/3.pdf"),
-             "download: 404 Client Error: Not Found", 0.0),
+            (failed_ocr_row(3, "https://example.com/3.pdf"),
+             "ocr: 503 Service Unavailable", 0.0),
             (good_row(4, "https://example.com/4.pdf"), None, COST_PER_CALL),
         ])
         service = self.make_service(run_id)
@@ -455,8 +475,8 @@ class TestRetryRun(RetryBase):
     def test_good_rows_keep_output_cost_and_time(self):
         run_id = self.make_finished_run([
             (good_row(2, "https://example.com/2.pdf"), None, COST_PER_CALL),
-            (failed_download_row(3, "https://example.com/3.pdf"),
-             "download: 404 Client Error: Not Found", 0.0),
+            (failed_ocr_row(3, "https://example.com/3.pdf"),
+             "ocr: 503 Service Unavailable", 0.0),
         ])
         service = self.make_service(run_id)
         before = self.job_rows(run_id)[0]
@@ -497,8 +517,8 @@ class TestRetryRun(RetryBase):
 
     def test_error_is_cleared_when_the_retry_works(self):
         run_id = self.make_finished_run([
-            (failed_download_row(2, "https://example.com/2.pdf"),
-             "download: 404 Client Error: Not Found", 0.0),
+            (failed_ocr_row(2, "https://example.com/2.pdf"),
+             "ocr: 503 Service Unavailable", 0.0),
         ])
         service = self.make_service(run_id)
 
@@ -550,8 +570,8 @@ class TestRetryRun(RetryBase):
 
     def test_dry_run_changes_nothing_and_counts_per_error(self):
         run_id = self.make_finished_run([
-            (failed_download_row(2, "https://example.com/2.pdf"),
-             "download: 404 Client Error: Not Found", 0.0),
+            (failed_ocr_row(2, "https://example.com/2.pdf"),
+             "ocr: 503 Service Unavailable", 0.0),
             (failed_extract_row(3, "https://example.com/3.pdf"),
              "validate: reply has no attorneys list", COST_PER_CALL),
             (good_row(4, "https://example.com/4.pdf"), None, COST_PER_CALL),
@@ -567,7 +587,7 @@ class TestRetryRun(RetryBase):
         self.assertTrue(summary["dry_run"])
         self.assertEqual(summary["retryable"], 2)
         self.assertEqual(summary["kinds"], {
-            "download: 404 Client Error": 1,
+            "ocr: 503 Service Unavailable": 1,
             "validate: reply has no attorneys list": 1,
         })
         self.assertAlmostEqual(summary["estimated_cost_usd"],
@@ -580,9 +600,9 @@ class TestRetryRun(RetryBase):
 
     def test_retry_respects_max_cost_and_can_be_resumed(self):
         run_id = self.make_finished_run([
-            (failed_download_row(2, "https://example.com/2.pdf"), None, 0.0),
-            (failed_download_row(3, "https://example.com/3.pdf"), None, 0.0),
-            (failed_download_row(4, "https://example.com/4.pdf"), None, 0.0),
+            (failed_ocr_row(2, "https://example.com/2.pdf"), None, 0.0),
+            (failed_ocr_row(3, "https://example.com/3.pdf"), None, 0.0),
+            (failed_ocr_row(4, "https://example.com/4.pdf"), None, 0.0),
         ])
         service = self.make_service(run_id)
         self.export_original(service, run_id)
@@ -605,8 +625,8 @@ class TestRetryRun(RetryBase):
 
     def test_killed_retry_keeps_the_old_rows_and_resumes(self):
         run_id = self.make_finished_run([
-            (failed_download_row(2, "https://example.com/2.pdf"),
-             "download: 404 Client Error: Not Found", 0.0),
+            (failed_ocr_row(2, "https://example.com/2.pdf"),
+             "ocr: 503 Service Unavailable", 0.0),
             (good_row(3, "https://example.com/3.pdf"), None, COST_PER_CALL),
         ])
         service = self.make_service(run_id)
@@ -629,7 +649,7 @@ class TestRetryRun(RetryBase):
         crashed = self.job_rows(run_id)[0]
         self.assertEqual(crashed[1], "working")
         self.assertEqual(crashed[2], old_output)
-        self.assertEqual(crashed[4], "download: 404 Client Error: Not Found")
+        self.assertEqual(crashed[4], "ocr: 503 Service Unavailable")
         self.assertAlmostEqual(float(crashed[3]), 0.0)
 
         summary, error = resume_existing_run(
@@ -646,8 +666,8 @@ class TestRetryRun(RetryBase):
 
     def test_retry_refused_while_another_process_holds_the_run(self):
         run_id = self.make_finished_run([
-            (failed_download_row(2, "https://example.com/2.pdf"),
-             "download: 404 Client Error: Not Found", 0.0),
+            (failed_ocr_row(2, "https://example.com/2.pdf"),
+             "ocr: 503 Service Unavailable", 0.0),
         ])
         service = self.make_service(run_id)
         held, lock_error = acquire_run_lock(TEST_DATABASE_URL, run_id)
@@ -664,8 +684,8 @@ class TestRetryRun(RetryBase):
 
     def test_start_retry_with_a_missing_job_changes_nothing(self):
         run_id = self.make_finished_run([
-            (failed_download_row(2, "https://example.com/2.pdf"),
-             "download: 404 Client Error: Not Found", 0.0),
+            (failed_ocr_row(2, "https://example.com/2.pdf"),
+             "ocr: 503 Service Unavailable", 0.0),
         ])
         job = self.jobs(run_id)[0]
         before = self.job_rows(run_id)
@@ -679,8 +699,8 @@ class TestRetryRun(RetryBase):
 
     def test_row_fixed_by_another_retry_before_the_lock_is_not_put_back(self):
         run_id = self.make_finished_run([
-            (failed_download_row(2, "https://example.com/2.pdf"),
-             "download: 404 Client Error: Not Found", 0.0),
+            (failed_ocr_row(2, "https://example.com/2.pdf"),
+             "ocr: 503 Service Unavailable", 0.0),
         ])
         service = self.make_service(run_id)
         stale_plan, error = retry_plan(self.pool, run_id)
@@ -715,8 +735,8 @@ class TestRetryRun(RetryBase):
 
     def test_lock_is_held_from_put_back_to_the_last_row(self):
         run_id = self.make_finished_run([
-            (failed_download_row(2, "https://example.com/2.pdf"),
-             "download: 404 Client Error: Not Found", 0.0),
+            (failed_ocr_row(2, "https://example.com/2.pdf"),
+             "ocr: 503 Service Unavailable", 0.0),
         ])
         service = self.make_service(run_id)
         prepared, error = prepare_retry(self.pool, service, run_id)
@@ -761,8 +781,8 @@ class TestRetryRun(RetryBase):
 
     def test_lock_is_released_when_the_retry_fails(self):
         run_id = self.make_finished_run([
-            (failed_download_row(2, "https://example.com/2.pdf"),
-             "download: 404 Client Error: Not Found", 0.0),
+            (failed_ocr_row(2, "https://example.com/2.pdf"),
+             "ocr: 503 Service Unavailable", 0.0),
         ])
         service = self.make_service(run_id)
 
@@ -805,8 +825,8 @@ class TestRetryPlanEstimate(RetryBase):
             (failed_ocr_row(2, "https://example.com/2.pdf"), "ocr: 503 Service Unavailable", 0.0),
             (failed_extract_row(3, "https://example.com/3.pdf"),
              "validate: reply has no attorneys list", 0.002),
-            (failed_download_row(4, "https://example.com/4.pdf"),
-             "download: 404 Client Error: Not Found", 0.0),
+            (failed_ocr_row(4, "https://example.com/4.pdf"),
+             "ocr: 503 Service Unavailable", 0.0),
         ])
         self.add_native_step(run_id, self.jobs(run_id)[0]["id"], "84 pages, 84 chars")
 
@@ -899,10 +919,10 @@ class TestRetryPlanEstimate(RetryBase):
 
     def test_left_out_rows_are_counted_in_the_dry_run(self):
         run_id = self.make_finished_run([
-            (failed_download_row(2, "https://example.com/2.pdf"),
-             "download: 404 Client Error: Not Found", 0.0),
-            (failed_download_row(3, "https://example.com/3.pdf"),
-             "download: 404 Client Error: Not Found", 0.0),
+            (failed_ocr_row(2, "https://example.com/2.pdf"),
+             "ocr: 503 Service Unavailable", 0.0),
+            (failed_ocr_row(3, "https://example.com/3.pdf"),
+             "ocr: 503 Service Unavailable", 0.0),
         ])
         self.set_attempts(run_id, 3, RETRY_MAX_ATTEMPTS)
         service = self.make_service(run_id)
@@ -930,8 +950,8 @@ class TestRetrySheetAndBoard(RetryBase):
 
     def test_unedited_tab_is_written_again(self):
         run_id = self.make_finished_run([
-            (failed_download_row(2, "https://example.com/2.pdf"),
-             "download: 404 Client Error: Not Found", 0.0),
+            (failed_ocr_row(2, "https://example.com/2.pdf"),
+             "ocr: 503 Service Unavailable", 0.0),
         ])
         service = self.make_service(run_id)
         self.export_original(service, run_id)
@@ -950,8 +970,8 @@ class TestRetrySheetAndBoard(RetryBase):
 
     def test_edited_tab_is_left_alone_and_a_new_tab_is_used(self):
         run_id = self.make_finished_run([
-            (failed_download_row(2, "https://example.com/2.pdf"),
-             "download: 404 Client Error: Not Found", 0.0),
+            (failed_ocr_row(2, "https://example.com/2.pdf"),
+             "ocr: 503 Service Unavailable", 0.0),
         ])
         service = self.make_service(run_id)
         self.export_original(service, run_id)
@@ -971,7 +991,7 @@ class TestRetrySheetAndBoard(RetryBase):
 
     def test_sorted_tab_counts_as_edited(self):
         run_id = self.make_finished_run([
-            (failed_download_row(2, "https://example.com/2.pdf"), None, 0.0),
+            (failed_ocr_row(2, "https://example.com/2.pdf"), None, 0.0),
             (good_row(3, "https://example.com/3.pdf"), None, COST_PER_CALL),
         ])
         service = self.make_service(run_id)
@@ -989,8 +1009,8 @@ class TestRetrySheetAndBoard(RetryBase):
 
     def test_missing_tab_uses_a_new_tab(self):
         run_id = self.make_finished_run([
-            (failed_download_row(2, "https://example.com/2.pdf"),
-             "download: 404 Client Error: Not Found", 0.0),
+            (failed_ocr_row(2, "https://example.com/2.pdf"),
+             "ocr: 503 Service Unavailable", 0.0),
         ])
         service = self.make_service(run_id)
         self.export_original(service, run_id)
@@ -1006,11 +1026,11 @@ class TestRetrySheetAndBoard(RetryBase):
         self.assertEqual(run["output_tab"], new_tab)
 
     def test_a_retry_with_fewer_rows_uses_a_new_tab(self):
-        old_rows = failed_download_row(2, "https://example.com/2.pdf")
+        old_rows = failed_ocr_row(2, "https://example.com/2.pdf")
         old_rows.append({"row_index": 2, "download_error": "", "extract_error": ""})
         old_rows.append({"row_index": 2, "download_error": "", "extract_error": ""})
         run_id = self.make_finished_run([
-            (old_rows, "download: 404 Client Error: Not Found", 0.0),
+            (old_rows, "ocr: 503 Service Unavailable", 0.0),
         ])
         service = self.make_service(run_id)
         self.export_original(service, run_id)
@@ -1072,8 +1092,8 @@ class TestRetrySheetAndBoard(RetryBase):
             "board": self.board_settings(),
         }
         run_id = self.make_finished_run([
-            (failed_download_row(2, "https://example.com/2.pdf"),
-             "download: 404 Client Error: Not Found", 0.0),
+            (failed_ocr_row(2, "https://example.com/2.pdf"),
+             "ocr: 503 Service Unavailable", 0.0),
         ], settings=settings)
         service = self.board_service(run_id)
         tab = f"Output run {run_id}"
@@ -1093,8 +1113,8 @@ class TestRetrySheetAndBoard(RetryBase):
 
     def test_plain_run_without_board_is_retried_and_exported(self):
         run_id = self.make_finished_run([
-            (failed_download_row(2, "https://example.com/2.pdf"),
-             "download: 404 Client Error: Not Found", 0.0),
+            (failed_ocr_row(2, "https://example.com/2.pdf"),
+             "ocr: 503 Service Unavailable", 0.0),
         ])
         service = self.make_service(run_id)
         self.export_original(service, run_id)

@@ -73,7 +73,7 @@ MATCH_MODEL = EXTRACT_MODEL
 MATCH_MAX_TOKENS = 8000
 MATCH_MAX_MATCHES = 8
 ESTIMATED_COST_PER_MATCH = 0.002
-ESTIMATED_COST_PER_MATCH_ROW = 0.025  # a whole complaint nobody read yet: reading, match, about 3 prompts, its share of OCR and lookups. Not measured yet
+ESTIMATED_COST_PER_MATCH_ROW = 0.025  # a whole complaint nobody read yet: reading, match, up to 5 prompts, its share of OCR and lookups. Not measured yet
 MATCH_MISSES_PATTERN = "output/match_misses_{engine}.csv"
 
 # A match run has no expert file: the name it stores in runs.expert, so a resume and an export
@@ -110,9 +110,10 @@ JEV_PROVIDER_NAMES = ("TypeSafe",)
 JEV_TIMEOUT = 60
 JEV_FIT_THRESHOLD = 0.3
 JEV_STRONG_THRESHOLD = 0.5
-# The user's choice (2026-11-24): the first three ranked experts, then every apart expert, get
-# the full prompt. Not used in a run yet.
-MATCH_FULL_PROMPTS = 3
+# The user's choice (2026-12-01, was 3 since 2026-11-24): the first five ranked experts, then every
+# apart expert, get the full prompt. On 8,237 complaints of one board week best 3 kept 82.4% of the
+# strong fits Jev found and best 5 kept 98.7%, for about 0.8 more paid prompts a complaint.
+MATCH_FULL_PROMPTS = 5
 # A broad expert fits most complaints, so it is left out of the ranked list and added after it.
 # It takes no place from another expert and its own pair counts in no rank. Each one has its own
 # fit cut-off (p1 + p2): it is predicted at that cut-off whatever JEV_FIT_THRESHOLD says, and below
@@ -278,4 +279,6 @@ OCR_CACHE_DIR = ".cache/ocr"  # OCR text by PDF link, reused when a prompt chang
 ESTIMATED_COST_PER_ROW = 0.015  # for the run plan only; a 258 row trial averaged $0.0085 per native PDF, $0.050 per scan, $0.015 over all paid rows
 ESTIMATED_LLM_COST_PER_ROW = 0.0085  # a native PDF with no OCR, measured on the same 258 row trial
 RETRY_MAX_ATTEMPTS = 3  # --retry-failed leaves out a row that already failed this many times
+# --retry-failed leaves out a row whose PDF never came back: the link may not exist (user, 2026-12-01)
+RETRY_NO_PDF_STEPS = ("download:", "strip:")
 NON_PDF_HOSTS = ("formsite.com",)  # links on these hosts never hold a PDF; they fail at strip: for free

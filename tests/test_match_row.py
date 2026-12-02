@@ -50,6 +50,8 @@ EXPERT_A = "expert-a"
 EXPERT_B = "expert-b"
 EXPERT_C = "expert-c"
 EXPERT_D = "expert-d"
+EXPERT_E = "expert-e"
+EXPERT_F = "expert-f"
 APART_EXPERT = "expert-apart"
 MEDILEX = "medilex_medical"
 
@@ -139,7 +141,7 @@ def prompts_for(expert: str) -> dict:
 
 PROMPTS_BY_EXPERT = {
     expert: prompts_for(expert)
-    for expert in (EXPERT_A, EXPERT_B, EXPERT_C, EXPERT_D, APART_EXPERT, MEDILEX)
+    for expert in (EXPERT_A, EXPERT_B, EXPERT_C, EXPERT_D, EXPERT_E, EXPERT_F, APART_EXPERT, MEDILEX)
 }
 
 
@@ -420,18 +422,21 @@ class TestProcessMatchRow(MatchRowTestCase):
                          ["strong_fit", "possible_fit", "possible_fit", "possible_fit"])
         self.assertEqual([row["match_percent"] for row in output_rows], [92, 81, 75, 60])
 
-    def test_fourth_ranked_expert_is_not_asked_but_is_named(self):
+    def test_sixth_ranked_expert_is_not_asked_but_is_named(self):
+        # Best 5 since 2026-12-01 (MATCH_FULL_PROMPTS, was 3)
         predictions = [
             {"expert": expert, "fit": "possible_fit", "confidence": percent, "reason": "", "apart": False}
-            for expert, percent in ((EXPERT_A, 92), (EXPERT_B, 81), (EXPERT_C, 75), (EXPERT_D, 60))
+            for expert, percent in ((EXPERT_A, 92), (EXPERT_B, 81), (EXPERT_C, 75), (EXPERT_D, 66),
+                                    (EXPERT_E, 61), (EXPERT_F, 48))
         ]
         openrouter = self.client()
 
         output_rows, _cost = self.process(engine=FakeEngine(predictions=predictions), openrouter=openrouter)
 
-        self.assertEqual(openrouter.completions.extract_calls, 3)
-        self.assertEqual([row["expert"] for row in output_rows], [EXPERT_A, EXPERT_B, EXPERT_C])
-        self.assertIn(f"{EXPERT_D} 60", output_rows[0]["matched_experts"])
+        self.assertEqual(openrouter.completions.extract_calls, 5)
+        self.assertEqual([row["expert"] for row in output_rows],
+                         [EXPERT_A, EXPERT_B, EXPERT_C, EXPERT_D, EXPERT_E])
+        self.assertIn(f"{EXPERT_F} 48", output_rows[0]["matched_experts"])
 
     def test_spaces_around_the_link_are_removed(self):
         self.link = f"  {URL} "
