@@ -1,7 +1,11 @@
 import unittest
 
 from enrichment.ask_experts import experts_to_ask
-from enrichment.config import JEV_FIT_THRESHOLD, MATCH_FULL_PROMPTS
+from enrichment.config import (
+    JEV_FIT_THRESHOLD,
+    MATCH_FULL_PROMPTS,
+    MATCH_SURE_CONFIDENCE,
+)
 
 EXPERT_A = "expert-a"
 EXPERT_B = "expert-b"
@@ -13,8 +17,8 @@ EXPERT_G = "expert-g"
 EXPERT_H = "expert-h"
 
 
-def prediction(expert: str, apart: bool = False) -> dict:
-    return {"expert": expert, "fit": "strong_fit", "confidence": 90, "reason": "", "apart": apart}
+def prediction(expert: str, apart: bool = False, confidence: int = 90) -> dict:
+    return {"expert": expert, "fit": "strong_fit", "confidence": confidence, "reason": "", "apart": apart}
 
 
 class TestExpertsToAsk(unittest.TestCase):
@@ -59,10 +63,57 @@ class TestExpertsToAsk(unittest.TestCase):
         self.assertEqual(experts_to_ask(predictions, top=2), [EXPERT_A, EXPERT_B])
         self.assertEqual(experts_to_ask([], top=2), [])
 
+    def test_a_ranked_expert_past_the_first_five_is_asked_when_the_matchmaker_is_sure(self):
+        predictions = [
+            prediction(EXPERT_A, confidence=99),
+            prediction(EXPERT_B, confidence=99),
+            prediction(EXPERT_C, confidence=98),
+            prediction(EXPERT_D, confidence=97),
+            prediction(EXPERT_E, confidence=96),
+            prediction(EXPERT_F, confidence=95),
+            prediction(EXPERT_G, confidence=94),
+        ]
+
+        # 95 is sure enough, 94 is not
+        self.assertEqual(experts_to_ask(predictions),
+                         [EXPERT_A, EXPERT_B, EXPERT_C, EXPERT_D, EXPERT_E, EXPERT_F])
+
+    def test_sure_experts_come_after_the_ranked_ones_and_before_the_apart_ones(self):
+        predictions = [
+            prediction(EXPERT_A),
+            prediction(EXPERT_B),
+            prediction(EXPERT_C),
+            prediction(EXPERT_D),
+            prediction(EXPERT_E),
+            prediction(EXPERT_F, confidence=70),
+            prediction(EXPERT_G, confidence=99),
+            prediction(EXPERT_H, apart=True, confidence=99),
+        ]
+
+        # A less sure expert ranked before a sure one does not come in with it
+        self.assertEqual(experts_to_ask(predictions),
+                         [EXPERT_A, EXPERT_B, EXPERT_C, EXPERT_D, EXPERT_E, EXPERT_G, EXPERT_H])
+
+    def test_an_apart_expert_is_never_added_twice_however_sure(self):
+        predictions = [
+            prediction(EXPERT_A, apart=True, confidence=99),
+            prediction(EXPERT_B, confidence=99),
+        ]
+
+        self.assertEqual(experts_to_ask(predictions), [EXPERT_B, EXPERT_A])
+
+    def test_the_sure_confidence_can_be_given(self):
+        predictions = [prediction(expert, confidence=80) for expert in (EXPERT_A, EXPERT_B, EXPERT_C)]
+
+        self.assertEqual(experts_to_ask(predictions, top=1, sure=80), [EXPERT_A, EXPERT_B, EXPERT_C])
+        self.assertEqual(experts_to_ask(predictions, top=1, sure=81), [EXPERT_A])
+
     def test_the_configured_threshold_and_limit(self):
         self.assertEqual(JEV_FIT_THRESHOLD, 0.3)
         # The user's choice 2026-12-01 (was 3): best 5 kept 98.7% of the found strong fits on 8,237 complaints
         self.assertEqual(MATCH_FULL_PROMPTS, 5)
+        # The user's choice 2026-12-02: a ranked expert past the first five is asked at 95 or more
+        self.assertEqual(MATCH_SURE_CONFIDENCE, 95)
 
 
 if __name__ == "__main__":

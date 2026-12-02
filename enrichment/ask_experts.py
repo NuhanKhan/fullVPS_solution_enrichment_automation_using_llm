@@ -1,18 +1,22 @@
-from enrichment.config import MATCH_FULL_PROMPTS
+from enrichment.config import MATCH_FULL_PROMPTS, MATCH_SURE_CONFIDENCE
 
 
-def experts_to_ask(predictions: list[dict], top: int = MATCH_FULL_PROMPTS) -> list[str]:
-    """The experts who get the full prompt: the first top ranked, then every apart expert.
+def experts_to_ask(predictions: list[dict], top: int = MATCH_FULL_PROMPTS,
+                   sure: int = MATCH_SURE_CONFIDENCE) -> list[str]:
+    """The experts who get the full prompt: the first top ranked, then every later ranked expert
+    whose confidence is at least sure, then every apart expert.
 
     An apart expert takes no rank place, so it is added after the ranked ones. An expert already
-    in the first top is not repeated. A shorter list is returned as it is.
+    chosen is not repeated. A shorter list is returned as it is.
     """
 
     chosen = []
+    ranked = 0
     for entry in predictions:
         if entry.get("apart") is True:
             continue
-        if len(chosen) < top:
+        ranked += 1
+        if ranked <= top or entry["confidence"] >= sure:
             chosen.append(entry["expert"])
 
     for entry in predictions:

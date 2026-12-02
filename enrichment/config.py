@@ -73,7 +73,7 @@ MATCH_MODEL = EXTRACT_MODEL
 MATCH_MAX_TOKENS = 8000
 MATCH_MAX_MATCHES = 8
 ESTIMATED_COST_PER_MATCH = 0.002
-ESTIMATED_COST_PER_MATCH_ROW = 0.025  # a whole complaint nobody read yet: reading, match, up to 5 prompts, its share of OCR and lookups. Not measured yet
+ESTIMATED_COST_PER_MATCH_ROW = 0.025  # a whole complaint nobody read yet: reading, match, 5 prompts or a few more, its share of OCR and lookups. Not measured yet
 MATCH_MISSES_PATTERN = "output/match_misses_{engine}.csv"
 
 # A match run has no expert file: the name it stores in runs.expert, so a resume and an export
@@ -114,6 +114,10 @@ JEV_STRONG_THRESHOLD = 0.5
 # apart expert, get the full prompt. On 8,237 complaints of one board week best 3 kept 82.4% of the
 # strong fits Jev found and best 5 kept 98.7%, for about 0.8 more paid prompts a complaint.
 MATCH_FULL_PROMPTS = 5
+# The user's choice (2026-12-02): a ranked expert past the first five also gets the full prompt when
+# the matchmaker's confidence is at least this (percent). On 225 mixed complaints that added 18
+# prompts on 14 complaints, 7 of the 11 with a saved answer a fit (rank 5: about 51%).
+MATCH_SURE_CONFIDENCE = 95
 # A broad expert fits most complaints, so it is left out of the ranked list and added after it.
 # It takes no place from another expert and its own pair counts in no rank. Each one has its own
 # fit cut-off (p1 + p2): it is predicted at that cut-off whatever JEV_FIT_THRESHOLD says, and below

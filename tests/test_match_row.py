@@ -52,6 +52,7 @@ EXPERT_C = "expert-c"
 EXPERT_D = "expert-d"
 EXPERT_E = "expert-e"
 EXPERT_F = "expert-f"
+EXPERT_G = "expert-g"
 APART_EXPERT = "expert-apart"
 MEDILEX = "medilex_medical"
 
@@ -141,7 +142,7 @@ def prompts_for(expert: str) -> dict:
 
 PROMPTS_BY_EXPERT = {
     expert: prompts_for(expert)
-    for expert in (EXPERT_A, EXPERT_B, EXPERT_C, EXPERT_D, EXPERT_E, EXPERT_F, APART_EXPERT, MEDILEX)
+    for expert in (EXPERT_A, EXPERT_B, EXPERT_C, EXPERT_D, EXPERT_E, EXPERT_F, EXPERT_G, APART_EXPERT, MEDILEX)
 }
 
 
@@ -437,6 +438,23 @@ class TestProcessMatchRow(MatchRowTestCase):
         self.assertEqual([row["expert"] for row in output_rows],
                          [EXPERT_A, EXPERT_B, EXPERT_C, EXPERT_D, EXPERT_E])
         self.assertIn(f"{EXPERT_F} 48", output_rows[0]["matched_experts"])
+
+    def test_a_sure_seventh_ranked_expert_is_asked_with_its_own_rank(self):
+        # Since 2026-12-02 a ranked expert past the first five is asked at MATCH_SURE_CONFIDENCE or more
+        predictions = [
+            {"expert": expert, "fit": "possible_fit", "confidence": percent, "reason": "", "apart": False}
+            for expert, percent in ((EXPERT_A, 99), (EXPERT_B, 98), (EXPERT_C, 97), (EXPERT_D, 96),
+                                    (EXPERT_E, 96), (EXPERT_F, 94), (EXPERT_G, 95))
+        ]
+        openrouter = self.client()
+
+        output_rows, _cost = self.process(engine=FakeEngine(predictions=predictions), openrouter=openrouter)
+
+        self.assertEqual(openrouter.completions.extract_calls, 6)
+        self.assertEqual([row["expert"] for row in output_rows],
+                         [EXPERT_A, EXPERT_B, EXPERT_C, EXPERT_D, EXPERT_E, EXPERT_G])
+        self.assertEqual([row["match_rank"] for row in output_rows], [1, 2, 3, 4, 5, 7])
+        self.assertIn(f"{EXPERT_F} 94", output_rows[0]["matched_experts"])
 
     def test_spaces_around_the_link_are_removed(self):
         self.link = f"  {URL} "
