@@ -252,23 +252,27 @@
     "draft": true
   },
   "david_smith_product_liability": {
-    "specialty": "Mechanical and structural failure, heavy equipment and product safety",
+    "specialty": "Mechanical and safety engineering: equipment, products, premises hazards, workplace safety",
     "group": "engineering",
     "accepts": [
-      "mechanical or structural failure",
-      "heavy equipment or machinery",
-      "lifts, trailers, conveyors or cranes",
-      "product design or safety defect",
-      "failure under foreseeable use",
-      "lack of guarding, warnings or safety systems",
-      "hydraulic or load-bearing failure",
-      "forklift or aerial lift incident",
-      "failure of a safety mechanism"
+      "product or mechanical failure during normal or foreseeable use",
+      "forklift, aerial lift, scissor lift or heavy equipment incident",
+      "machinery, conveyor, crane or rigging accident",
+      "trailer, hitch or load securement failure",
+      "missing guarding, warnings or safety systems",
+      "structural or load-bearing failure of a ceiling, railing, chair or fixture",
+      "slip, trip or fall on a floor, walkway, parking lot or curb",
+      "stair, handrail or floor transition hazard",
+      "automatic door, elevator or escalator malfunction",
+      "workplace or construction site safety",
+      "building condition or code compliance",
+      "recreational equipment such as ziplines, lifts or trampoline parks"
     ],
     "rejects": [
-      "purely medical, pharmaceutical or accounting matters",
+      "purely medical, pharmaceutical, accounting or economic matters",
       "legal malpractice or employment discrimination",
-      "no engineering or physical-hazard issue"
+      "intentional harm with no physical hazard",
+      "no engineering, accident, premises or physical-hazard issue"
     ],
     "draft": true
   },
