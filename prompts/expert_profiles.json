@@ -207,23 +207,27 @@
     "draft": true
   },
   "crista_lopes_ai_software_ip": {
-    "specialty": "Software source code similarity, AI systems and software copyright analysis",
+    "specialty": "Software engineering, source code, AI systems and software IP disputes",
     "group": "technology_and_ip",
     "accepts": [
-      "source code copying",
-      "software copyright",
-      "trade secret software misuse",
-      "LLM or AI training data",
-      "algorithmic similarity",
-      "SaaS implementation or architecture defects",
-      "distributed system failures",
-      "software performance analysis"
+      "software patent infringement",
+      "source code copying or similarity",
+      "software copyright infringement",
+      "trade secret misuse of software or source code",
+      "AI or LLM training on copyrighted data",
+      "AI model, dataset or weights misappropriation",
+      "AI or algorithm behavior, bias or design dispute",
+      "open source license violation",
+      "SaaS implementation or software architecture defect",
+      "software performance or distributed system failure",
+      "technical software contract or technology partnership dispute",
+      "technical cybersecurity or data breach analysis"
     ],
     "rejects": [
-      "business or employment disputes",
+      "business or employment dispute where software is incidental",
       "personal injury",
-      "consumer protection",
-      "non-technical contract disputes"
+      "consumer protection with no technical software issue",
+      "non-technical contract dispute"
     ],
     "draft": true
   },
@@ -620,52 +624,55 @@
     "draft": true
   },
   "nick_spallone_car_wash": {
-    "specialty": "Car wash operations, equipment, design and facility layout",
+    "specialty": "Car wash operations, premises, equipment, development and business disputes",
     "group": "premises_and_safety",
     "accepts": [
-      "car wash conveyor or tunnel injury",
-      "vehicle damage in a car wash",
-      "car wash loading or staff direction",
-      "wash water or drainage slip and fall",
-      "car wash equipment maintenance or shutdown",
-      "car wash worker injury",
-      "car wash design, construction or performance dispute",
-      "car wash entrance, exit or circulation design"
+      "injury or vehicle damage at a car wash",
+      "conveyor, tunnel or wash equipment incident",
+      "slip, trip or fall on car wash premises, including ice or water",
+      "vehicle collision inside, entering or leaving a car wash",
+      "car wash attendant or employee injury",
+      "car wash design, construction, renovation or equipment installation",
+      "car wash layout, site access, drainage or traffic flow",
+      "car wash employee wage, overtime, discrimination or termination claim",
+      "accessibility of a car wash facility, parking, vacuums or pay station",
+      "car wash membership, billing, refund or customer dispute",
+      "car wash lease, ownership, financing, permit or vendor contract",
+      "car wash trademark or business-practice dispute"
     ],
     "rejects": [
-      "car wash only as the location or employer",
-      "generic wage or overtime claim",
-      "discrimination or wrongful termination",
-      "routine ADA parking or signage claim",
-      "billing, lease or ownership dispute"
+      "car wash only a landmark or passing mention",
+      "car wash only in a bank statement or a list of businesses",
+      "public-road collision near a car wash with no link to it",
+      "oil change or auto repair with no car wash connection"
     ],
     "draft": true
   },
   "paul_johnson_construction_defects": {
-    "specialty": "Construction defects, workmanship, building envelope and contractor negligence",
+    "specialty": "Construction defects, workmanship, contractor performance and construction disputes",
     "group": "engineering",
     "accepts": [
       "construction defects or defective workmanship",
-      "contractor or subcontractor negligence",
-      "residential or light commercial construction",
-      "remodeling or renovation",
-      "improper installation",
-      "water intrusion or waterproofing",
-      "roofing or building envelope issues",
-      "windows or doors",
-      "framing",
-      "flooring, tile, stone or cabinetry",
-      "stairs, railings, balconies or decks",
-      "building code, ADA, IRC, IBC or OSHA compliance"
+      "contractor or subcontractor negligence or poor performance",
+      "residential, light commercial or tenant build-out construction",
+      "remodeling or renovation work",
+      "water intrusion, waterproofing, roofing or building envelope",
+      "windows, doors, framing, flooring, tile, cabinetry or finishes",
+      "defective stairs, railings, balconies, decks or walkways",
+      "injury from a construction defect or at a construction or renovation site",
+      "building code, ADA, IRC, IBC or OSHA construction compliance",
+      "construction contract, payment, draw, extra work or subcontractor dispute",
+      "construction delay, scheduling or management dispute",
+      "design-build or owner's representative dispute"
     ],
     "rejects": [
       "pure slip and fall involving a spill or debris",
       "snow or ice case with no construction defect",
       "inadequate security",
-      "property management negligence only",
-      "routine maintenance without a construction component",
-      "janitorial or cleaning negligence",
-      "pure architectural professional negligence"
+      "property management or janitorial negligence only",
+      "structural, MEP or geotechnical engineering calculations",
+      "pure architectural professional negligence",
+      "product liability unrelated to installation"
     ],
     "draft": true
   },
