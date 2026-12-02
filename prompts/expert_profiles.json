@@ -19,15 +19,18 @@
     "draft": true
   },
   "al_vangura_product_liability": {
-    "specialty": "Product design, mechanical and electro-mechanical failure analysis, testing and safety standards",
+    "specialty": "Product design, mechanical failure, testing, human factors and injury biomechanics",
     "group": "engineering",
     "accepts": [
-      "alleged product defect",
-      "mechanical or electro-mechanical failure",
-      "failure during normal or foreseeable use",
-      "inadequate testing or validation",
-      "human factors or usability issues",
-      "safety mechanism or guarding failure"
+      "product design, manufacturing or warning defect",
+      "product failed during normal or foreseeable use",
+      "mechanical or electro-mechanical malfunction",
+      "medical device mechanical failure or malfunction",
+      "inadequate product testing or validation",
+      "human factors, usability or foreseeable misuse",
+      "safety mechanism or guarding failure",
+      "consumer product, tool or appliance injury",
+      "injury biomechanics tied to product use"
     ],
     "rejects": [
       "pure medical malpractice",
@@ -37,21 +40,25 @@
     "draft": true
   },
   "amanda_sedlik_ehr_nurse_consultant": {
-    "specialty": "Nursing, EHR and medical record analysis for malpractice and long-term care cases",
+    "specialty": "Nursing, medical record, chronology and EHR review for malpractice cases",
     "group": "medical",
     "accepts": [
-      "multiple facilities or episodes of care",
-      "nursing assessment or monitoring failures",
-      "documentation or escalation failures",
-      "delayed diagnosis across multiple encounters",
-      "EHR audit trail or metadata issues",
-      "nursing home or long-term care",
-      "complex wrongful death timeline reconstruction"
+      "medical, dental or nursing malpractice needing medical record review",
+      "care across multiple facilities, providers or visits",
+      "nursing assessment, monitoring or escalation failures",
+      "delayed or missed diagnosis over several encounters",
+      "medication, order, result or handoff errors",
+      "missing, altered or late medical documentation",
+      "EHR audit trail, metadata or timestamp issues",
+      "nursing home, assisted living, hospice or long-term care neglect",
+      "hospital negligence or clinical workflow failure",
+      "wrongful death after medical care",
+      "long or disputed treatment timeline"
     ],
     "rejects": [
-      "no medical or nursing component",
-      "contractual, financial or employment harm only",
-      "property or reputational harm only"
+      "no medical, nursing or medical-record component",
+      "medical facts only incidental to the dispute",
+      "contractual, financial or employment harm only"
     ],
     "draft": true
   },
@@ -464,16 +471,15 @@
     "group": "business_and_property",
     "accepts": [
       "falling tree or limb injury or damage",
-      "hazardous tree or negligent tree care",
+      "hazardous tree or negligent tree care or inspection",
       "unauthorized tree removal or timber trespass",
       "tree or plant damage appraisal",
       "construction damage to trees or roots",
-      "root or branch nuisance",
-      "utility vegetation management",
+      "root, branch, view or vegetation nuisance between neighbors",
+      "sidewalk or pavement trip hazard caused by tree roots or stump removal",
+      "utility or wildfire vegetation management",
       "tree care worker injury",
-      "wildfire vegetation mitigation",
-      "wetland or shoreline restoration dispute",
-      "vegetation-related erosion or slope failure",
+      "vegetation, erosion, slope or wetland restoration dispute",
       "herbicide damage to trees or plants"
     ],
     "rejects": [
@@ -585,18 +591,17 @@
     "draft": true
   },
   "laura_van_de_laar_ent": {
-    "specialty": "Otolaryngology, sinus, thyroid, airway and head and neck surgery",
+    "specialty": "Otolaryngology: ear, nose, throat, sinus, thyroid, airway and head and neck surgery",
     "group": "medical",
     "accepts": [
-      "sinus surgery",
-      "nasal airway surgery or septoplasty",
+      "sinus, nasal or septoplasty surgery complication",
       "thyroid or parathyroid surgery",
-      "vocal cord injury",
-      "airway surgery",
-      "neck mass treatment",
+      "vocal cord or laryngeal injury",
+      "airway surgery or airway injury from intubation",
+      "neck mass or head and neck tumor care",
       "head and neck surgical complications",
-      "ENT diagnostic failure",
-      "facial trauma involving nasal structures"
+      "missed or delayed ENT diagnosis",
+      "ENT injury such as a temporal bone fracture or hearing loss needing ENT care"
     ],
     "rejects": [
       "orthopedics",
