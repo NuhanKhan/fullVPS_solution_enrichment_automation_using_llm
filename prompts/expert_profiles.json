@@ -956,6 +956,30 @@
     "rejects": [],
     "draft": true
   },
+  "tim_martin_mining_safety": {
+    "specialty": "Mining and quarry operational safety, MSHA compliance and conveyor safety",
+    "group": "premises_and_safety",
+    "accepts": [
+      "mine or quarry worker injury or death from unsafe operations",
+      "MSHA compliance at a mine or quarry",
+      "conveyor guarding or entanglement",
+      "crusher, hopper, chute or stockpile engulfment or crushing",
+      "lockout or unexpected startup during maintenance",
+      "haul truck or mobile equipment site traffic at a mine",
+      "fall from a mine platform, catwalk or elevated conveyor",
+      "mine roof fall, collapse, fire or explosion",
+      "mine dust or ventilation controls",
+      "industrial conveyor or bulk material handling injury"
+    ],
+    "rejects": [
+      "medical treatment after a mining injury",
+      "mining royalties, contracts or mineral rights",
+      "public-road vehicle collision",
+      "metallurgical or structural design only",
+      "medical or toxic exposure causation only"
+    ],
+    "draft": true
+  },
   "veronica_carullo_pediatric_anesthesiology": {
     "specialty": "Pediatric anesthesiology, airway management, sedation and perioperative safety",
     "group": "medical",

@@ -57,6 +57,7 @@ PRODUCTION_DEVIATIONS = {
     "sameer_somal_defamation_valuations": {"shared_column_names"},
     "sandra_clark_andrew_zimbaldi_property_management": {"no_drafting_leftovers", "shared_case_name_format"},
     "steve_white_forensic_pathology": {"fit_scale_triggers_email_lookup"},
+    "tim_martin_mining_safety": {"no_hard_coded_opener"},
     "wayne_evans_gymnastics": {"no_hard_coded_opener"},
 }
 
