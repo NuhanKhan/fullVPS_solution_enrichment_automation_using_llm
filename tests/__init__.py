@@ -10,3 +10,5 @@ os.environ["DATABASE_URL"] = "postgresql://nobody:nothing@127.0.0.1:1/nothing"
 os.environ["OPENROUTER_API_KEY"] = "test-openrouter"
 os.environ["MISTRAL_API_KEY"] = "test-mistral"
 os.environ["SMARTLEAD_API_KEY"] = ""
+# A GPU server sets OCR_BACKEND=local in its .env; the tests must see the default.
+os.environ["OCR_BACKEND"] = "mistral"

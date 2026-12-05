@@ -4,6 +4,8 @@ import sys
 import unittest
 from pathlib import Path
 
+from enrichment.config import OCR_BACKEND
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 READ_BACKEND = "import enrichment.config as c; print(c.OCR_BACKEND)"
 
@@ -46,6 +48,13 @@ class TestOcrBackendFromTheEnvironment(unittest.TestCase):
         self.assertIn("OCR_BACKEND", result.stderr)
         self.assertIn("gpu", result.stderr)
 
+
+
+class TestTheSuiteIgnoresTheMachinesBackend(unittest.TestCase):
+
+    def test_the_test_package_pins_the_backend_to_mistral(self):
+        # A server with OCR_BACKEND=local in its .env must not change what the tests see.
+        self.assertEqual(OCR_BACKEND, "mistral")
 
 if __name__ == "__main__":
     unittest.main()
