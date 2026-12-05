@@ -5,6 +5,7 @@ it busy may be repeated. A paid call's one-attempt rule does not apply here. A t
 repeated: the service may still be reading the document, and a second ask would read it twice.
 """
 
+import html
 import logging
 import time
 
@@ -34,7 +35,7 @@ def parse_ocr_reply(data: dict) -> tuple[str | None, int, dict, str | None]:
     pages = data.get("pages")
     if not pages:
         return (None, 0, {}, "local reply has no pages")
-    text = "\n".join(pages)
+    text = html.unescape("\n".join(pages))
     if not text.strip():
         return (None, 0, {}, "local OCR returned no text")
     meta = {

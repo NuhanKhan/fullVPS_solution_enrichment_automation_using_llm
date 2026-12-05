@@ -43,8 +43,9 @@ curl --data-binary @a.pdf -H "Content-Type: application/pdf" http://172.17.0.1:8
 A pipeline takes about a minute to build, so `/health` answers `503` until the workers are ready and
 the app exits with an `ocr:` error when it is not. Each worker writes the PDF to a temporary file,
 reads it with `predict(..., use_queues=True)`, and removes the file. Image tags and div wrappers are
-removed, HTML tables are kept, and a phrase the model loops 15 or more times is cut to one copy; the
-page is counted in `looped_pages` rather than treated as an error.
+removed, HTML tables come back as plain lines with the cells of each row joined by ` | `, and a
+phrase the model loops 15 or more times is cut to one copy; the page is counted in `looped_pages`
+rather than treated as an error.
 
 ## Run it as a systemd service
 

@@ -512,6 +512,24 @@ class TestLocalOcrInGetPdfText(unittest.TestCase):
         self.assertEqual(result["text"], "local scan")
         self.assertEqual(result["cost"], 0.0)
 
+    def test_local_ocr_text_has_entities_decoded(self):
+        reply = SimpleNamespace(
+            status_code=200,
+            text="",
+            json=lambda: {"pages": ["Smith &amp; Jones"], "page_count": 1,
+                          "looped_pages": 0, "seconds": 0.1},
+        )
+        client = LocalOcrClient(LOCAL_OCR_URL, LOCAL_OCR_TIMEOUT)
+        steps = FakeSteps()
+        with patch("enrichment.pdf_text.download_pdf", return_value=(b"%PDF-1.7 body", None)), \
+                patch("enrichment.pdf_text.read_native_text",
+                      return_value=(document(*[STAMP_PAGE] * 3), 3, None, 0, 10)), \
+                patch("enrichment.local_ocr.requests.post", return_value=reply):
+            result = get_pdf_text(client, "https://example.com/a.pdf", steps)
+
+        self.assertIsNone(result["error"])
+        self.assertEqual(result["text"], "Smith & Jones")
+
     def test_scan_read_locally_records_an_ocr_step_with_the_local_provider_pages_and_looped_count(self):
         reply = ("local scan", 3, {"provider": LOCAL_OCR_PROVIDER, "looped_pages": 2, "seconds": 0.5}, None)
 

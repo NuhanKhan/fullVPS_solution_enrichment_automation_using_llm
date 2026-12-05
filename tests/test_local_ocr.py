@@ -52,6 +52,22 @@ class TestParseOcrReply(unittest.TestCase):
         self.assertEqual(pages, 0)
         self.assertEqual(error, "local OCR returned no text")
 
+    def test_parse_ocr_reply_decodes_html_entities_like_the_mistral_path(self):
+        text, _pages, _meta, error = parse_ocr_reply(
+            {"pages": ["Smith &amp; Jones", "&quot;quoted&quot;"], "page_count": 2}
+        )
+
+        self.assertEqual(text, 'Smith & Jones\n"quoted"')
+        self.assertIsNone(error)
+
+    def test_angle_bracket_email_survives_entity_decoding(self):
+        text, _pages, _meta, error = parse_ocr_reply(
+            {"pages": ["Contact <jane@example.com>"], "page_count": 1}
+        )
+
+        self.assertEqual(text, "Contact <jane@example.com>")
+        self.assertIsNone(error)
+
 
 class TestReadPdf(unittest.TestCase):
 
