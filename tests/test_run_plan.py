@@ -3,7 +3,12 @@ import unittest
 
 from psycopg_pool import ConnectionPool
 
-from enrichment.config import NON_PDF_HOSTS
+from enrichment.config import (
+    ESTIMATED_COST_PER_ROW,
+    ESTIMATED_LLM_COST_PER_ROW,
+    MISTRAL_OCR_COST_PER_PAGE,
+    NON_PDF_HOSTS,
+)
 from enrichment.db import apply_schema
 from enrichment.pipeline import plan_rows
 from enrichment.run_plan import (
@@ -12,8 +17,10 @@ from enrichment.run_plan import (
     estimate_cost_lanes,
     is_non_pdf_link,
     lookup_still_owed,
+    ocr_page_cost,
     plan_message,
     prompt_change_error,
+    retry_row_estimate,
     row_status,
     scan_not_read_message,
 )
@@ -281,3 +288,27 @@ class TestEstimateCostLanes(unittest.TestCase):
 
         self.assertAlmostEqual(estimate_cost_lanes(statuses, lanes, "redo", 0.015, 0.0085), 0.0235)
         self.assertAlmostEqual(estimate_cost_lanes(statuses, lanes, "keep", 0.015, 0.0085), 0.0085)
+
+
+class TestOcrPageCost(unittest.TestCase):
+
+    def test_mistral_pages_keep_their_price_and_local_pages_are_free(self):
+        self.assertAlmostEqual(ocr_page_cost("mistral"), MISTRAL_OCR_COST_PER_PAGE)
+        self.assertEqual(ocr_page_cost("local"), 0.0)
+
+
+class TestRetryEstimateLocalBackend(unittest.TestCase):
+
+    def test_retry_estimate_counts_scan_pages_as_free_with_the_local_backend(self):
+        self.assertAlmostEqual(
+            retry_row_estimate("ocr: local OCR service not reachable at http://x", 84, "local"),
+            ESTIMATED_LLM_COST_PER_ROW,
+        )
+        self.assertAlmostEqual(
+            retry_row_estimate("ocr: 503 Service Unavailable", 84, "mistral"),
+            84 * MISTRAL_OCR_COST_PER_PAGE + ESTIMATED_LLM_COST_PER_ROW,
+        )
+        self.assertEqual(
+            retry_row_estimate("ocr: local OCR service not reachable at http://x", None, "local"),
+            ESTIMATED_COST_PER_ROW,
+        )

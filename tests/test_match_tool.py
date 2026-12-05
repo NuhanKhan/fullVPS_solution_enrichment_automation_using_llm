@@ -205,7 +205,7 @@ class TestCheckCommands(unittest.TestCase):
         args = SimpleNamespace(dry_run=True, path="profiles.json")
         with patch("match_tool.check_profiles", return_value=({"expert": "p"}, 0)) as profiles, \
                 patch("match_tool.get_db_pool"), \
-                patch("match_tool.get_mistral_client") as mistral, \
+                patch("match_tool.get_ocr_client") as mistral, \
                 patch("match_tool.get_openrouter_client") as openrouter, \
                 patch("match_tool.run_check_unjudged", return_value=0) as run:
             status = run_check_unjudged_command(args)
@@ -221,7 +221,7 @@ class TestCheckCommands(unittest.TestCase):
         args = SimpleNamespace(path="p", dry_run=False)
         with patch("match_tool.check_profiles", return_value=({"expert": "p"}, 0)), \
                 patch("match_tool.get_db_pool", return_value=SimpleNamespace(close=lambda: None)) as pool, \
-                patch("match_tool.get_mistral_client", return_value="mistral"), \
+                patch("match_tool.get_ocr_client", return_value="mistral"), \
                 patch("match_tool.get_openrouter_client", return_value="openrouter"), \
                 patch("match_tool.run_check_unjudged", return_value=0) as run:
             self.assertEqual(run_check_unjudged_command(args), 0)
@@ -232,7 +232,7 @@ class TestCheckCommands(unittest.TestCase):
         args = SimpleNamespace(path="profiles.json")
         with patch("match_tool.check_profiles", return_value=({"expert": "p"}, 0)), \
                 patch("match_tool.get_db_pool"), \
-                patch("match_tool.get_mistral_client") as mistral, \
+                patch("match_tool.get_ocr_client") as mistral, \
                 patch("match_tool.get_openrouter_client") as openrouter, \
                 patch("match_tool.run_check_report", return_value=0) as run:
             status = run_check_report_command(args)
@@ -241,6 +241,79 @@ class TestCheckCommands(unittest.TestCase):
         mistral.assert_not_called()
         openrouter.assert_not_called()
         self.assertEqual(run.call_args.args[1], {"expert": "p"})
+
+
+class TestOcrHealthAndBackend(unittest.TestCase):
+
+    def test_check_unjudged_stops_before_the_database_when_the_local_health_check_fails(self):
+        args = SimpleNamespace(path="p", dry_run=False)
+
+        with patch("match_tool.check_profiles", return_value=(PROFILES, 0)), \
+                patch("match_tool.OCR_BACKEND", "local"), \
+                patch("match_tool.check_health", return_value="service is not ready"), \
+                patch("match_tool.get_db_pool") as pool, \
+                patch("match_tool.run_check_unjudged") as run:
+            status = run_check_unjudged_command(args)
+
+        self.assertEqual(status, 1)
+        pool.assert_not_called()
+        run.assert_not_called()
+
+    def test_read_stops_before_the_database_when_the_local_health_check_fails(self):
+        args = SimpleNamespace(path="p", dry_run=False)
+
+        with patch("match_tool.check_profiles", return_value=(PROFILES, 0)), \
+                patch("match_tool.OCR_BACKEND", "local"), \
+                patch("match_tool.check_health", return_value="service is not ready"), \
+                patch("match_tool.get_db_pool") as pool, \
+                patch("match_tool.run_read") as run:
+            status = run_read_command(args)
+
+        self.assertEqual(status, 1)
+        pool.assert_not_called()
+        run.assert_not_called()
+
+    def test_dry_runs_make_no_health_check_with_the_local_backend(self):
+        for function in (run_check_unjudged_command, run_read_command):
+            with self.subTest(command=function.__name__):
+                args = SimpleNamespace(path="p", dry_run=True)
+                with patch("match_tool.check_profiles", return_value=(PROFILES, 0)), \
+                        patch("match_tool.OCR_BACKEND", "local"), \
+                        patch("match_tool.check_health") as health, \
+                        patch("match_tool.get_db_pool", return_value=SimpleNamespace(close=lambda: None)), \
+                        patch("match_tool.run_check_unjudged", return_value=0), \
+                        patch("match_tool.run_read", return_value=0):
+                    self.assertEqual(function(args), 0)
+
+                health.assert_not_called()
+
+    def test_check_unjudged_builds_the_configured_ocr_client(self):
+        args = SimpleNamespace(path="p", dry_run=False)
+
+        with patch("match_tool.check_profiles", return_value=(PROFILES, 0)), \
+                patch("match_tool.OCR_BACKEND", "local"), \
+                patch("match_tool.check_health", return_value=None), \
+                patch("match_tool.get_db_pool", return_value=SimpleNamespace(close=lambda: None)), \
+                patch("match_tool.get_ocr_client", return_value="local-client") as client, \
+                patch("match_tool.get_openrouter_client", return_value=None), \
+                patch("match_tool.run_check_unjudged", return_value=0):
+            self.assertEqual(run_check_unjudged_command(args), 0)
+
+        client.assert_called_with("local")
+
+    def test_read_builds_the_configured_ocr_client(self):
+        args = SimpleNamespace(path="p", dry_run=False)
+
+        with patch("match_tool.check_profiles", return_value=(PROFILES, 0)), \
+                patch("match_tool.OCR_BACKEND", "local"), \
+                patch("match_tool.check_health", return_value=None), \
+                patch("match_tool.get_db_pool", return_value=SimpleNamespace(close=lambda: None)), \
+                patch("match_tool.get_ocr_client", return_value="local-client") as client, \
+                patch("match_tool.get_openrouter_client", return_value=None), \
+                patch("match_tool.run_read", return_value=0):
+            self.assertEqual(run_read_command(args), 0)
+
+        client.assert_called_with("local")
 
 
 class TestJevEngineIsBuiltFromTheSettings(unittest.TestCase):
@@ -304,7 +377,7 @@ class TestReadAndCompareSummariesCommands(unittest.TestCase):
         args = SimpleNamespace(path="profiles.json", dry_run=True)
         with patch("match_tool.check_profiles", return_value=(PROFILES, 0)), \
                 patch("match_tool.get_db_pool"), \
-                patch("match_tool.get_mistral_client") as mistral, \
+                patch("match_tool.get_ocr_client") as mistral, \
                 patch("match_tool.get_openrouter_client") as openrouter, \
                 patch("match_tool.run_read", return_value=0) as run:
             status = run_read_command(args)
@@ -319,7 +392,7 @@ class TestReadAndCompareSummariesCommands(unittest.TestCase):
         args = SimpleNamespace(path="p", dry_run=False)
         with patch("match_tool.check_profiles", return_value=(PROFILES, 0)), \
                 patch("match_tool.get_db_pool", return_value=SimpleNamespace(close=lambda: None)) as pool, \
-                patch("match_tool.get_mistral_client", return_value="mistral"), \
+                patch("match_tool.get_ocr_client", return_value="mistral"), \
                 patch("match_tool.get_openrouter_client", return_value="openrouter"), \
                 patch("match_tool.run_read", return_value=0) as run:
             self.assertEqual(run_read_command(args), 0)

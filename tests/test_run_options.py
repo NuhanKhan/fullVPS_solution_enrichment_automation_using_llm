@@ -606,7 +606,7 @@ class TestRunOptions(RunOptionsBase):
         argv = ["main.py", "--link", self.link(), "--expert", EXPERT, "--skip-done-tab", "A",
                 "--skip-done-tab", "B", "--claims-filter", "--dry-run"]
         with patch("sys.argv", argv), patch("main.get_db_pool"), patch("main.get_service"), \
-                patch("main.get_mistral_client"), patch("main.get_openrouter_client"), \
+                patch("main.get_ocr_client"), patch("main.get_openrouter_client"), \
                 patch("main.run_pipeline", side_effect=fake_run_pipeline):
             main()
 

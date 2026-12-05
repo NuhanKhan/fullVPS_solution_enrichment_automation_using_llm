@@ -45,6 +45,15 @@ ENOUGH_REAL_PAGES = 10
 MAX_TEXT_CHARS = 250000
 MISTRAL_OCR_MODEL = "mistral-ocr-2512"
 MISTRAL_OCR_COST_PER_PAGE = 0.002  # $2 per 1,000 pages, standard API price (not batch)
+# Which reader reads a scan. "mistral" is the paid API and stays the default; "local" is our own
+# PaddleOCR-VL service on the GPU server, which costs nothing per page.
+OCR_BACKEND = "mistral"
+LOCAL_OCR_URL = "http://host.docker.internal:8200"
+LOCAL_OCR_TIMEOUT = 1800  # seconds for one document, waiting in the service's queue included
+LOCAL_OCR_UNREACHABLE_WAITS = (30,)
+LOCAL_OCR_BUSY_WAITS = (30, 60)
+LOCAL_OCR_PROVIDER = "paddleocr-vl-local"
+LOCAL_OCR_HEALTH_TIMEOUT = 10
 # The one exception to one attempt per paid call (user decision 2026-11-24): Mistral may refuse
 # an OCR call with HTTP 503 when it is overloaded. Wait these seconds, then try once per entry.
 OCR_BUSY_WAITS = (15, 45)

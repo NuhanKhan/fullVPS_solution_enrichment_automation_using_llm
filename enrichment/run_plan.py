@@ -29,12 +29,12 @@ def pages_in_detail(detail: str | None) -> int | None:
     return int(match.group(1).replace(",", ""))
 
 
-def retry_row_estimate(error: str | None, pages: int | None) -> float:
+def retry_row_estimate(error: str | None, pages: int | None, backend: str = "mistral") -> float:
     """Rough cost of trying one failed row again, read from the step that failed and its scan pages.
 
     A scan is priced per page plus the extraction, a native row that failed in the AI only costs the
     extraction, and anything else keeps the flat estimate. Unread steps are counted as scans of no
-    known length, which is the flat estimate.
+    known length, which is the flat estimate. A local OCR page costs nothing.
     """
 
     step = ""
@@ -42,11 +42,19 @@ def retry_row_estimate(error: str | None, pages: int | None) -> float:
         step = str(error).split(":", 1)[0].strip().lower()
     if step == "ocr":
         if pages is not None:
-            return pages * MISTRAL_OCR_COST_PER_PAGE + ESTIMATED_LLM_COST_PER_ROW
+            return pages * ocr_page_cost(backend) + ESTIMATED_LLM_COST_PER_ROW
         return ESTIMATED_COST_PER_ROW
     if step in AI_FAILURE_STEPS:
         return ESTIMATED_LLM_COST_PER_ROW
     return ESTIMATED_COST_PER_ROW
+
+
+def ocr_page_cost(backend: str) -> float:
+    """What one scanned page costs to read with this backend. Our own server is free."""
+
+    if backend == "local":
+        return 0.0
+    return MISTRAL_OCR_COST_PER_PAGE
 
 
 def largest_row_message(largest: dict | None) -> str | None:

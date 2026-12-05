@@ -25,6 +25,7 @@ from enrichment.config import (
     ESTIMATED_LLM_COST_PER_ROW,
     MATCH_RUN_EXPERT,
     NON_PDF_HOSTS,
+    OCR_BACKEND,
     ONELINER_FALLBACKS_PATH,
     OUTPUT_TAB_PATTERN,
     PROMPTS_DIR,
@@ -680,7 +681,7 @@ def retry_plan(pool: ConnectionPool, run_id: int,
             pages = None
             if failure.startswith("ocr:"):
                 pages = pages_in_detail(job.get("native_text"))
-            row_estimate = retry_row_estimate(failure, pages)
+            row_estimate = retry_row_estimate(failure, pages, OCR_BACKEND)
             estimate += row_estimate
             if largest is None or row_estimate > largest["cost"]:
                 largest = {"row_index": job["row_index"], "cost": row_estimate, "pages": pages}

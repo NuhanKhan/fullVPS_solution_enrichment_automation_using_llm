@@ -13,6 +13,7 @@ from enrichment.config import (
     MATCH_CHECK_PER_EXPERT,
     MATCH_CHECK_POSSIBLE_TOTAL,
     MATCH_CHECK_STRONG_TOTAL,
+    OCR_BACKEND,
     OPENROUTER_API_KEY,
 )
 from enrichment.db import get_db_pool
@@ -20,6 +21,7 @@ from enrichment.decisions import get_decisions_session
 from enrichment.expert_profiles import DEFAULT_PROFILES_PATH, load_profiles
 from enrichment.jev_match import JevEngine, jev_version, load_jev_question
 from enrichment.llm import get_openrouter_client
+from enrichment.local_ocr import check_health
 from enrichment.match_baseline import MIN_SCORE, TOP, predict
 from enrichment.match_check_run import run_check_report, run_check_unjudged
 from enrichment.match_compare import compare_engines
@@ -32,7 +34,7 @@ from enrichment.match_thresholds import (
     threshold_table,
 )
 from enrichment.matchmaker import DeepSeekEngine, load_match_prompts, match_version
-from enrichment.pdf_text import get_mistral_client
+from enrichment.pdf_text import get_ocr_client
 from enrichment.reader import load_reader_prompt, reader_version
 from enrichment.reader_run import run_read
 
@@ -155,6 +157,14 @@ def build_engine(args: argparse.Namespace, profiles: dict,
         JEV_FIT_THRESHOLD, JEV_STRONG_THRESHOLD, JEV_MAX_MATCHES,
         summary_mode=summary_mode, reader_version=reader_version_value,
     ), None
+
+
+def ocr_health_error(dry_run: bool) -> str | None:
+    """Why our own OCR service cannot be used, when this command is going to use it."""
+
+    if dry_run or OCR_BACKEND != "local":
+        return None
+    return check_health(get_ocr_client(OCR_BACKEND))
 
 
 def run_eval(path: str) -> int:
@@ -311,12 +321,17 @@ def run_check_unjudged_command(args: argparse.Namespace) -> int:
     if status:
         return status
 
+    health_error = ocr_health_error(args.dry_run)
+    if health_error:
+        logging.error(f"ocr: {health_error}")
+        return 1
+
     pool = get_db_pool()
     try:
         mistral_client = None
         openrouter_client = None
         if not args.dry_run:
-            mistral_client = get_mistral_client()
+            mistral_client = get_ocr_client(OCR_BACKEND)
             openrouter_client = get_openrouter_client()
         return run_check_unjudged(pool, mistral_client, openrouter_client, profiles, args)
     finally:
@@ -340,12 +355,17 @@ def run_read_command(args: argparse.Namespace) -> int:
     if status:
         return status
 
+    health_error = ocr_health_error(args.dry_run)
+    if health_error:
+        logging.error(f"ocr: {health_error}")
+        return 1
+
     pool = get_db_pool()
     try:
         mistral_client = None
         openrouter_client = None
         if not args.dry_run:
-            mistral_client = get_mistral_client()
+            mistral_client = get_ocr_client(OCR_BACKEND)
             openrouter_client = get_openrouter_client()
         return run_read(pool, mistral_client, openrouter_client, profiles, args)
     finally:

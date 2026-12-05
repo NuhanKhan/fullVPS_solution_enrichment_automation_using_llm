@@ -12,6 +12,9 @@ from enrichment.config import (
     DOWNLOAD_TIMEOUT,
     ENOUGH_REAL_PAGES,
     ESTIMATED_OCR_COST,
+    LOCAL_OCR_PROVIDER,
+    LOCAL_OCR_TIMEOUT,
+    LOCAL_OCR_URL,
     MAX_TEXT_CHARS,
     MIN_REAL_PAGE_SHARE,
     MISTRAL_API_KEY,
@@ -21,6 +24,7 @@ from enrichment.config import (
     OCR_BUSY_WAITS,
     SCAN_NOT_READ_ERROR,
 )
+from enrichment.local_ocr import LocalOcrClient, read_pdf
 from enrichment.native_text import PAGE_END, extract_native_text
 from enrichment.native_text_runner import read_native_text, reader_failed
 from enrichment.page_text import is_real_page
@@ -34,6 +38,7 @@ __all__ = [
     "download_pdf",
     "extract_native_text",
     "get_mistral_client",
+    "get_ocr_client",
     "get_pdf_text",
     "is_ocr_busy",
     "native_detail",
@@ -150,6 +155,16 @@ def get_mistral_client() -> Mistral:
     logging.debug(f"Mistral OCR client ready: {type(ocr_client).__name__}")
     return client
 
+
+def get_ocr_client(backend: str):
+    """The reader a scan is sent to: Mistral, or our own service. A bad setting crashes loudly."""
+
+    if backend == "mistral":
+        return get_mistral_client()
+    if backend == "local":
+        return LocalOcrClient(LOCAL_OCR_URL, LOCAL_OCR_TIMEOUT)
+    raise ValueError(f"ocr: unknown OCR_BACKEND {backend!r}")
+
 def native_detail(page_count: int, text: str, waited_ms: int) -> str:
     """The step detail: pages, chars, and the wait when the row sat behind other PDFs."""
 
@@ -169,7 +184,7 @@ def clean_text(text: str) -> str:
     return text.encode("utf-16-le", "surrogatepass").decode("utf-16-le", "replace")
 
 
-def get_pdf_text(client: Mistral, url: str, steps=NO_STEPS, no_ocr: bool = False,
+def get_pdf_text(client: Mistral | LocalOcrClient, url: str, steps=NO_STEPS, no_ocr: bool = False,
                  month: MonthBudget | None = None) -> dict:
     """Get text from a PDF URL. Always returns {"text", "source", "error", "cost", "reservation"}.
 
@@ -181,7 +196,8 @@ def get_pdf_text(client: Mistral, url: str, steps=NO_STEPS, no_ocr: bool = False
 
     An OCR call reserves its estimate before it starts. The reservation is settled in the same
     transaction as the ocr step. A caller that records no steps (NoSteps) gets the reservation back
-    and must settle it with the tool cost it writes.
+    and must settle it with the tool cost it writes. A local OCR call is free: it makes no
+    reservation and records cost 0.0.
     """
 
     started = time.monotonic()
@@ -218,8 +234,9 @@ def get_pdf_text(client: Mistral, url: str, steps=NO_STEPS, no_ocr: bool = False
             steps.record("ocr", "skipped", now_utc(), 0, 0.0, "scan not read")
             return {"text": "", "source": "", "error": SCAN_NOT_READ_ERROR, "cost": 0.0,
                     "reservation": None}
+        local = isinstance(client, LocalOcrClient)
         reservation = None
-        if month is not None:
+        if not local and month is not None:
             reservation, budget_error = month.reserve(ESTIMATED_OCR_COST, "ocr")
             if budget_error:
                 steps.record("ocr", "failed", now_utc(), 0, 0.0, budget_error)
@@ -229,21 +246,35 @@ def get_pdf_text(client: Mistral, url: str, steps=NO_STEPS, no_ocr: bool = False
                         "reservation": None}
         started = time.monotonic()
         started_at = now_utc()
-        ocr_text, pages, error = ocr_pdf(client, clean_bytes)
+        if local:
+            ocr_text, pages, meta, error = read_pdf(client, clean_bytes)
+        else:
+            ocr_text, pages, error = ocr_pdf(client, clean_bytes)
         if error:
             if native_error:
                 error = f"{error} (native: {native_error})"
             steps.record("ocr", "failed", started_at, elapsed_ms(started), 0.0, f"ocr: {error}",
+                         meta={"provider": LOCAL_OCR_PROVIDER} if local else None,
                          reservation=reservation)
             if reservation and steps.last_failed and month is not None:
                 month.settle(reservation, recorded=False)
             return {"text": "", "source": "", "error": f"ocr: {error}", "cost": 0.0,
                     "reservation": reservation if isinstance(steps, NoSteps) else None}
-        cost = pages * MISTRAL_OCR_COST_PER_PAGE
-        steps.record("ocr", "ok", started_at, elapsed_ms(started), cost,
-                     f"{pages} pages, {len(ocr_text):,} chars", reservation=reservation)
-        if reservation and steps.last_failed and month is not None:
-            month.settle(reservation, recorded=False)
+        if local:
+            # Our server costs nothing per page, so no reservation is made and the step costs 0.0
+            cost = 0.0
+            looped_pages = int(meta.get("looped_pages") or 0)
+            detail = f"{pages} pages, {len(ocr_text):,} chars, local"
+            if looped_pages > 0:
+                detail += f", {looped_pages} looped pages"
+            steps.record("ocr", "ok", started_at, elapsed_ms(started), cost, detail,
+                         meta={"provider": LOCAL_OCR_PROVIDER})
+        else:
+            cost = pages * MISTRAL_OCR_COST_PER_PAGE
+            steps.record("ocr", "ok", started_at, elapsed_ms(started), cost,
+                         f"{pages} pages, {len(ocr_text):,} chars", reservation=reservation)
+            if reservation and steps.last_failed and month is not None:
+                month.settle(reservation, recorded=False)
         text = ocr_text
         source = "ocr"
         if isinstance(steps, NoSteps):

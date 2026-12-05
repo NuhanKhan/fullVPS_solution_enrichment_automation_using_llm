@@ -837,6 +837,22 @@ class TestRetryPlanEstimate(RetryBase):
                     + ESTIMATED_LLM_COST_PER_ROW + ESTIMATED_COST_PER_ROW)
         self.assertAlmostEqual(plan["estimated_cost_usd"], round(expected, 4))
 
+    def test_plan_estimate_counts_ocr_as_free_with_the_local_backend(self):
+        run_id = self.make_finished_run([
+            (failed_ocr_row(2, "https://example.com/2.pdf"), "ocr: scan not read", 0.0),
+            (failed_extract_row(3, "https://example.com/3.pdf"),
+             "validate: reply has no attorneys list", 0.002),
+        ])
+        self.add_native_step(run_id, self.jobs(run_id)[0]["id"], "84 pages, 84 chars")
+
+        with patch("enrichment.pipeline.OCR_BACKEND", "local"):
+            plan, error = retry_plan(self.pool, run_id)
+
+        self.assertIsNone(error)
+        expected = ESTIMATED_LLM_COST_PER_ROW + ESTIMATED_LLM_COST_PER_ROW
+        self.assertAlmostEqual(plan["estimated_cost_usd"], round(expected, 4))
+        self.assertAlmostEqual(plan["largest"]["cost"], ESTIMATED_LLM_COST_PER_ROW)
+
     def test_plan_names_the_largest_row(self):
         run_id = self.make_finished_run([
             (failed_ocr_row(2, "https://example.com/2.pdf"), "ocr: 503 Service Unavailable", 0.0),

@@ -5,11 +5,19 @@ from unittest.mock import call, patch
 import httpx2
 from mistralai.client.errors import SDKError
 
-from enrichment.config import ENOUGH_REAL_PAGES, MIN_CHARS_PER_REAL_PAGE
+from enrichment.config import (
+    ENOUGH_REAL_PAGES,
+    LOCAL_OCR_PROVIDER,
+    LOCAL_OCR_TIMEOUT,
+    LOCAL_OCR_URL,
+    MIN_CHARS_PER_REAL_PAGE,
+)
+from enrichment.local_ocr import LocalOcrClient
 from enrichment.page_text import is_real_page
 from enrichment.pdf_text import (
     cap_text,
     clean_text,
+    get_ocr_client,
     get_pdf_text,
     is_ocr_busy,
     needs_ocr,
@@ -164,10 +172,12 @@ class FakeSteps:
 
     def __init__(self):
         self.recorded = []
+        self.meta = []
 
     def record(self, step: str, status: str, started_at, duration_ms: int, cost: float, detail: str,
-               reservation=None) -> None:
+               meta=None, reservation=None) -> None:
         self.recorded.append((step, status, cost, detail))
+        self.meta.append(meta)
 
 
 # Real pypdf errors: the PDF is fine for other readers, one page of it is too odd for pypdf
@@ -452,3 +462,76 @@ class TestGetPdfTextNoOcr(unittest.TestCase):
         self.assertIsNone(result["error"])
         self.assertEqual(result["source"], "ocr")
         self.assertEqual(steps.recorded[-1][:2], ("ocr", "ok"))
+
+
+class TestGetOcrClient(unittest.TestCase):
+
+    def test_get_ocr_client_picks_mistral_or_local_and_refuses_anything_else(self):
+        with patch("enrichment.pdf_text.get_mistral_client", return_value="mistral"):
+            self.assertEqual(get_ocr_client("mistral"), "mistral")
+
+        local = get_ocr_client("local")
+
+        self.assertIsInstance(local, LocalOcrClient)
+        self.assertEqual((local.base_url, local.timeout), (LOCAL_OCR_URL, LOCAL_OCR_TIMEOUT))
+
+        with self.assertRaises(ValueError):
+            get_ocr_client("other")
+
+
+class FakeMonth:
+    """A month whose reserve must not be called by the local OCR path."""
+
+    def reserve(self, amount, note=""):
+        raise AssertionError(f"local OCR must not reserve, got {amount} for {note}")
+
+    def settle(self, reservation_id, recorded):
+        raise AssertionError("local OCR must not settle a reservation")
+
+
+class TestLocalOcrInGetPdfText(unittest.TestCase):
+
+    LOCAL_REPLY = ("local scan", 3, {"provider": LOCAL_OCR_PROVIDER, "looped_pages": 0, "seconds": 0.5}, None)
+
+    def read(self, reply, month=None) -> tuple[dict, FakeSteps, object]:
+        client = LocalOcrClient(LOCAL_OCR_URL, LOCAL_OCR_TIMEOUT)
+        steps = FakeSteps()
+        with patch("enrichment.pdf_text.download_pdf", return_value=(b"%PDF-1.7 body", None)), \
+                patch("enrichment.pdf_text.read_native_text",
+                      return_value=(document(*[STAMP_PAGE] * 3), 3, None, 0, 10)), \
+                patch("enrichment.pdf_text.read_pdf", return_value=reply) as read_pdf:
+            result = get_pdf_text(client, "https://example.com/a.pdf", steps, month=month)
+        return (result, steps, read_pdf)
+
+    def test_scan_read_locally_costs_nothing_and_reserves_nothing(self):
+        result, _steps, read_pdf = self.read(self.LOCAL_REPLY, month=FakeMonth())
+
+        read_pdf.assert_called_once()
+        self.assertIsNone(result["error"])
+        self.assertEqual(result["source"], "ocr")
+        self.assertEqual(result["text"], "local scan")
+        self.assertEqual(result["cost"], 0.0)
+
+    def test_scan_read_locally_records_an_ocr_step_with_the_local_provider_pages_and_looped_count(self):
+        reply = ("local scan", 3, {"provider": LOCAL_OCR_PROVIDER, "looped_pages": 2, "seconds": 0.5}, None)
+
+        _result, steps, _read_pdf = self.read(reply)
+
+        self.assertEqual(steps.recorded[-1],
+                         ("ocr", "ok", 0.0, "3 pages, 10 chars, local, 2 looped pages"))
+        self.assertEqual(steps.meta[-1], {"provider": LOCAL_OCR_PROVIDER})
+
+    def test_local_ocr_failure_is_an_ocr_error_and_no_mistral_call_is_made(self):
+        failure = (None, 0, {}, "local OCR service not reachable at " + LOCAL_OCR_URL)
+
+        with patch("enrichment.pdf_text.ocr_pdf") as mistral_ocr:
+            result, steps, _read_pdf = self.read(failure)
+
+        mistral_ocr.assert_not_called()
+        self.assertTrue(result["error"].startswith("ocr: "), result["error"])
+        self.assertIn("not reachable", result["error"])
+        self.assertEqual(result["text"], "")
+        self.assertEqual(result["source"], "")
+        self.assertEqual(result["cost"], 0.0)
+        self.assertEqual(steps.recorded[-1][:2], ("ocr", "failed"))
+        self.assertEqual(steps.meta[-1], {"provider": LOCAL_OCR_PROVIDER})

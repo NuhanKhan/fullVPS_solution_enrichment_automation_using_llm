@@ -3,6 +3,7 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 DOCKERFILE = REPO_ROOT / "Dockerfile"
+COMPOSE = REPO_ROOT / "docker-compose.yml"
 
 ENTRY_POINTS = sorted(path.name for path in REPO_ROOT.glob("*.py"))
 
@@ -35,6 +36,15 @@ class TestDockerfile(unittest.TestCase):
         self.assertIn("COPY enrichment/ ./enrichment/", text)
         self.assertIn("db_tool.py", text)
         self.assertTrue((REPO_ROOT / "enrichment" / "retention.py").is_file())
+
+
+class TestCompose(unittest.TestCase):
+
+    def test_compose_app_can_reach_the_host(self):
+        text = COMPOSE.read_text(encoding="utf-8")
+
+        self.assertIn("extra_hosts:", text)
+        self.assertIn('"host.docker.internal:host-gateway"', text)
 
 
 if __name__ == "__main__":

@@ -376,6 +376,19 @@ Inside the compose network `DATABASE_URL` is `db:5432`, whatever `.env` says: th
 
 The dumps hold client case data; `backups/` is git-ignored. Copying them somewhere off the server is a separate step.
 
+## Our own OCR server
+
+Scans are read by Mistral by default (`OCR_BACKEND = "mistral"` in `enrichment/config.py`) and nothing changes. A GPU server can read them with our own PaddleOCR-VL service instead: start `ocr_service/` on that host and set `OCR_BACKEND = "local"` (and `LOCAL_OCR_URL` when the service is not on `host.docker.internal:8200`). The service is free per page, so a local scan records cost `0.0` and makes no spending reservation; a scan the service cannot read fails at `ocr:` like any other row and is retried with `--retry-failed`. The app container reaches the host through the `host.docker.internal:host-gateway` entry in `docker-compose.yml`.
+
+The service needs its own Python 3.10 environment with Paddle; it is not part of the app image. Start it on the GPU host:
+
+```bash
+cd /opt/ocr && source paddle/bin/activate
+python -m ocr_service.server --host 172.17.0.1 --port 8200 --workers 3
+```
+
+Use the host's Docker bridge address (normally `172.17.0.1`), not `127.0.0.1`: the app container cannot reach a service bound to loopback. See `ocr_service/README.md` for the options, the health check and the systemd unit.
+
 ## Retention
 
 Complaint texts and the answers made from them are kept for 90 days after they were made (`RETENTION_DAYS` in `enrichment/config.py`), then deleted. The date is `created_at`, not the last time a row was used, and the database's clock decides. There is no option for a shorter time.

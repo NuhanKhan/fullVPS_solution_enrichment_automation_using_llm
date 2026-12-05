@@ -346,7 +346,7 @@ class TestRowsOption(unittest.TestCase):
         with patch("sys.argv", argv), \
                 patch("main.get_db_pool", return_value=pool), \
                 patch("main.get_service", return_value=object()), \
-                patch("main.get_mistral_client", return_value=None), \
+                patch("main.get_ocr_client", return_value=None), \
                 patch("main.get_openrouter_client", return_value=None), \
                 patch("main.run_board", return_value=({"done": 0}, None)) as board:
             run_main()
@@ -379,13 +379,127 @@ class TestRetryFailedOption(unittest.TestCase):
         with patch("sys.argv", argv), \
                 patch("main.get_db_pool", return_value=pool), \
                 patch("main.get_service", return_value=object()), \
-                patch("main.get_mistral_client", return_value=None), \
+                patch("main.get_ocr_client", return_value=None), \
                 patch("main.get_openrouter_client", return_value=None), \
                 patch("main.retry_failed_run", return_value=(None, "retry: boom")), \
                 self.assertRaises(SystemExit) as raised:
             run_main()
 
         self.assertEqual(raised.exception.code, 1)
+
+
+class TestLocalOcrHealth(unittest.TestCase):
+
+    SHEET_LINK = "https://docs.google.com/spreadsheets/d/one/edit"
+
+    def test_main_with_local_backend_stops_before_any_run_when_health_fails(self):
+        argv = ["main.py", "--link", self.SHEET_LINK, "--expert", EXPERT, "--max-cost", "5"]
+
+        with patch("sys.argv", argv), \
+                patch("main.OCR_BACKEND", "local"), \
+                patch("main.get_ocr_client", return_value=object()), \
+                patch("main.check_health",
+                      return_value="local OCR service not reachable at http://127.0.0.1:8200"), \
+                patch("main.get_db_pool") as pool, \
+                patch("main.get_service") as service, \
+                patch("main.run_pipeline") as pipeline, \
+                self.assertLogs(level="ERROR") as captured, \
+                self.assertRaises(SystemExit) as raised:
+            run_main()
+
+        self.assertEqual(raised.exception.code, 1)
+        pool.assert_not_called()
+        service.assert_not_called()
+        pipeline.assert_not_called()
+        message = captured.records[-1].getMessage()
+        self.assertTrue(message.startswith("ocr:"), message)
+
+    def test_dry_run_makes_no_health_check_with_the_local_backend(self):
+        argv = ["main.py", "--link", self.SHEET_LINK, "--expert", EXPERT, "--dry-run"]
+        pool = SimpleNamespace(close=lambda: None)
+
+        with patch("sys.argv", argv), \
+                patch("main.OCR_BACKEND", "local"), \
+                patch("main.check_health") as health, \
+                patch("main.get_db_pool", return_value=pool), \
+                patch("main.get_service", return_value=object()), \
+                patch("main.get_ocr_client", return_value=None), \
+                patch("main.get_openrouter_client", return_value=None), \
+                patch("main.run_pipeline", return_value=({"dry_run": True}, None)):
+            run_main()
+
+        health.assert_not_called()
+
+    def test_export_makes_no_health_check_with_the_local_backend(self):
+        argv = ["main.py", "--export", "3"]
+        pool = SimpleNamespace(close=lambda: None)
+
+        with patch("sys.argv", argv), \
+                patch("main.OCR_BACKEND", "local"), \
+                patch("main.check_health") as health, \
+                patch("main.get_db_pool", return_value=pool), \
+                patch("main.get_service", return_value=object()), \
+                patch("main.export_run", return_value=({"rows": 1}, None)) as export:
+            run_main()
+
+        health.assert_not_called()
+        export.assert_called_once()
+
+
+class TestOcrBackendReachesEveryRunPath(unittest.TestCase):
+
+    SHEET_LINK = "https://docs.google.com/spreadsheets/d/one/edit"
+    BOARD_LINK = "https://docs.google.com/spreadsheets/d/board-sheet/edit"
+
+    def test_board_run_builds_the_configured_ocr_client(self):
+        argv = ["main.py", "--board", self.BOARD_LINK]
+        pool = SimpleNamespace(close=lambda: None)
+
+        with patch("sys.argv", argv), \
+                patch("main.OCR_BACKEND", "local"), \
+                patch("main.get_ocr_client", return_value="local-client") as client, \
+                patch("main.check_health", return_value=None), \
+                patch("main.get_db_pool", return_value=pool), \
+                patch("main.get_service", return_value=object()), \
+                patch("main.get_openrouter_client", return_value=None), \
+                patch("main.run_board", return_value=({"done": 0}, None)):
+            run_main()
+
+        client.assert_called_with("local")
+
+    def test_match_run_builds_the_configured_ocr_client(self):
+        argv = ["main.py", "--match", "--link", self.SHEET_LINK, "--max-cost", "5"]
+        pool = SimpleNamespace(close=lambda: None)
+
+        with patch("sys.argv", argv), \
+                patch("main.OCR_BACKEND", "local"), \
+                patch("main.get_ocr_client", return_value="local-client") as client, \
+                patch("main.check_health", return_value=None), \
+                patch("main.get_db_pool", return_value=pool), \
+                patch("main.get_service", return_value="service"), \
+                patch("main.get_openrouter_client", return_value=None), \
+                patch("main.run_match_pipeline", return_value=({"run_id": 7, "jobs_left": 0}, None)), \
+                patch("main.export_run", return_value=({"rows": 1, "csv_path": "x", "tab": "Out"}, None)):
+            run_main()
+
+        client.assert_called_with("local")
+
+    def test_link_run_builds_the_configured_ocr_client(self):
+        argv = ["main.py", "--link", self.SHEET_LINK, "--expert", EXPERT]
+        pool = SimpleNamespace(close=lambda: None)
+
+        with patch("sys.argv", argv), \
+                patch("main.OCR_BACKEND", "local"), \
+                patch("main.get_ocr_client", return_value="local-client") as client, \
+                patch("main.check_health", return_value=None), \
+                patch("main.get_db_pool", return_value=pool), \
+                patch("main.get_service", return_value="service"), \
+                patch("main.get_openrouter_client", return_value=None), \
+                patch("main.run_pipeline", return_value=({"run_id": 7, "jobs_left": 0}, None)), \
+                patch("main.export_run", return_value=({"rows": 1, "csv_path": "x", "tab": "Out"}, None)):
+            run_main()
+
+        client.assert_called_with("local")
 
 
 class TestMatchOption(unittest.TestCase):
@@ -436,7 +550,7 @@ class TestMatchOption(unittest.TestCase):
         with patch("sys.argv", argv), \
                 patch("main.get_db_pool", return_value=pool), \
                 patch("main.get_service", return_value="service"), \
-                patch("main.get_mistral_client", return_value="mistral"), \
+                patch("main.get_ocr_client", return_value="mistral"), \
                 patch("main.get_openrouter_client", return_value="openrouter"), \
                 patch("main.run_match_pipeline", return_value=({"run_id": 7, "jobs_left": 0}, None)) as match, \
                 patch("main.export_run", return_value=({"rows": 1, "csv_path": "x", "tab": "Out"}, None)) as export:
@@ -455,7 +569,7 @@ class TestMatchOption(unittest.TestCase):
         with patch("sys.argv", argv), \
                 patch("main.get_db_pool", return_value=pool), \
                 patch("main.get_service", return_value=object()), \
-                patch("main.get_mistral_client") as mistral, \
+                patch("main.get_ocr_client") as mistral, \
                 patch("main.get_openrouter_client") as openrouter, \
                 patch("main.run_match_pipeline", return_value=({"dry_run": True}, None)) as match:
             run_main()

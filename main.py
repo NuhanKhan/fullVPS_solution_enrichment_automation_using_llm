@@ -9,13 +9,20 @@ from psycopg_pool import ConnectionPool
 from enrichment import board
 from enrichment.board_runner import resume_board_run, run_board
 from enrichment.budget import check_month
-from enrichment.config import BOARD_FILES, MATCH_RUN_EXPERT, OUTPUT_DIR, WORKERS
+from enrichment.config import (
+    BOARD_FILES,
+    MATCH_RUN_EXPERT,
+    OCR_BACKEND,
+    OUTPUT_DIR,
+    WORKERS,
+)
 from enrichment.db import get_db_pool
 from enrichment.export import export_run
 from enrichment.job_queue import get_run
 from enrichment.llm import get_openrouter_client
+from enrichment.local_ocr import check_health
 from enrichment.match_pipeline import resume_match_run, run_match_pipeline
-from enrichment.pdf_text import get_mistral_client
+from enrichment.pdf_text import get_ocr_client
 from enrichment.pipeline import prepare_retry, resume_run, retry_plan, run_pipeline
 from enrichment.run_lock import release_run_lock
 from enrichment.run_plan import (
@@ -282,6 +289,15 @@ def main():
     logging.getLogger("googleapiclient.discovery_cache").setLevel(logging.ERROR)
     args = parse_args()
 
+    # Our own OCR service must be up before a run reads a scan, so a wrong setting or a stopped
+    # service fails before a run is created. A dry run and an export never read a scan, so they
+    # make no health check.
+    if OCR_BACKEND == "local" and not args.dry_run and args.export is None:
+        health_error = check_health(get_ocr_client(OCR_BACKEND))
+        if health_error:
+            logging.error(f"ocr: {health_error}")
+            sys.exit(1)
+
     pool = get_db_pool()
     try:
         if args.board is not None:
@@ -289,7 +305,7 @@ def main():
             file_services = []
             for _ in range(args.files):
                 file_services.append(get_service())
-            mistral_client = get_mistral_client()
+            mistral_client = get_ocr_client(OCR_BACKEND)
             openrouter_client = get_openrouter_client()
             summary, error = run_board(
                 pool, board_service, file_services, mistral_client, openrouter_client, args.board,
@@ -305,7 +321,7 @@ def main():
                     mistral_client = None
                     openrouter_client = None
                 else:
-                    mistral_client = get_mistral_client()
+                    mistral_client = get_ocr_client(OCR_BACKEND)
                     openrouter_client = get_openrouter_client()
                 summary, error = run_match_pipeline(
                     pool, service, mistral_client, openrouter_client, args.link, args.input_tab,
@@ -315,7 +331,7 @@ def main():
                 if not error:
                     export_after_run(service, pool, summary)
             else:
-                mistral_client = get_mistral_client()
+                mistral_client = get_ocr_client(OCR_BACKEND)
                 openrouter_client = get_openrouter_client()
                 if args.retry_failed is not None:
                     if args.no_email_lookup or args.redo_changed or args.keep_old:

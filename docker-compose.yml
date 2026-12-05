@@ -26,6 +26,9 @@ services:
       # Inside the compose network the database is db:5432, whatever .env says for the host
       DATABASE_URL: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB}
       GOOGLE_SERVICE_ACCOUNT_JSON: /app/service_account.json
+    extra_hosts:
+      # The local OCR service runs on the host, outside this container
+      - "host.docker.internal:host-gateway"
     volumes:
       - ./service_account.json:/app/service_account.json:ro
       - ./output:/app/output
