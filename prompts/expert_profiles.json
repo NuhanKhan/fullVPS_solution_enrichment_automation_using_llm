@@ -491,6 +491,30 @@
     ],
     "draft": true
   },
+  "john_jarrell_metallurgy": {
+    "specialty": "Medical device, implant and surgical instrument engineering, metallurgical and mechanical failure analysis",
+    "group": "engineering",
+    "accepts": [
+      "orthopedic implant fracture, loosening, wear, corrosion or metal debris",
+      "metal-on-metal hip or other joint implant failure",
+      "laparoscopic instrument, trocar, stapler or surgical device breakage or malfunction",
+      "power morcellator tissue dissemination and its warnings",
+      "catheter, port or infusion pump failure or wrong delivery",
+      "medical device instructions for use or risk warnings",
+      "fractured weld, bolt, shaft or component under load",
+      "fatigue, corrosion, wear or material selection failure",
+      "manufacturing or assembly defect in a product or equipment",
+      "industrial equipment or product failure causing loss"
+    ],
+    "rejects": [
+      "surgical technique or diagnosis only",
+      "drug side effects or prescribing only",
+      "medical privacy, billing or employment claims",
+      "device mentioned only in treatment history",
+      "premises or vehicle accident without a product issue"
+    ],
+    "draft": true
+  },
   "katie_maxwell_family_medicine": {
     "specialty": "Family medicine, urgent care, outpatient diagnosis and medication management",
     "group": "medical",

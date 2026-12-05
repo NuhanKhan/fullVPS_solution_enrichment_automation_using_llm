@@ -37,6 +37,7 @@ PRODUCTION_DEVIATIONS = {
     "jeffrey_grusenmeyer_forensic_architect": {"no_hard_coded_opener"},
     "jim_wheeler_obgyn": {"fit_scale_triggers_email_lookup", "shared_column_names"},
     "john_bornsworth_arborist": {"no_hard_coded_opener"},
+    "john_jarrell_metallurgy": {"no_hard_coded_opener"},
     "katie_maxwell_family_medicine": {"no_hard_coded_opener", "shared_column_names"},
     "keith_chamberlin": {"no_drafting_leftovers", "shared_column_names"},
     "kenneth_solomon_slip_and_fall": {"fit_scale_triggers_email_lookup", "not_a_near_copy"},
