@@ -47,7 +47,11 @@ MISTRAL_OCR_MODEL = "mistral-ocr-2512"
 MISTRAL_OCR_COST_PER_PAGE = 0.002  # $2 per 1,000 pages, standard API price (not batch)
 # Which reader reads a scan. "mistral" is the paid API and stays the default; "local" is our own
 # PaddleOCR-VL service on the GPU server, which costs nothing per page.
-OCR_BACKEND = "mistral"
+# Set per server in .env: only the GPU server, where the service runs, says "local".
+OCR_BACKENDS = ("mistral", "local")
+OCR_BACKEND = os.getenv("OCR_BACKEND") or "mistral"
+if OCR_BACKEND not in OCR_BACKENDS:
+    raise ValueError(f"OCR_BACKEND must be one of {OCR_BACKENDS}, not {OCR_BACKEND!r}.")
 LOCAL_OCR_URL = "http://host.docker.internal:8200"
 LOCAL_OCR_TIMEOUT = 1800  # seconds for one document, waiting in the service's queue included
 LOCAL_OCR_UNREACHABLE_WAITS = (30,)
