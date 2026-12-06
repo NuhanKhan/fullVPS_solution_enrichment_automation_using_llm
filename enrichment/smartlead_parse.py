@@ -11,6 +11,7 @@ import io
 import json
 
 from enrichment.config import SMARTLEAD_CSV_FIELD_LIMIT
+from enrichment.storable_text import storable_json, storable_text
 
 CAMPAIGN_KEYS = (
     "id", "name", "status", "client_id", "parent_campaign_id", "created_at", "track_settings",
@@ -32,18 +33,12 @@ EMAIL_KEYS = (
 )
 
 
-def _storable(text: str) -> str:
-    """Text PostgreSQL accepts: without \\x00, and with "?" for half an emoji (a lone surrogate)."""
-
-    return text.replace("\x00", "").encode("utf-8", "replace").decode("utf-8")
-
-
 def _text(value) -> str | None:
     """Text or None for a blank value."""
 
     if value is None:
         return None
-    text = _storable(str(value)).strip()
+    text = storable_text(str(value)).strip()
     if not text:
         return None
     return text
@@ -89,20 +84,7 @@ def _json_object(value) -> tuple[object, int]:
         parsed = json.loads(value)
     except json.JSONDecodeError:
         return {}, 1
-    return _clean_json(parsed), 0
-
-
-def _clean_json(value):
-    """Make every key and value storable, at every depth."""
-
-    if isinstance(value, dict):
-        return {_storable(key) if isinstance(key, str) else key: _clean_json(item)
-                for key, item in value.items()}
-    if isinstance(value, list):
-        return [_clean_json(item) for item in value]
-    if isinstance(value, str):
-        return _storable(value)
-    return value
+    return storable_json(parsed), 0
 
 
 def _missing(data: dict, keys: tuple, label: str) -> str | None:
@@ -130,7 +112,7 @@ def campaign_row(data: dict) -> tuple[dict | None, str | None]:
         "client_id": _int(data["client_id"]),
         "parent_campaign_id": _int(data["parent_campaign_id"]),
         "created_at": _time(data["created_at"]),
-        "track_settings": _clean_json(data["track_settings"]),
+        "track_settings": storable_json(data["track_settings"]),
     }, None
 
 
@@ -242,7 +224,7 @@ def _long_text(value) -> str | None:
 
     if value is None:
         return None
-    text = _storable(str(value))
+    text = storable_text(str(value))
     if not text.strip():
         return None
     return text

@@ -30,8 +30,9 @@ Fill in `.env`:
 | `GOOGLE_SERVICE_ACCOUNT_JSON` | Path to a Google service account key file with the Sheets API enabled. |
 | `DATABASE_URL` | PostgreSQL connection string, `postgresql://user:password@127.0.0.1:5433/database`. Holds the cache and the job queue. |
 | `SMARTLEAD_API_KEY` | Smartlead API key, only for `smartlead_tool.py`. The rest of the pipeline runs without it. |
+| `HUBSPOT_SERVICE_KEY` | HubSpot service key, only for `hubspot_tool.py`. The rest of the pipeline runs without it. |
 
-The program stops at startup if any of the keys above is missing, except `SMARTLEAD_API_KEY`: it stays optional so the pipeline runs on a machine that only copies complaints. `smartlead_tool.py copy` fails loudly while it is empty.
+The program stops at startup if any of the keys above is missing, except `SMARTLEAD_API_KEY` and `HUBSPOT_SERVICE_KEY`: they stay optional so the pipeline runs on a machine that only copies complaints. `smartlead_tool.py copy` and `hubspot_tool.py copy` fail loudly while their key is empty.
 
 **Share every sheet with the service account.** Open the sheet, click Share, and add the `client_email` address from the service account JSON file as an **Editor** (it creates and writes the output tab). Without this, the run stops with a 403 error that names the address.
 
@@ -71,6 +72,19 @@ uv run python smartlead_tool.py report
 ```
 
 The tables are `smartlead_campaigns`, `smartlead_categories`, `smartlead_leads`, `smartlead_emails` and `smartlead_progress`. The read-only `grafana_reader` role cannot read any of them.
+
+## HubSpot experts (read only)
+
+`hubspot_tool.py` copies HubSpot's expert contacts into the same PostgreSQL database. It only reads: the two requests are a `GET` of the contact property list and a `POST` search (HubSpot's search is a read). A redirect is refused, the service key travels only in the `Authorization` header, and the key is never printed.
+
+A contact is an expert when any one of five signs is present: Contact Type is Expert (`attorney_type = corporate`), it has an expert bio, a CV, an hourly rate, or a referral fee. About a third of the experts have no Contact Type and are found by their bio alone, so every copied contact records which signs it has. Tax and private file fields (`w9`, `documents`) are never copied.
+
+```
+uv run python hubspot_tool.py copy
+uv run python hubspot_tool.py report
+```
+
+`copy` reads every page before it writes anything, then saves the complete read in one transaction. Running it again updates every field and keeps `first_seen_at`. A contact that no longer matches is marked in `gone_at`, never deleted, and is cleared when it matches again. `report` prints counts only: experts, gone, each sign, Contact Type, lifecycle stage, and how many have an email, a bio or a CV.
 
 ## Who may be emailed (the gatekeeper)
 

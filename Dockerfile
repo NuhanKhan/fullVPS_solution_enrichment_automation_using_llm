@@ -15,7 +15,7 @@ COPY pyproject.toml uv.lock README.md ./
 RUN uv sync --frozen --no-dev
 
 # Code and prompts. Secrets, .cache/, private/, tasks/ and output/ never enter the image
-COPY main.py db_tool.py cache_tool.py smartlead_tool.py match_tool.py gate_tool.py ./
+COPY main.py db_tool.py cache_tool.py smartlead_tool.py hubspot_tool.py match_tool.py gate_tool.py ./
 COPY enrichment/ ./enrichment/
 COPY prompts/ ./prompts/
 

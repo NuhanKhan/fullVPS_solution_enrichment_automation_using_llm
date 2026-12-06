@@ -280,6 +280,41 @@ CREATE INDEX IF NOT EXISTS smartlead_leads_campaign_id_idx ON smartlead_leads (c
 CREATE INDEX IF NOT EXISTS smartlead_emails_lead_email_idx ON smartlead_emails (lead_email);
 CREATE INDEX IF NOT EXISTS smartlead_emails_campaign_id_idx ON smartlead_emails (campaign_id);
 
+-- The read-only copy of HubSpot's expert contacts. A contact is copied when it has any one of the
+-- five signs in `signs` (Contact Type Expert, a bio, a CV, an hourly rate, a referral fee), so a
+-- contact with no Contact Type at all is kept when it has a bio. `properties` holds every copied
+-- property exactly as HubSpot returned it. A contact that stops matching is marked in `gone_at`,
+-- never deleted, and keeps its first_seen_at. w9 and documents are never copied.
+CREATE TABLE IF NOT EXISTS hubspot_experts (
+    contact_id bigint PRIMARY KEY,
+    first_name text,
+    last_name text,
+    email text,
+    phone text,
+    company text,
+    job_title text,
+    lifecycle_stage text,
+    contact_type text,
+    expert_specialty text,
+    expert_bio text,
+    cv text,
+    cleaned_cv text,
+    fee_schedule text,
+    litigation_history text,
+    hourly_rate numeric,
+    referral_fee numeric,
+    signs text[],
+    properties jsonb,
+    hs_created_at timestamptz,
+    hs_updated_at timestamptz,
+    first_seen_at timestamptz NOT NULL DEFAULT now(),
+    copied_at timestamptz NOT NULL DEFAULT now(),
+    gone_at timestamptz
+);
+
+CREATE INDEX IF NOT EXISTS hubspot_experts_email_idx ON hubspot_experts (email);
+CREATE INDEX IF NOT EXISTS hubspot_experts_contact_type_idx ON hubspot_experts (contact_type);
+
 -- Read-only views for Grafana. No attorney name, email, phone or address is reachable here,
 -- and no view hands out output_rows or input_row as a whole.
 -- The views are dropped before creation because a new column (live, state, in_progress) cannot

@@ -30,6 +30,10 @@ GRAFANA_DB_PASSWORD = os.getenv("GRAFANA_DB_PASSWORD", "")
 # imports config for the pipeline. The copy command fails loudly while it is empty.
 SMARTLEAD_API_KEY = os.getenv("SMARTLEAD_API_KEY", "")
 
+# HubSpot is read only and only hubspot_tool.py needs it, so a machine without the key still
+# imports config for the pipeline. The copy command fails loudly while it is empty.
+HUBSPOT_SERVICE_KEY = os.getenv("HUBSPOT_SERVICE_KEY", "")
+
 # ---------- Settings ----------
 
 DOWNLOAD_TIMEOUT = 30
@@ -251,6 +255,29 @@ SMARTLEAD_RETRY_WAIT = 61  # seconds; the account window is 60 s
 SMARTLEAD_RETRY_STATUSES = (429, 500, 502, 503, 504)
 SMARTLEAD_EMAIL_PAGE = 1000  # the largest limit the statistics endpoint allows
 SMARTLEAD_MAX_FAILURES_IN_A_ROW = 3
+
+# HubSpot experts copy. Read only, so a 429, a 5xx or a dead connection may be tried again. The
+# account allows about 5 requests a second, the copy stays under 4. A search query can page through
+# 10,000 results; the copy stops before the search limit so a growing account is never read short.
+HUBSPOT_BASE_URL = "https://api.hubapi.com"
+HUBSPOT_TIMEOUT = 60
+HUBSPOT_PER_SECOND = 4
+HUBSPOT_MAX_TRIES = 3  # one request and at most two retries
+HUBSPOT_RETRY_WAIT = 10  # seconds
+HUBSPOT_RETRY_STATUSES = (429, 500, 502, 503, 504)
+HUBSPOT_SEARCH_LIMIT = 200  # the largest page the contacts search allows
+HUBSPOT_SEARCH_MAX = 9000  # above this the search cannot page through every match
+HUBSPOT_MAX_UNREADABLE = 10  # more unreadable records than this stop the copy before it writes
+# The expert properties. w9 and documents are tax and private files and are never copied.
+HUBSPOT_EXPERT_PROPERTIES = (
+    "hs_object_id", "firstname", "lastname", "email", "phone", "mobilephone", "company",
+    "jobtitle", "city", "state", "country", "website", "linkedin_account", "lifecyclestage",
+    "hs_lead_status", "attorney_type", "expert_specialty", "expert_bio", "cv", "cleaned_cv",
+    "fee_schedule", "hourly_rate", "referral_fee", "litigation_history",
+    "last_case_involvement", "createdate", "lastmodifieddate",
+)
+# The five signs, in this order: a contact is an expert when any one of them is present.
+HUBSPOT_EXPERT_SIGNS = ("expert_type", "bio", "cv", "hourly_rate", "referral_fee")
 
 # The gatekeeper decides who may be emailed. It never sends anything: it only writes a CSV.
 # An address emailed less than this many days ago is left alone; exactly this many days is allowed.
