@@ -318,6 +318,15 @@ ALTER TABLE hubspot_experts ADD COLUMN IF NOT EXISTS active_retainer boolean NOT
 CREATE INDEX IF NOT EXISTS hubspot_experts_email_idx ON hubspot_experts (email);
 CREATE INDEX IF NOT EXISTS hubspot_experts_contact_type_idx ON hubspot_experts (contact_type);
 
+-- Which HubSpot contact is which expert prompt key. One contact may belong to several prompt
+-- keys (one person, two specialties). No foreign key: the copy is rebuilt and gone contacts are
+-- kept, so the link command checks that the contact exists instead. Never readable by Grafana.
+CREATE TABLE IF NOT EXISTS expert_contacts (
+    expert text PRIMARY KEY,
+    contact_id bigint NOT NULL,
+    linked_at timestamptz NOT NULL DEFAULT now()
+);
+
 -- Read-only views for Grafana. No attorney name, email, phone or address is reachable here,
 -- and no view hands out output_rows or input_row as a whole.
 -- The views are dropped before creation because a new column (live, state, in_progress) cannot

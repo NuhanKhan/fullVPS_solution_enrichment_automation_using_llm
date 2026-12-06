@@ -16,13 +16,13 @@ BAD_DB_URL = "postgresql://nobody:nothing@127.0.0.1:1/nothing"  # port 1 is neve
 BAD_DB_TIMEOUT = 1  # seconds to wait before the pool gives up
 
 DROP_TABLES = (
-    "DROP TABLE IF EXISTS hubspot_experts, spending_reservations, spending_limits, smartlead_emails, smartlead_leads, smartlead_progress, "
+    "DROP TABLE IF EXISTS expert_contacts, hubspot_experts, spending_reservations, spending_limits, smartlead_emails, smartlead_leads, smartlead_progress, "
     "smartlead_campaigns, smartlead_categories, reading_lookups, readings, match_checks, matches, "
     "job_steps, jobs, runs, ocr_texts, extracts CASCADE"
 )
 
 SCHEMA_TABLES = {
-    "extracts", "hubspot_experts", "ocr_texts", "matches", "match_checks", "reading_lookups", "readings", "runs",
+    "extracts", "hubspot_experts", "expert_contacts", "ocr_texts", "matches", "match_checks", "reading_lookups", "readings", "runs",
     "jobs", "job_steps", "smartlead_campaigns", "smartlead_categories", "smartlead_leads",
     "smartlead_emails", "smartlead_progress", "tool_costs", "spending_limits",
     "spending_reservations",
@@ -266,7 +266,8 @@ class TestApplySchema(unittest.TestCase):
 
         self.assertIsNone(error)
         self.assertEqual(tables, [
-            "extracts", "hubspot_experts", "job_steps", "jobs", "match_checks", "matches", "ocr_texts",
+            "expert_contacts", "extracts", "hubspot_experts", "job_steps", "jobs",
+            "match_checks", "matches", "ocr_texts",
             "reading_lookups", "readings", "runs", "smartlead_campaigns", "smartlead_categories",
             "smartlead_emails", "smartlead_leads", "smartlead_progress", "spending_limits",
             "spending_reservations", "tool_costs",

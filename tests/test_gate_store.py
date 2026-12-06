@@ -6,6 +6,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from unittest.mock import patch
 
+import psycopg
 from psycopg.types.json import Jsonb
 from psycopg_pool import ConnectionPool
 
@@ -17,6 +18,7 @@ from enrichment.gate_store import (
     load_candidates,
     load_copy,
     load_history,
+    load_retainers,
     load_run,
 )
 
@@ -24,7 +26,8 @@ TEST_DATABASE_URL = os.getenv("TEST_DATABASE_URL")
 
 TEST_DB_POOL_SIZE = 2
 DROP_TABLES = (
-    "DROP TABLE IF EXISTS smartlead_emails, smartlead_leads, smartlead_campaigns, "
+    "DROP TABLE IF EXISTS expert_contacts, hubspot_experts, "
+    "smartlead_emails, smartlead_leads, smartlead_campaigns, "
     "job_steps, jobs, runs, extracts, ocr_texts CASCADE"
 )
 
@@ -147,6 +150,23 @@ class GateDatabaseTest(unittest.TestCase):
                     "VALUES (%s, 1, %s, 'other subject', 'other body', now(), false, false, false)",
                     [(f"other-{index}", f"other{index}@example.com") for index in range(count)],
                 )
+
+    def add_contact(self, contact_id: int, active_retainer: bool = False,
+                    gone: bool = False) -> None:
+        with self.pool.connection() as conn:
+            conn.execute(
+                "INSERT INTO hubspot_experts (contact_id, active_retainer, gone_at) "
+                "VALUES (%s, %s, %s)",
+                (contact_id, active_retainer,
+                 datetime(2026, 1, 1, tzinfo=UTC) if gone else None),
+            )
+
+    def add_link(self, expert: str, contact_id: int) -> None:
+        with self.pool.connection() as conn:
+            conn.execute(
+                "INSERT INTO expert_contacts (expert, contact_id) VALUES (%s, %s)",
+                (expert, contact_id),
+            )
 
 
 @unittest.skipUnless(TEST_DATABASE_URL, "TEST_DATABASE_URL is not set")
@@ -306,7 +326,7 @@ class TestRunAndCandidates(GateDatabaseTest):
         self.add_job(run_id, 2, [output_row(2, expert=MAIN_EXPERT),
                                  output_row(2, expert="expert_b")])
 
-        candidates, skipped, error = load_candidates(self.pool, run_id, "match", RULES)
+        candidates, skipped, error = load_candidates(self.pool, run_id, "match", RULES, {})
 
         self.assertIsNone(error)
         self.assertEqual(skipped, 0)
@@ -319,7 +339,7 @@ class TestRunAndCandidates(GateDatabaseTest):
         self.add_job(run_id, 4, None)
         self.add_job(run_id, 5, [output_row(5)])
 
-        candidates, skipped, error = load_candidates(self.pool, run_id, MAIN_EXPERT, RULES)
+        candidates, skipped, error = load_candidates(self.pool, run_id, MAIN_EXPERT, RULES, {})
 
         self.assertIsNone(error)
         self.assertEqual([row["row"] for row in candidates], [5])
@@ -341,12 +361,14 @@ class TestRunAndCandidates(GateDatabaseTest):
                                             fit="possible_fit", confidence="91")],
                      input_row_value=input_row(7, filed="2025-05-06"))
 
-        candidates, _, error = load_candidates(self.pool, run_id, MAIN_EXPERT, RULES)
+        candidates, _, error = load_candidates(self.pool, run_id, MAIN_EXPERT, RULES, {})
 
         self.assertIsNone(error)
         self.assertEqual(candidates, [{
+            "run": run_id,
             "row": 7,
             "expert": MAIN_EXPERT,
+            "retainer": "unknown",
             "email": "ada@example.com",
             "case_name": "Example Case",
             "fit_value": "possible_fit",
@@ -389,7 +411,7 @@ class TestRunAndCandidates(GateDatabaseTest):
                                             case_name_short_z="Zeta Case Name",
                                             case_name_short_a="Alpha Case Name")])
 
-        candidates, _, error = load_candidates(self.pool, run_id, MAIN_EXPERT, RULES)
+        candidates, _, error = load_candidates(self.pool, run_id, MAIN_EXPERT, RULES, {})
 
         self.assertIsNone(error)
         self.assertEqual(candidates[0]["case_name"], "Alpha Case Name")
@@ -439,6 +461,66 @@ class TestRunAndCandidates(GateDatabaseTest):
         self.assertIsNone(error)
         self.assertEqual(run["expert"], "match")
         self.assertEqual(run["status"], "finished")
+
+
+@unittest.skipUnless(TEST_DATABASE_URL, "TEST_DATABASE_URL is not set")
+class TestRetainers(GateDatabaseTest):
+
+    def test_load_retainers_yes_no_gone_and_unlinked(self):
+        self.add_contact(1, active_retainer=True)
+        self.add_contact(2, active_retainer=False)
+        self.add_contact(3, active_retainer=True, gone=True)
+        self.add_link("expert_yes", 1)
+        self.add_link("expert_no", 2)
+        self.add_link("expert_gone", 3)
+        self.add_link("expert_missing", 999)
+
+        retainers, error = load_retainers(self.pool)
+
+        self.assertIsNone(error)
+        self.assertEqual(retainers, {
+            "expert_yes": True,
+            "expert_no": False,
+            "expert_gone": False,
+            "expert_missing": False,
+        })
+        self.assertNotIn("expert_unlinked", retainers)
+
+    def test_two_experts_linked_to_one_contact_share_its_retainer_mark(self):
+        self.add_contact(1, active_retainer=True)
+        self.add_link("expert_one", 1)
+        self.add_link("expert_two", 1)
+
+        retainers, error = load_retainers(self.pool)
+
+        self.assertIsNone(error)
+        self.assertEqual(retainers, {"expert_one": True, "expert_two": True})
+
+    def test_candidates_carry_their_run_and_retainer(self):
+        self.add_contact(1, active_retainer=True)
+        self.add_link(MAIN_EXPERT, 1)
+        run_id = self.add_run()
+        self.add_job(run_id, 2, [output_row(2, expert=MAIN_EXPERT)])
+        self.add_job(run_id, 3, [output_row(3, expert="expert_b")])
+
+        candidates, _, error = load_candidates(
+            self.pool, run_id, MAIN_EXPERT, RULES, {MAIN_EXPERT: True})
+
+        self.assertIsNone(error)
+        self.assertEqual([(row["run"], row["expert"], row["retainer"]) for row in candidates],
+                         [(run_id, MAIN_EXPERT, "yes"), (run_id, "expert_b", "unknown")])
+
+    def test_a_database_error_holds_no_values(self):
+        self.add_contact(1, active_retainer=True)
+        self.add_link("expert_secret", 1)
+
+        with patch("enrichment.gate_store.guard",
+                   side_effect=psycopg.OperationalError("expert_secret@example.com")):
+            retainers, error = load_retainers(self.pool)
+
+        self.assertIsNone(retainers)
+        self.assertEqual(error, "db: read retainers: OperationalError")
+        self.assertNotIn("expert_secret", error)
 
 
 if __name__ == "__main__":

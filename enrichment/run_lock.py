@@ -37,3 +37,29 @@ def release_run_lock(connection: psycopg.Connection) -> None:
     """Close the lock connection. PostgreSQL releases the advisory lock with it."""
 
     connection.close()
+
+
+def acquire_run_locks(database_url: str,
+                      run_ids: list[int]) -> tuple[psycopg.Connection | None, str | None]:
+    """Take every run's advisory lock on one connection, in id order.
+
+    When one run is already being worked on, the locks already taken on this connection are
+    released with it and (None, error) is returned. Returns (connection, None) when every run is
+    locked. Closing the connection releases all of them.
+    """
+
+    try:
+        connection = psycopg.connect(database_url, autocommit=True)
+    except psycopg.Error as exc:
+        return (None, f"db: acquire run lock: {exc}")
+
+    for run_id in sorted(run_ids):
+        try:
+            taken = connection.execute(LOCK_SQL, (RUN_LOCK_CLASS_ID, run_id)).fetchone()[0]
+        except psycopg.Error as exc:
+            connection.close()
+            return (None, f"db: acquire run lock: {exc}")
+        if not taken:
+            connection.close()
+            return (None, f"resume: run {run_id} is being worked on by another process")
+    return (connection, None)
