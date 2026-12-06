@@ -42,7 +42,7 @@ def run_copy(pool, api_key: str | None) -> None:
         sys.exit(1)
     logging.info(f"hubspot: saved {summary['stored']} experts, {summary['new']} new, "
                  f"{summary['updated']} updated, {summary['gone']} gone, "
-                 f"{summary['skipped']} skipped")
+                 f"{summary['skipped']} skipped, {summary['retainers']} active retainers")
 
 
 def run_report(pool) -> None:

@@ -101,7 +101,7 @@ class TestReport(unittest.TestCase):
             self.add_row(
                 conn, 1,
                 contact_type="corporate", lifecycle_stage="lead", email="a@example.com",
-                expert_bio="bio", cv=None, signs=["expert_type", "bio"],
+                expert_bio="bio", cv=None, signs=["expert_type", "bio", "retainer"],
                 copied_at="2026-01-01T00:00:00Z",
             )
             self.add_row(
@@ -128,6 +128,7 @@ class TestReport(unittest.TestCase):
             "cv": 0,
             "hourly_rate": 0,
             "referral_fee": 0,
+            "retainer": 1,
         })
         self.assertEqual(counts["no_contact_type"], 1)
         self.assertEqual(counts["by_contact_type"], {"corporate": 1, "": 1})

@@ -3,12 +3,16 @@ from decimal import Decimal
 
 from enrichment.config import HUBSPOT_EXPERT_PROPERTIES
 from enrichment.hubspot_parse import (
+    RETAINER_FILTERS,
+    SEARCH_QUERIES,
     expert_row,
     expert_signs,
     missing_properties,
     page,
     search_body,
 )
+
+HUBSPOT_MAX_FILTER_GROUPS = 5
 
 
 def record(contact_id: str | None = "123", **properties):
@@ -72,6 +76,31 @@ class TestSearchBody(unittest.TestCase):
         self.assertNotIn("after", search_body(None))
         self.assertEqual(search_body("200")["after"], "200")
 
+    def test_retainer_search_asks_only_for_active_retainer_true(self):
+        body = search_body("400", RETAINER_FILTERS)
+
+        self.assertEqual(body["filterGroups"], [{"filters": [
+            {"propertyName": "active_retainer", "operator": "EQ", "value": "true"},
+        ]}])
+        self.assertEqual(body["after"], "400")
+        self.assertEqual(body["sorts"], [{"propertyName": "hs_object_id", "direction": "ASCENDING"}])
+        self.assertEqual(body["limit"], 200)
+        self.assertEqual(body["properties"], list(HUBSPOT_EXPERT_PROPERTIES))
+
+    def test_two_searches_experts_first_then_retainers(self):
+        self.assertEqual([name for name, _ in SEARCH_QUERIES], ["experts", "retainers"])
+        self.assertEqual(search_body(None, SEARCH_QUERIES[0][1]), search_body())
+        self.assertEqual(SEARCH_QUERIES[1][1], RETAINER_FILTERS)
+
+    def test_every_search_stays_within_hubspots_five_groups(self):
+        for name, filters in SEARCH_QUERIES:
+            with self.subTest(search=name):
+                groups = search_body(None, filters)["filterGroups"]
+                self.assertLessEqual(len(groups), HUBSPOT_MAX_FILTER_GROUPS)
+
+    def test_active_retainer_is_a_copied_property(self):
+        self.assertIn("active_retainer", HUBSPOT_EXPERT_PROPERTIES)
+
 
 class TestSigns(unittest.TestCase):
 
@@ -81,6 +110,7 @@ class TestSigns(unittest.TestCase):
         self.assertEqual(expert_signs({"cv": "a cv"}), ["cv"])
         self.assertEqual(expert_signs({"hourly_rate": "350"}), ["hourly_rate"])
         self.assertEqual(expert_signs({"referral_fee": "50"}), ["referral_fee"])
+        self.assertEqual(expert_signs({"active_retainer": "true"}), ["retainer"])
         self.assertEqual(
             expert_signs({
                 "attorney_type": "corporate",
@@ -88,10 +118,19 @@ class TestSigns(unittest.TestCase):
                 "cv": "a cv",
                 "hourly_rate": "350",
                 "referral_fee": "50",
+                "active_retainer": "true",
             }),
-            ["expert_type", "bio", "cv", "hourly_rate", "referral_fee"],
+            ["expert_type", "bio", "cv", "hourly_rate", "referral_fee", "retainer"],
         )
         self.assertEqual(expert_signs({"attorney_type": "litigation"}), [])
+
+    def test_retainer_sign_only_when_hubspot_says_true(self):
+        for value in ("true", "TRUE", " true ", True):
+            with self.subTest(value=value):
+                self.assertEqual(expert_signs({"active_retainer": value}), ["retainer"])
+        for value in ("false", "", "  ", None, "yes", "1", False, 1):
+            with self.subTest(value=value):
+                self.assertEqual(expert_signs({"active_retainer": value}), [])
 
     def test_spaces_only_is_no_sign(self):
         signs = expert_signs({
@@ -120,6 +159,16 @@ class TestExpertRow(unittest.TestCase):
 
                 self.assertIsNone(error)
                 self.assertIsNone(row["email"])
+
+    def test_active_retainer_is_true_only_for_true(self):
+        cases = (("true", True), (" TRUE ", True), (True, True), ("false", False), ("", False),
+                 (None, False), ("yes", False), (False, False), (1, False))
+        for value, expected in cases:
+            with self.subTest(value=value):
+                row, error = expert_row(record(active_retainer=value))
+
+                self.assertIsNone(error)
+                self.assertIs(row["active_retainer"], expected)
 
     def test_rates_from_text(self):
         row, error = expert_row(record(hourly_rate="350", referral_fee=" 12.5 "))

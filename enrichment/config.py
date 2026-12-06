@@ -274,10 +274,12 @@ HUBSPOT_EXPERT_PROPERTIES = (
     "jobtitle", "city", "state", "country", "website", "linkedin_account", "lifecyclestage",
     "hs_lead_status", "attorney_type", "expert_specialty", "expert_bio", "cv", "cleaned_cv",
     "fee_schedule", "hourly_rate", "referral_fee", "litigation_history",
-    "last_case_involvement", "createdate", "lastmodifieddate",
+    "last_case_involvement", "createdate", "lastmodifieddate", "active_retainer",
 )
-# The five signs, in this order: a contact is an expert when any one of them is present.
-HUBSPOT_EXPERT_SIGNS = ("expert_type", "bio", "cv", "hourly_rate", "referral_fee")
+# The six signs, in this order: a contact is an expert when any one of them is present. The last
+# one, the client's "Active retainer" checkbox, is read by a second search, because HubSpot allows
+# at most five OR groups in one search and the first five fill them.
+HUBSPOT_EXPERT_SIGNS = ("expert_type", "bio", "cv", "hourly_rate", "referral_fee", "retainer")
 
 # The gatekeeper decides who may be emailed. It never sends anything: it only writes a CSV.
 # An address emailed less than this many days ago is left alone; exactly this many days is allowed.

@@ -23,12 +23,23 @@ SEARCH_FILTERS = (
     {"propertyName": "referral_fee", "operator": "HAS_PROPERTY"},
 )
 
+# HubSpot allows at most five OR groups in one search, so the retainer mark is a second search.
+RETAINER_FILTERS = (
+    {"propertyName": "active_retainer", "operator": "EQ", "value": "true"},
+)
 
-def search_body(after: str | None = None) -> dict:
-    """The body of one contacts search: the five OR groups, sorted by id, 200 a page."""
+# Read in this order; a contact found by both is kept from the first.
+SEARCH_QUERIES = (
+    ("experts", SEARCH_FILTERS),
+    ("retainers", RETAINER_FILTERS),
+)
+
+
+def search_body(after: str | None = None, filters: tuple = SEARCH_FILTERS) -> dict:
+    """The body of one contacts search: one OR group per filter, sorted by id, 200 a page."""
 
     body = {
-        "filterGroups": [{"filters": [dict(filters)]} for filters in SEARCH_FILTERS],
+        "filterGroups": [{"filters": [dict(item)]} for item in filters],
         "properties": list(HUBSPOT_EXPERT_PROPERTIES),
         "sorts": [{"propertyName": "hs_object_id", "direction": "ASCENDING"}],
         "limit": HUBSPOT_SEARCH_LIMIT,
@@ -79,6 +90,16 @@ def _number(value) -> tuple[Decimal | None, int]:
     return number, 0
 
 
+def _is_true(value) -> bool:
+    """HubSpot's checkbox: the text "true" in any case, or a JSON true. Anything else is not."""
+
+    if isinstance(value, bool):
+        return value
+    if not isinstance(value, str):
+        return False
+    return value.strip().lower() == "true"
+
+
 def _int(value) -> int | None:
     """A whole number, or None when the value is blank or not a number."""
 
@@ -112,7 +133,7 @@ def missing_properties(results, wanted) -> list[str]:
 
 
 def expert_signs(properties) -> list[str]:
-    """Which of the five signs the contact has, in the fixed order."""
+    """Which of the six signs the contact has, in the fixed order."""
 
     if not isinstance(properties, dict):
         return []
@@ -128,6 +149,8 @@ def expert_signs(properties) -> list[str]:
         signs.append("hourly_rate")
     if _has_value(properties.get("referral_fee")):
         signs.append("referral_fee")
+    if _is_true(properties.get("active_retainer")):
+        signs.append("retainer")
     return signs
 
 
@@ -163,6 +186,7 @@ def expert_row(record) -> tuple[dict | None, str | None]:
         "litigation_history": _text(properties.get("litigation_history")),
         "hourly_rate": hourly_rate,
         "referral_fee": referral_fee,
+        "active_retainer": _is_true(properties.get("active_retainer")),
         "signs": expert_signs(properties),
         "properties": storable_json(properties),
         "hs_created_at": _text(record.get("createdAt")),

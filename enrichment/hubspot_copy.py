@@ -1,7 +1,9 @@
 """Copy HubSpot's expert contacts into PostgreSQL, read only.
 
-Every page is read before anything is written. Nothing is written unless the read is complete: the
-last page has no next cursor and the number of distinct ids equals the search's own total. Then one
+Two searches are made, the five expert signs and then the retainer mark (HubSpot allows at most
+five OR groups in one search). Every page of both is read before anything is written. Nothing is
+written unless each search is complete: its last page has no next cursor and its number of
+distinct ids equals its own total. A contact found by both is kept once, from the first. Then one
 transaction upserts every row and marks a row that is no longer selected as gone; nothing is ever
 deleted. A record that cannot be parsed is counted and skipped, and a read with more than
 HUBSPOT_MAX_UNREADABLE of them stops before it writes.
@@ -20,6 +22,7 @@ from enrichment.config import (
     HUBSPOT_SEARCH_MAX,
 )
 from enrichment.hubspot_parse import (
+    SEARCH_QUERIES,
     contact_id,
     expert_row,
     missing_properties,
@@ -31,8 +34,8 @@ UPSERT_SQL = (
     "INSERT INTO hubspot_experts "
     "(contact_id, first_name, last_name, email, phone, company, job_title, lifecycle_stage, "
     "contact_type, expert_specialty, expert_bio, cv, cleaned_cv, fee_schedule, litigation_history, "
-    "hourly_rate, referral_fee, signs, properties, hs_created_at, hs_updated_at) "
-    "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) "
+    "hourly_rate, referral_fee, active_retainer, signs, properties, hs_created_at, hs_updated_at) "
+    "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) "
     "ON CONFLICT (contact_id) DO UPDATE SET "
     "first_name = EXCLUDED.first_name, last_name = EXCLUDED.last_name, email = EXCLUDED.email, "
     "phone = EXCLUDED.phone, company = EXCLUDED.company, job_title = EXCLUDED.job_title, "
@@ -40,7 +43,8 @@ UPSERT_SQL = (
     "expert_specialty = EXCLUDED.expert_specialty, expert_bio = EXCLUDED.expert_bio, "
     "cv = EXCLUDED.cv, cleaned_cv = EXCLUDED.cleaned_cv, fee_schedule = EXCLUDED.fee_schedule, "
     "litigation_history = EXCLUDED.litigation_history, hourly_rate = EXCLUDED.hourly_rate, "
-    "referral_fee = EXCLUDED.referral_fee, signs = EXCLUDED.signs, "
+    "referral_fee = EXCLUDED.referral_fee, active_retainer = EXCLUDED.active_retainer, "
+    "signs = EXCLUDED.signs, "
     "properties = EXCLUDED.properties, hs_created_at = EXCLUDED.hs_created_at, "
     "hs_updated_at = EXCLUDED.hs_updated_at, copied_at = now(), gone_at = NULL"
 )
@@ -63,7 +67,8 @@ REPORT_SIGNS_SQL = (
     "count(*) FILTER (WHERE 'bio' = ANY(signs)), "
     "count(*) FILTER (WHERE 'cv' = ANY(signs)), "
     "count(*) FILTER (WHERE 'hourly_rate' = ANY(signs)), "
-    "count(*) FILTER (WHERE 'referral_fee' = ANY(signs)) "
+    "count(*) FILTER (WHERE 'referral_fee' = ANY(signs)), "
+    "count(*) FILTER (WHERE 'retainer' = ANY(signs)) "
     "FROM hubspot_experts WHERE gone_at IS NULL"
 )
 
@@ -123,6 +128,7 @@ def expert_params(row: dict) -> tuple:
         row["litigation_history"],
         row["hourly_rate"],
         row["referral_fee"],
+        row["active_retainer"],
         row["signs"],
         Jsonb(row["properties"]),
         row["hs_created_at"],
@@ -149,6 +155,35 @@ def save_experts(pool: ConnectionPool, rows: list[dict],
     return {"new": new, "updated": len(stored_ids) - new, "gone": gone}, None
 
 
+def read_search(client, name: str, filters: tuple) -> tuple[list | None, str | None]:
+    """Every page of one search. An error unless the distinct ids read equal its own total."""
+
+    records = []
+    total = None
+    after = None
+    while True:
+        payload, error = client.search(search_body(after, filters))
+        if error:
+            return None, error
+        page_records, page_total, next_after, error = page(payload)
+        if error:
+            return None, error
+        if total is None:
+            total = page_total
+            if total > HUBSPOT_SEARCH_MAX:
+                return None, (f"hubspot: {name}: {total} matches, "
+                              "more than the search can page through")
+        records.extend(page_records)
+        if next_after is None:
+            break
+        after = next_after
+
+    distinct = {contact_id(record) for record in records} - {None}
+    if len(distinct) != total:
+        return None, f"hubspot: {name}: read {len(distinct)} of {total}"
+    return records, None
+
+
 def copy_experts(pool: ConnectionPool, client) -> tuple[dict | None, str | None]:
     """Read every expert and save the complete read. Returns (summary, error)."""
 
@@ -160,24 +195,18 @@ def copy_experts(pool: ConnectionPool, client) -> tuple[dict | None, str | None]
         return None, f"hubspot: property {missing[0]} not found"
 
     records = []
-    total = None
-    after = None
-    while True:
-        payload, error = client.search(search_body(after))
+    seen = set()
+    for name, filters in SEARCH_QUERIES:
+        query_records, error = read_search(client, name, filters)
         if error:
             return None, error
-        page_records, page_total, next_after, error = page(payload)
-        if error:
-            return None, error
-        if total is None:
-            total = page_total
-            if total > HUBSPOT_SEARCH_MAX:
-                return None, (f"hubspot: {total} matches, "
-                              "more than the search can page through")
-        records.extend(page_records)
-        if next_after is None:
-            break
-        after = next_after
+        for record in query_records:
+            identifier = contact_id(record)
+            if identifier is not None and identifier in seen:
+                continue
+            if identifier is not None:
+                seen.add(identifier)
+            records.append(record)
 
     read_ids = []
     rows = []
@@ -198,9 +227,6 @@ def copy_experts(pool: ConnectionPool, client) -> tuple[dict | None, str | None]
         rows.append(row)
         bad_numbers += row["bad_numbers"]
 
-    distinct = len(set(read_ids))
-    if distinct != total:
-        return None, f"hubspot: read {distinct} of {total}"
     if skipped > HUBSPOT_MAX_UNREADABLE:
         return None, f"hubspot: {skipped} unreadable records"
 
@@ -216,10 +242,12 @@ def copy_experts(pool: ConnectionPool, client) -> tuple[dict | None, str | None]
         "gone": saved["gone"],
         "skipped": skipped,
         "bad_numbers": bad_numbers,
+        "retainers": len([row for row in rows if row["active_retainer"]]),
     }
     logging.info(f"hubspot: read {summary['read']} contacts, stored {summary['stored']}, "
                  f"new {summary['new']}, updated {summary['updated']}, gone {summary['gone']}, "
-                 f"skipped {summary['skipped']}, bad numbers {summary['bad_numbers']}")
+                 f"skipped {summary['skipped']}, bad numbers {summary['bad_numbers']}, "
+                 f"retainers {summary['retainers']}")
     return summary, None
 
 

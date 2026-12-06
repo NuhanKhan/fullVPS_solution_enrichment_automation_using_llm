@@ -312,6 +312,9 @@ CREATE TABLE IF NOT EXISTS hubspot_experts (
     gone_at timestamptz
 );
 
+-- The client's "Active retainer" checkbox (added 2026-12-06). Blank in HubSpot is stored false.
+ALTER TABLE hubspot_experts ADD COLUMN IF NOT EXISTS active_retainer boolean NOT NULL DEFAULT false;
+
 CREATE INDEX IF NOT EXISTS hubspot_experts_email_idx ON hubspot_experts (email);
 CREATE INDEX IF NOT EXISTS hubspot_experts_contact_type_idx ON hubspot_experts (contact_type);
 

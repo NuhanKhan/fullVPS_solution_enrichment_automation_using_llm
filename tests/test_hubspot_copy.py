@@ -76,19 +76,32 @@ def payload(records: list[dict], total: int | None = None,
 
 
 class FakeHubspot:
-    """A HubSpot API that serves the property list and search pages from memory."""
+    """A HubSpot API that serves the property list and search pages from memory.
 
-    def __init__(self, pages: list[dict], property_results: list[dict] | None = None):
+    The expert search and the retainer search each get their own pages, told apart by the
+    property they filter on. With no retainer pages given, the retainer search finds nobody.
+    """
+
+    def __init__(self, pages: list[dict], property_results: list[dict] | None = None,
+                 retainer_pages: list[dict] | None = None):
         self.pages = list(pages)
         if property_results is None:
             property_results = [{"name": name} for name in HUBSPOT_EXPERT_PROPERTIES]
         self.property_results = property_results
+        if retainer_pages is None:
+            retainer_pages = [payload([])]
+        self.retainer_pages = list(retainer_pages)
         self.requested_after = []
+        self.retainer_after = []
 
     def properties(self):
         return self.property_results, None
 
     def search(self, body: dict):
+        names = {item["propertyName"] for group in body["filterGroups"] for item in group["filters"]}
+        if "active_retainer" in names:
+            self.retainer_after.append(body.get("after"))
+            return self.retainer_pages.pop(0), None
         self.requested_after.append(body.get("after"))
         return self.pages.pop(0), None
 
@@ -135,9 +148,10 @@ class TestCopy(unittest.TestCase):
         self.assertIsNone(error)
         self.assertEqual(client.requested_after, [None, "2"])
         self.assertEqual(self.count("hubspot_experts"), 3)
+        self.assertEqual(client.retainer_after, [None])
         self.assertEqual(summary, {
             "read": 3, "stored": 3, "new": 3, "updated": 0, "gone": 0,
-            "skipped": 0, "bad_numbers": 0,
+            "skipped": 0, "bad_numbers": 0, "retainers": 0,
         })
 
     def test_missing_property_stops_before_the_search(self):
@@ -149,6 +163,7 @@ class TestCopy(unittest.TestCase):
         self.assertIsNone(summary)
         self.assertEqual(error, "hubspot: property cv not found")
         self.assertEqual(client.requested_after, [])
+        self.assertEqual(client.retainer_after, [])
         self.assertEqual(self.count("hubspot_experts"), 0)
 
     def test_too_many_matches_stops_before_writing(self):
@@ -157,7 +172,7 @@ class TestCopy(unittest.TestCase):
         summary, error = copy_experts(self.pool, client)
 
         self.assertIsNone(summary)
-        self.assertEqual(error, "hubspot: 9500 matches, more than the search can page through")
+        self.assertEqual(error, "hubspot: experts: 9500 matches, more than the search can page through")
         self.assertEqual(self.count("hubspot_experts"), 0)
 
     def test_short_read_writes_nothing(self):
@@ -166,7 +181,8 @@ class TestCopy(unittest.TestCase):
         summary, error = copy_experts(self.pool, client)
 
         self.assertIsNone(summary)
-        self.assertEqual(error, "hubspot: read 2 of 5")
+        self.assertEqual(error, "hubspot: experts: read 2 of 5")
+        self.assertEqual(client.retainer_after, [])
         self.assertEqual(self.count("hubspot_experts"), 0)
 
     def test_same_contact_on_two_pages_does_not_hide_a_missing_one(self):
@@ -178,8 +194,115 @@ class TestCopy(unittest.TestCase):
         summary, error = copy_experts(self.pool, client)
 
         self.assertIsNone(summary)
-        self.assertEqual(error, "hubspot: read 2 of 3")
+        self.assertEqual(error, "hubspot: experts: read 2 of 3")
         self.assertEqual(self.count("hubspot_experts"), 0)
+
+    def test_retainer_with_no_other_sign_is_copied(self):
+        retainer = expert_record(3, attorney_type=None, expert_bio=None, hourly_rate=None,
+                                 active_retainer="true")
+        client = FakeHubspot(
+            [payload([expert_record(1), expert_record(2)])],
+            retainer_pages=[payload([retainer])],
+        )
+
+        summary, error = copy_experts(self.pool, client)
+
+        self.assertIsNone(error)
+        self.assertEqual(summary["read"], 3)
+        self.assertEqual(summary["stored"], 3)
+        self.assertEqual(summary["new"], 3)
+        self.assertEqual(summary["retainers"], 1)
+        rows = self.rows()
+        self.assertIs(rows[3]["active_retainer"], True)
+        self.assertEqual(rows[3]["signs"], ["retainer"])
+        self.assertIs(rows[1]["active_retainer"], False)
+
+    def test_contact_found_by_both_searches_is_stored_once(self):
+        both = expert_record(2, active_retainer="true")
+        client = FakeHubspot(
+            [payload([expert_record(1), both])],
+            retainer_pages=[payload([both])],
+        )
+
+        summary, error = copy_experts(self.pool, client)
+
+        self.assertIsNone(error)
+        self.assertEqual(summary["read"], 2)
+        self.assertEqual(summary["stored"], 2)
+        self.assertEqual(summary["new"], 2)
+        self.assertEqual(summary["retainers"], 1)
+        self.assertEqual(self.count("hubspot_experts"), 2)
+        self.assertEqual(self.rows()[2]["signs"], ["expert_type", "bio", "hourly_rate", "retainer"])
+
+    def test_retainer_search_pages_through(self):
+        client = FakeHubspot(
+            [payload([expert_record(1)])],
+            retainer_pages=[
+                payload([expert_record(4, active_retainer="true")], total=2, after="4"),
+                payload([expert_record(5, active_retainer="true")], total=2),
+            ],
+        )
+
+        summary, error = copy_experts(self.pool, client)
+
+        self.assertIsNone(error)
+        self.assertEqual(client.retainer_after, [None, "4"])
+        self.assertEqual(summary["read"], 3)
+        self.assertEqual(summary["retainers"], 2)
+
+    def test_short_retainer_read_writes_nothing(self):
+        client = FakeHubspot(
+            [payload([expert_record(1)])],
+            retainer_pages=[payload([expert_record(4, active_retainer="true")], total=3)],
+        )
+
+        summary, error = copy_experts(self.pool, client)
+
+        self.assertIsNone(summary)
+        self.assertEqual(error, "hubspot: retainers: read 1 of 3")
+        self.assertEqual(self.count("hubspot_experts"), 0)
+
+    def test_too_many_retainers_stops_before_writing(self):
+        client = FakeHubspot(
+            [payload([expert_record(1)])],
+            retainer_pages=[payload([expert_record(4, active_retainer="true")], total=9500,
+                                    after="4")],
+        )
+
+        summary, error = copy_experts(self.pool, client)
+
+        self.assertIsNone(summary)
+        self.assertEqual(error, "hubspot: retainers: 9500 matches, more than the search can page through")
+        self.assertEqual(self.count("hubspot_experts"), 0)
+
+    def test_retainer_mark_removed_is_stored_false(self):
+        copy_experts(self.pool, FakeHubspot(
+            [payload([expert_record(1, active_retainer="true")])],
+            retainer_pages=[payload([expert_record(1, active_retainer="true")])],
+        ))
+        self.assertIs(self.rows()[1]["active_retainer"], True)
+
+        summary, error = copy_experts(self.pool, FakeHubspot(
+            [payload([expert_record(1, active_retainer="false")])]))
+
+        self.assertIsNone(error)
+        self.assertEqual(summary["retainers"], 0)
+        row = self.rows()[1]
+        self.assertIs(row["active_retainer"], False)
+        self.assertNotIn("retainer", row["signs"])
+        self.assertIsNone(row["gone_at"])
+
+    def test_retainer_only_contact_whose_mark_is_removed_is_marked_gone(self):
+        retainer = expert_record(3, attorney_type=None, expert_bio=None, hourly_rate=None,
+                                 active_retainer="true")
+        copy_experts(self.pool, FakeHubspot([payload([expert_record(1)])],
+                                            retainer_pages=[payload([retainer])]))
+
+        summary, error = copy_experts(self.pool, FakeHubspot([payload([expert_record(1)])]))
+
+        self.assertIsNone(error)
+        self.assertEqual(summary["gone"], 1)
+        self.assertIsNotNone(self.rows()[3]["gone_at"])
 
     def test_second_copy_updates_every_field_and_keeps_first_seen(self):
         first = expert_record(
@@ -200,6 +323,7 @@ class TestCopy(unittest.TestCase):
             litigation_history="Old history",
             hourly_rate="100",
             referral_fee="10",
+            active_retainer="false",
         )
         copy_experts(self.pool, FakeHubspot([payload([first])]))
         before = self.rows()[1]
@@ -224,8 +348,10 @@ class TestCopy(unittest.TestCase):
             litigation_history="New history",
             hourly_rate="500",
             referral_fee="20",
+            active_retainer="true",
         )
-        summary, error = copy_experts(self.pool, FakeHubspot([payload([second])]))
+        summary, error = copy_experts(self.pool, FakeHubspot([payload([second])],
+                                                             retainer_pages=[payload([second])]))
 
         self.assertIsNone(error)
         self.assertEqual(summary["new"], 0)
@@ -248,7 +374,8 @@ class TestCopy(unittest.TestCase):
             "litigation_history": "New history",
             "hourly_rate": Decimal(500),
             "referral_fee": Decimal(20),
-            "signs": ["bio", "cv", "hourly_rate", "referral_fee"],
+            "signs": ["bio", "cv", "hourly_rate", "referral_fee", "retainer"],
+            "active_retainer": True,
             "hs_created_at": datetime(2026, 2, 1, 4, 5, 6, tzinfo=UTC),
             "hs_updated_at": datetime(2026, 2, 2, 4, 5, 6, tzinfo=UTC),
         }
@@ -430,6 +557,7 @@ class TestCopy(unittest.TestCase):
         self.assertTrue(first)
         self.assertTrue(second)
         self.assertEqual(self.count("hubspot_experts"), 1)
+        self.assertIs(self.rows()[1]["active_retainer"], False)
 
     def drop_role(self):
         with self.pool.connection() as conn:

@@ -77,14 +77,14 @@ The tables are `smartlead_campaigns`, `smartlead_categories`, `smartlead_leads`,
 
 `hubspot_tool.py` copies HubSpot's expert contacts into the same PostgreSQL database. It only reads: the two requests are a `GET` of the contact property list and a `POST` search (HubSpot's search is a read). A redirect is refused, the service key travels only in the `Authorization` header, and the key is never printed.
 
-A contact is an expert when any one of five signs is present: Contact Type is Expert (`attorney_type = corporate`), it has an expert bio, a CV, an hourly rate, or a referral fee. About a third of the experts have no Contact Type and are found by their bio alone, so every copied contact records which signs it has. Tax and private file fields (`w9`, `documents`) are never copied.
+A contact is an expert when any one of six signs is present: Contact Type is Expert (`attorney_type = corporate`), it has an expert bio, a CV, an hourly rate, a referral fee, or its "Active retainer" checkbox is ticked (`active_retainer`, stored as a true/false column). HubSpot allows at most five OR groups in one search, so the retainer mark is read by a second search, and a contact found by both is stored once. About a third of the experts have no Contact Type and are found by their bio alone, so every copied contact records which signs it has. Tax and private file fields (`w9`, `documents`) are never copied.
 
 ```
 uv run python hubspot_tool.py copy
 uv run python hubspot_tool.py report
 ```
 
-`copy` reads every page before it writes anything, then saves the complete read in one transaction. Running it again updates every field and keeps `first_seen_at`. A contact that no longer matches is marked in `gone_at`, never deleted, and is cleared when it matches again. `report` prints counts only: experts, gone, each sign, Contact Type, lifecycle stage, and how many have an email, a bio or a CV.
+`copy` reads every page of both searches before it writes anything (each search must return as many contacts as its own total), then saves the complete read in one transaction. Running it again updates every field and keeps `first_seen_at`. A contact that no longer matches is marked in `gone_at`, never deleted, and is cleared when it matches again. `report` prints counts only: experts, gone, each sign (the `retainer` sign is the active retainer count), Contact Type, lifecycle stage, and how many have an email, a bio or a CV.
 
 ## Who may be emailed (the gatekeeper)
 
