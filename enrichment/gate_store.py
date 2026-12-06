@@ -14,6 +14,7 @@ from enrichment.config import GATE_STATEMENT_TIMEOUT, RETENTION_DAYS
 from enrichment.gatekeeper import (
     evaluate,
     normalize_email,
+    retainer_status,
     rule_for_expert,
 )
 
@@ -46,6 +47,12 @@ RUN_SQL = "SELECT id, expert, status, cleared_at FROM runs WHERE id = %s"
 JOBS_SQL = (
     "SELECT row_index, input_row, output_rows FROM jobs "
     "WHERE run_id = %s AND status = 'done' ORDER BY row_index, id"
+)
+
+RETAINERS_SQL = (
+    "SELECT ec.expert, (he.active_retainer AND he.gone_at IS NULL) "
+    "FROM expert_contacts ec "
+    "LEFT JOIN hubspot_experts he ON he.contact_id = ec.contact_id"
 )
 
 
@@ -143,6 +150,18 @@ def load_run(pool: ConnectionPool, run_id: int) -> tuple[dict | None, str | None
     return {"id": row[0], "expert": row[1], "status": row[2], "cleared_at": row[3]}, None
 
 
+def load_retainers(pool: ConnectionPool) -> tuple[dict | None, str | None]:
+    """{expert: True|False} for every linked expert. An expert with no link is left out."""
+
+    try:
+        with pool.connection() as conn:
+            guard(conn)
+            rows = conn.execute(RETAINERS_SQL).fetchall()
+    except (psycopg.Error, PoolTimeout) as exc:
+        return None, db_error("read retainers", exc)
+    return {expert: bool(retainer) for expert, retainer in rows}, None
+
+
 def case_name_of(output: dict) -> str:
     """The short case name the same way v_jobs finds it: unsuffixed first, then the first key."""
 
@@ -158,7 +177,7 @@ def case_name_of(output: dict) -> str:
 
 
 def load_candidates(pool: ConnectionPool, run_id: int, run_expert: str,
-                    rules: dict) -> tuple[list[dict] | None, int, str | None]:
+                    rules: dict, retainers: dict) -> tuple[list[dict] | None, int, str | None]:
     """One candidate per attorney output row. Failed and purged rows are left out and counted."""
 
     try:
@@ -188,8 +207,10 @@ def load_candidates(pool: ConnectionPool, run_id: int, run_expert: str,
             else:
                 fit_value = output.get(rule.get("field"))
             candidates.append({
+                "run": run_id,
                 "row": row_index,
                 "expert": expert,
+                "retainer": retainer_status(expert, retainers),
                 "email": output.get("attorney_email") or "",
                 "case_name": case_name_of(output),
                 "fit_value": fit_value,
@@ -232,19 +253,22 @@ def load_campaign_experts(path: str) -> tuple[dict | None, str | None]:
     return data, None
 
 
-def check_run(pool: ConnectionPool, run_id: int, check_time,
-              rules: dict, campaign_experts: dict) -> tuple[dict | None, str | None]:
-    """The whole check without writing anything: the rows, failed count and copy age."""
+def check_runs(pool: ConnectionPool, run_ids: list[int], check_time,
+               rules: dict, campaign_experts: dict) -> tuple[dict | None, str | None]:
+    """The whole check of every run in one list, without writing anything."""
 
-    run, error = load_run(pool, run_id)
-    if error:
-        return None, error
-    if run is None:
-        return None, f"gate: run {run_id} does not exist"
-    if run["cleared_at"] is not None:
-        return None, f"gate: run {run_id} was cleared after {RETENTION_DAYS} days"
-    if run["status"] != "finished":
-        return None, f"gate: run {run_id} is not finished"
+    runs = []
+    for run_id in run_ids:
+        run, error = load_run(pool, run_id)
+        if error:
+            return None, error
+        if run is None:
+            return None, f"gate: run {run_id} does not exist"
+        if run["cleared_at"] is not None:
+            return None, f"gate: run {run_id} was cleared after {RETENTION_DAYS} days"
+        if run["status"] != "finished":
+            return None, f"gate: run {run_id} is not finished"
+        runs.append(run)
 
     copies, error = load_copy(pool)
     if error:
@@ -252,9 +276,19 @@ def check_run(pool: ConnectionPool, run_id: int, check_time,
     if not copies["campaigns"] or not copies["leads"] or not copies["emails"]:
         return None, "gate: no mailing history copied"
 
-    candidates, skipped, error = load_candidates(pool, run_id, run["expert"] or "", rules)
+    retainers, error = load_retainers(pool)
     if error:
         return None, error
+
+    candidates = []
+    skipped = 0
+    for run in runs:
+        run_candidates, run_skipped, error = load_candidates(
+            pool, run["id"], run["expert"] or "", rules, retainers)
+        if error:
+            return None, error
+        candidates.extend(run_candidates)
+        skipped += run_skipped
 
     histories, error = load_history(
         pool, {candidate["email"] for candidate in candidates}, copies["worlds"])
@@ -266,3 +300,10 @@ def check_run(pool: ConnectionPool, run_id: int, check_time,
     if copies["copied_at"] is not None:
         age = (check_time - copies["copied_at"]).total_seconds() / 3600
     return {"rows": rows, "skipped_failed": skipped, "copy_age_hours": age}, None
+
+
+def check_run(pool: ConnectionPool, run_id: int, check_time,
+              rules: dict, campaign_experts: dict) -> tuple[dict | None, str | None]:
+    """The whole check of one run, the single run form of check_runs."""
+
+    return check_runs(pool, [run_id], check_time, rules, campaign_experts)

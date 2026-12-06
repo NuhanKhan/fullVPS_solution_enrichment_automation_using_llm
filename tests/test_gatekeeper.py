@@ -1,7 +1,7 @@
 import unittest
 from datetime import UTC, datetime, timedelta, timezone
 
-from enrichment.gatekeeper import as_datetime, evaluate
+from enrichment.gatekeeper import as_datetime, evaluate, retainer_status
 
 CHECK_TIME = datetime(2026, 12, 1, 9, 0, tzinfo=UTC)
 DAY = timedelta(days=1)
@@ -702,6 +702,117 @@ class TestWarmColdNew(unittest.TestCase):
             leads=[lead_row(category="Interested", status="BLOCKED")])}))
         self.assertEqual(result["reason"], "blocked")
         self.assertEqual(result["warm_cold_new"], "warm")
+
+
+class TestTheRetainerRule(unittest.TestCase):
+
+    def test_retainer_status_is_yes_no_or_unknown(self):
+        retainers = {"a_retainer": True, "a_plain": False}
+
+        self.assertEqual(retainer_status("a_retainer", retainers), "yes")
+        self.assertEqual(retainer_status("a_plain", retainers), "no")
+        self.assertEqual(retainer_status("someone_else", retainers), "unknown")
+
+    def test_a_retainer_case_wins_over_a_stronger_non_retainer_case(self):
+        result = run([
+            candidate(row=2, expert=MAIN_EXPERT, retainer="no", fit_value="strong_fit",
+                      confidence="99"),
+            candidate(row=3, expert=OTHER_EXPERT, retainer="yes", fit_value="possible_fit",
+                      confidence="10"),
+        ])
+
+        self.assertEqual(result[0]["reason"], "better case in this list")
+        self.assertEqual(result[1]["reason"], "may be emailed")
+
+    def test_unknown_and_no_are_equal_and_fall_back_to_the_old_order(self):
+        result = run([
+            candidate(row=2, expert=MAIN_EXPERT, retainer="no", fit_value="possible_fit",
+                      confidence="99"),
+            candidate(row=3, expert=OTHER_EXPERT, retainer="unknown", fit_value="strong_fit",
+                      confidence="1"),
+        ])
+
+        self.assertEqual(result[0]["reason"], "better case in this list")
+        self.assertEqual(result[1]["reason"], "may be emailed")
+
+    def test_two_retainer_cases_keep_the_old_order(self):
+        result = run([
+            candidate(row=2, expert=MAIN_EXPERT, retainer="yes", fit_value="possible_fit",
+                      confidence="99"),
+            candidate(row=3, expert=OTHER_EXPERT, retainer="yes", fit_value="strong_fit",
+                      confidence="1"),
+        ])
+
+        self.assertEqual(result[0]["reason"], "better case in this list")
+        self.assertEqual(result[1]["reason"], "may be emailed")
+
+    def test_a_retainer_non_fit_never_wins(self):
+        result = run([
+            candidate(row=2, expert=MAIN_EXPERT, retainer="yes", fit_value="not_fit"),
+            candidate(row=3, expert=OTHER_EXPERT, retainer="no", fit_value="strong_fit"),
+        ])
+
+        self.assertEqual(result[0]["reason"], "no fit")
+        self.assertEqual(result[1]["reason"], "may be emailed")
+
+    def test_a_blocked_retainer_case_does_not_take_the_place(self):
+        result = run(
+            [
+                candidate(row=2, expert=MAIN_EXPERT, retainer="yes", fit_value="possible_fit",
+                          case_name="Example Case Name"),
+                candidate(row=3, expert=OTHER_EXPERT, retainer="no", fit_value="strong_fit",
+                          case_name="Different Case Name"),
+            ],
+            {"ada@example.com": history(emails=[
+                email_row(sent_time=CHECK_TIME - 30 * DAY, subject="Example Case Name")])},
+        )
+
+        self.assertEqual(result[0]["reason"], "already emailed about this case")
+        self.assertEqual(result[1]["reason"], "may be emailed")
+
+    def test_a_retainer_case_in_another_world_does_not_compete(self):
+        result = run([
+            candidate(row=2, expert=SUB_EXPERT, retainer="yes", fit_value="possible_fit"),
+            candidate(row=3, expert=MAIN_EXPERT, retainer="no", fit_value="strong_fit"),
+        ])
+
+        self.assertEqual(result[0]["reason"], "may be emailed")
+        self.assertEqual(result[1]["reason"], "may be emailed")
+
+    def test_all_named_retainer_wins_over_non_retainer_strong_fit(self):
+        result = run([
+            candidate(row=2, expert="all", retainer="yes", fit_value=None),
+            candidate(row=3, expert=MAIN_EXPERT, retainer="no", fit_value="strong_fit"),
+        ])
+
+        self.assertEqual(result[0]["reason"], "may be emailed")
+        self.assertEqual(result[1]["reason"], "better case in this list")
+
+    def test_a_candidate_without_a_retainer_key_counts_as_unknown(self):
+        result = run([
+            candidate(row=2, expert=MAIN_EXPERT, retainer="no", fit_value="possible_fit",
+                      confidence="99"),
+            candidate(row=3, expert=OTHER_EXPERT, fit_value="strong_fit", confidence="1"),
+        ])
+
+        self.assertEqual(result[0]["reason"], "better case in this list")
+        self.assertEqual(result[1]["reason"], "may be emailed")
+        self.assertEqual(result[1]["retainer"], "unknown")
+
+    def test_the_report_rows_carry_run_and_retainer(self):
+        result = only(run([candidate(run=7, retainer="yes")]))
+
+        self.assertEqual(result["run"], 7)
+        self.assertEqual(result["retainer"], "yes")
+
+    def test_the_tie_break_after_filing_date_is_run_then_row(self):
+        result = run([
+            candidate(row=9, run=2),
+            candidate(row=4, run=3),
+        ])
+
+        self.assertEqual(result[0]["reason"], "may be emailed")
+        self.assertEqual(result[1]["reason"], "better case in this list")
 
 
 class TestTheCheckTime(unittest.TestCase):

@@ -86,16 +86,27 @@ uv run python hubspot_tool.py report
 
 `copy` reads every page of both searches before it writes anything (each search must return as many contacts as its own total), then saves the complete read in one transaction. Running it again updates every field and keeps `first_seen_at`. A contact that no longer matches is marked in `gone_at`, never deleted, and is cleared when it matches again. `report` prints counts only: experts, gone, each sign (the `retainer` sign is the active retainer count), Contact Type, lifecycle stage, and how many have an email, a bio or a CV.
 
+Each prompt key is linked to its HubSpot contact by hand, once, in our own database. The expert must be a prompt key (`prompts/experts/<key>.txt`), and the contact must already be in the copy:
+
+```
+uv run python hubspot_tool.py link <expert> <contact id>
+uv run python hubspot_tool.py unlink <expert>
+uv run python hubspot_tool.py links
+```
+
+`link` replaces an earlier link for the same expert. `links` prints one line per prompt key: its contact and whether it is a retainer (`retainer yes` or `retainer no`), `contact gone` (the contact is no longer selected), `contact missing` (the link points at a contact the copy no longer holds), or `not linked`, then the counts. These commands never call HubSpot and never print a contact's name or email.
+
 ## Who may be emailed (the gatekeeper)
 
-For a finished run, `gate_tool.py check` writes one CSV line per attorney output with the first rule that decides whether that attorney may be emailed. It only reads the database and its own prompts, it changes no row, and it never sends anything. A run cleared by retention cannot generate a new report.
+For one finished run, or a batch of them, `gate_tool.py check` writes one CSV line per attorney output with the first rule that decides whether that attorney may be emailed. A batch is checked as one list, so rule 7 picks one email per address and world over all of its runs. It only reads the database and its own prompts, it changes no row, and it never sends anything. A run cleared by retention cannot generate a new report.
 
 ```
 uv run python gate_tool.py check --run 42
-uv run python gate_tool.py check --run 42 --at 2026-12-01T09:00:00Z
+uv run python gate_tool.py check --runs 121-168
+uv run python gate_tool.py check --runs 121,125,130-133 --at 2026-12-01T09:00:00Z
 ```
 
-The report is `output/gate_run_<run id>.csv`. Its columns are the row number, expert, email, case name, fit, confidence, world, reason, warm/cold/new, the date of the last email and notes. `--at` is the check time; without it the database clock is used. Ineligible rows are kept in the report so a missing email or a non-fit can be explained there.
+`--run N`, and `--runs` with a single id, write `output/gate_run_<run id>.csv`; `--runs` with more than one id writes `output/gate_runs_<first>-<last>.csv`, named by the lowest and highest run id. Its columns are the run id, row number, expert, retainer, email, case name, fit, confidence, world, reason, warm/cold/new, the date of the last email and notes. `retainer` is `yes`, `no` or `unknown` (the expert has no link, or no contact). `--at` is the check time; without it the database clock is used. Ineligible rows are kept in the report so a missing email or a non-fit can be explained there.
 
 The reasons, in the order they are tested:
 
@@ -105,12 +116,12 @@ The reasons, in the order they are tested:
 4. `emailed N days ago`: we last emailed this address in the same world less than `MIN_DAYS_BETWEEN_EMAILS` (14) days before the check time. Exactly 14 days is allowed. An email that bounced on our own side never reached anyone and does not count.
 5. `already emailed about this case`: a lead's custom fields, or an email's subject or body, holds the case's short name. Names shorter than 8 characters are not compared.
 6. `older case`: the case was filed on or before our last email for the same expert. A missing or unreadable `Date Filed` is only a note. Which campaign belongs to which expert is `prompts/campaign_experts.json`; without an entry the note says `campaign unknown`.
-7. `better case in this list`: one email per address and world per list. Strong fits come before possible ones, then the higher confidence score, the newer filing date and the lower row number.
+7. `better case in this list`: one email per address and world per list. A case of a **retainer** expert wins over a case of a non-retainer expert, even when the non-retainer's fit is stronger. A retainer is an expert whose linked HubSpot contact has `active_retainer` ticked and is not gone; an expert with no link is `unknown` and counts as a non-retainer. Among cases in the same retainer group, strong fits come before possible ones, then the higher confidence score, the newer filing date, the lower run id and the lower row number. A case of an `all_named` expert counts here like any other, but it keeps its place after every judged fit.
 8. Otherwise `may be emailed`.
 
 `generic inbox` is a note, not a reason. The warm/cold/new column is `warm` when a lead or email of this address in the same world has a category in `WARM_CATEGORIES`, `cold` when an email reached it before, `new` otherwise.
 
-The command refuses a run that is still running or stopped (`gate: run N is not finished`) and an empty mailing history (`gate: no mailing history copied`), and it warns when the copy is older than 24 hours. The log holds counts only, never an address or a name.
+The command refuses a run that is still running or stopped (`gate: run N is not finished`) and an empty mailing history (`gate: no mailing history copied`), and it warns when the copy is older than 24 hours. A batch refuses as a whole when one of its runs is not finished, was cleared or does not exist. The log holds counts only, never an address or a name, and ends with the retainer counts over the rows that may be emailed.
 
 ## Running
 

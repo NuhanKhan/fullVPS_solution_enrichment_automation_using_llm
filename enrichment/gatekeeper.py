@@ -26,8 +26,10 @@ WORLD_SUB = "SUB"
 ALL_NAMED_RANK = 1000
 MINIMUM_CASE_NAME_CHARS = 8
 REPORT_FIELDS = (
+    "run",
     "row",
     "expert",
+    "retainer",
     "email",
     "case_name",
     "fit",
@@ -104,6 +106,14 @@ def parse_filing_date(value) -> date | None:
 
 def rule_for_expert(rules: dict, expert: str) -> dict:
     return rules.get(expert) or rules["default"]
+
+
+def retainer_status(expert: str, retainers: dict) -> str:
+    """Whether the expert is a retainer: yes, no, or unknown when it has no link."""
+
+    if expert not in retainers:
+        return "unknown"
+    return "yes" if retainers[expert] else "no"
 
 
 def fit_label(candidate: dict, rule: dict) -> str:
@@ -270,11 +280,14 @@ def _best_key(result: dict, position: int) -> tuple:
 
     filed = parse_filing_date(result.get("_filed"))
     confidence = _number(result.get("confidence"), float("-inf"))
+    run = _number(result.get("run"), float("inf"))
     row = _number(result.get("row"), float("inf"))
     return (
+        0 if result.get("retainer") == "yes" else 1,
         result["_fit_rank"],
         -confidence,
         -(filed.toordinal() if filed else date.min.toordinal()),
+        run,
         row,
         str(result.get("expert") or ""),
         position,
@@ -303,8 +316,10 @@ def _decide_one(candidate: dict, history: dict, check_time: datetime, rules: dic
     rank = fit_rank(candidate, rule)
     world_last = last_reached(history, world)
     result = {
+        "run": candidate.get("run"),
         "row": candidate.get("row"),
         "expert": expert,
+        "retainer": candidate.get("retainer") or "unknown",
         "email": email,
         "case_name": str(candidate.get("case_name") or ""),
         "fit": fit_label(candidate, rule),

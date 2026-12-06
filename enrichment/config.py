@@ -314,10 +314,13 @@ GATE_HISTORY_MAX_AGE_HOURS = 24
 # cannot answer in this time is a database error, never a guess.
 GATE_STATEMENT_TIMEOUT = "15s"
 GATE_REPORT_PATTERN = "output/gate_run_{run_id}.csv"
+GATE_BATCH_REPORT_PATTERN = "output/gate_runs_{first}-{last}.csv"
+GATE_MAX_RUNS = 200
 
 # Local paths
 OUTPUT_DIR = "output"
 PROMPTS_DIR = "prompts"
+EXPERTS_DIR = "prompts/experts"
 ONELINER_FALLBACKS_PATH = "prompts/oneliner_fallbacks.json"
 CACHE_DIR = ".cache"
 CACHE_MAX_AGE_DAYS = 90  # cache_tool.py prune default: entries not written or used for this many days
