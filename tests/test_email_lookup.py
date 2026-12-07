@@ -9,6 +9,7 @@ from enrichment.config import LOOKUP_PROVIDER
 from enrichment.db import apply_schema
 from enrichment.email_lookup import (
     build_lookup_messages,
+    carry_earlier_lookups,
     email_check,
     fill_missing_emails,
     known_from_saved,
@@ -140,6 +141,89 @@ class TestEmailCheck(unittest.TestCase):
 
     def test_match_ignores_case(self):
         self.assertEqual(email_check("bialor@HKDLaw.com", "HKD LAW"), "domain matches firm")
+
+
+EARLIER_FOUND = {"first_name": "Bo", "last_name": "Li", "email": "bo@ruizlaw.com", "phone": "555",
+                 "search_query": "Bo Li Ruiz LLP", "email_source": "lookup",
+                 "email_check": "domain matches firm", "needs_email_search": True}
+EARLIER_NOT_FOUND = {"first_name": "Cy", "last_name": "Wu", "email": "", "search_query": "Cy Wu Ruiz LLP",
+                     "email_source": "", "email_check": "", "needs_email_search": True}
+
+
+class TestCarryEarlierLookups(unittest.TestCase):
+
+    def test_found_email_of_the_same_attorney_is_carried_over(self):
+        extract = {"attorneys": [{"first_name": "Bo", "last_name": "Li", "email": None, "phone": "777"}]}
+
+        result = carry_earlier_lookups(extract, {"attorneys": [EARLIER_FOUND]})
+
+        attorney = result["attorneys"][0]
+        self.assertEqual(attorney["email"], "bo@ruizlaw.com")
+        self.assertEqual(attorney["search_query"], "Bo Li Ruiz LLP")
+        self.assertEqual(attorney["email_source"], "lookup")
+        self.assertEqual(attorney["email_check"], "domain matches firm")
+        self.assertTrue(attorney["needs_email_search"])
+        self.assertEqual(attorney["phone"], "777")
+
+    def test_not_found_answer_is_carried_over_so_it_is_not_asked_again(self):
+        extract = {"attorneys": [{"first_name": "Cy", "last_name": "Wu", "email": None}]}
+
+        result = carry_earlier_lookups(extract, {"attorneys": [EARLIER_NOT_FOUND]})
+
+        attorney = result["attorneys"][0]
+        self.assertEqual(attorney["search_query"], "Cy Wu Ruiz LLP")
+        self.assertFalse(attorney["email"])
+        self.assertEqual(attorney["email_source"], "")
+
+    def test_email_printed_in_the_complaint_wins(self):
+        extract = {"attorneys": [{"first_name": "Bo", "last_name": "Li", "email": "bo@doc.com"}]}
+
+        result = carry_earlier_lookups(extract, {"attorneys": [EARLIER_FOUND]})
+
+        self.assertEqual(result["attorneys"][0], {"first_name": "Bo", "last_name": "Li", "email": "bo@doc.com"})
+
+    def test_earlier_attorney_that_was_never_asked_is_not_carried(self):
+        earlier = {"first_name": "Bo", "last_name": "Li", "email": "bo@doc.com", "search_query": ""}
+        extract = {"attorneys": [{"first_name": "Bo", "last_name": "Li", "email": None}]}
+
+        result = carry_earlier_lookups(extract, {"attorneys": [earlier]})
+
+        self.assertEqual(result["attorneys"][0], {"first_name": "Bo", "last_name": "Li", "email": None})
+
+    def test_names_match_without_case_and_outer_spaces(self):
+        extract = {"attorneys": [{"first_name": " BO", "last_name": "li ", "email": None}]}
+
+        result = carry_earlier_lookups(extract, {"attorneys": [EARLIER_FOUND]})
+
+        self.assertEqual(result["attorneys"][0]["email"], "bo@ruizlaw.com")
+
+    def test_another_name_is_not_carried(self):
+        extract = {"attorneys": [{"first_name": "Bo", "last_name": "Lim", "email": None},
+                                 {"first_name": "Al", "last_name": "Li", "email": None}]}
+
+        result = carry_earlier_lookups(extract, {"attorneys": [EARLIER_FOUND]})
+
+        for attorney in result["attorneys"]:
+            self.assertIsNone(attorney["email"])
+            self.assertNotIn("search_query", attorney)
+
+    def test_inputs_are_not_changed(self):
+        attorney = {"first_name": "Bo", "last_name": "Li", "email": None}
+        extract = {"attorneys": [attorney], "expert_fit": "strong_fit"}
+        earlier = {"attorneys": [dict(EARLIER_FOUND)]}
+
+        result = carry_earlier_lookups(extract, earlier)
+
+        self.assertEqual(attorney, {"first_name": "Bo", "last_name": "Li", "email": None})
+        self.assertEqual(earlier, {"attorneys": [EARLIER_FOUND]})
+        self.assertEqual(result["expert_fit"], "strong_fit")
+
+    def test_no_earlier_answer_leaves_the_extract_as_it_is(self):
+        extract = {"attorneys": [{"first_name": "Bo", "last_name": "Li", "email": None}]}
+
+        for earlier in (None, {}, {"attorneys": None}):
+            with self.subTest(earlier=earlier):
+                self.assertEqual(carry_earlier_lookups(extract, earlier), extract)
 
 
 class TestFillMissingEmailsWithLookupOff(unittest.TestCase):

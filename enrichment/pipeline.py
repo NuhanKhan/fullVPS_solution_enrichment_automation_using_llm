@@ -34,7 +34,7 @@ from enrichment.config import (
     SCAN_NOT_READ_ERROR,
 )
 from enrichment.done_rows import read_done_links
-from enrichment.email_lookup import fill_missing_emails
+from enrichment.email_lookup import carry_earlier_lookups, fill_missing_emails
 from enrichment.export import (
     retry_tab_name,
     sheet_table_text,
@@ -421,6 +421,8 @@ def process_row(pool: ConnectionPool, mistral_client: Mistral, openrouter_client
     if reservation and steps.last_failed and month is not None:
         month.settle(reservation, recorded=False)
     extract = correct_extract(extract, row_index, prompts["oneliner_rules"])
+    if cached:
+        extract = carry_earlier_lookups(extract, cached.get("extract"))
     logging.info(f"row {row_index}: {extract.get('expert_fit')}, {len(extract['attorneys'])} attorneys")
     if extract["extract_warning"]:
         logging.warning(f"row {row_index}: {extract['extract_warning']}, data kept")

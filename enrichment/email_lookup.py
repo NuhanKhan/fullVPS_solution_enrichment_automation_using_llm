@@ -76,6 +76,33 @@ def known_from_saved(rows: list[dict]) -> dict:
     return known
 
 
+def carry_earlier_lookups(extract: dict, earlier: dict | None) -> dict:
+    """Give a new answer the lookups the earlier answer of the same complaint already paid for.
+
+    An attorney with no email in the new answer takes the earlier lookup of the same name (found or
+    not found), so fill_missing_emails sees it as asked and never pays for it again. An email the
+    complaint itself gives always wins. Returns a new extract; neither input is changed.
+    """
+
+    known = known_from_saved([earlier or {}])
+    if not known:
+        return extract
+
+    attorneys = []
+    for attorney in extract.get("attorneys") or []:
+        key = name_key(attorney)
+        if attorney.get("email") or attorney.get("search_query") or key is None or key not in known:
+            attorneys.append(attorney)
+            continue
+        saved = known[key]
+        result = {**attorney, "needs_email_search": True, "search_query": saved["search_query"],
+                  "email_source": saved["email_source"], "email_check": saved["email_check"]}
+        if saved["email"]:
+            result = merge_email(result, saved["email"])
+        attorneys.append(result)
+    return {**extract, "attorneys": attorneys}
+
+
 def build_lookup_messages(system: str, user_template: str, attorney: dict, firm: str | None) -> tuple[list[dict] | None, str | None]:
     values = {
         "first_name": attorney.get("first_name") or "",

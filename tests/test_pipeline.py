@@ -454,6 +454,52 @@ class TestProcessRowSteps(unittest.TestCase):
         self.assertEqual(stored["expert_fit"], "not_fit")
         self.assertEqual(stored["case_name_short"], "A v B")
 
+    def save_answer_with_a_lookup(self) -> None:
+        entry = {
+            "url": URL,
+            "expert": EXPERT,
+            "prompt_version": "v1",
+            "source": "native",
+            "cost": COST_PER_CALL,
+            "email_lookup": True,
+            "extract": {"attorneys": [{"first_name": "Bo", "last_name": "Li", "email": "bo@earlier.com",
+                                       "search_query": "Bo Li Ruiz LLP", "email_source": "lookup",
+                                       "email_check": "no firm to compare"}],
+                        "case_name_short": "Old case"},
+        }
+        saved, error = save_extract(self.pool, entry)
+        self.assertIsNone(error)
+        self.assertTrue(saved)
+
+    def test_extracting_again_keeps_the_earlier_lookup_and_pays_none(self):
+        self.save_answer_with_a_lookup()
+        openrouter = FakeOpenRouter(extract_reply=STRONG_NO_EMAIL_REPLY, lookup_reply=LOOKUP_FOUND)
+
+        output_rows, cost = self.process(lookup_enabled=True, openrouter=openrouter, steps=self.steps)
+
+        self.assertEqual(openrouter.calls, 1)
+        self.assertNotIn("email_lookup", self.steps.names())
+        self.assertAlmostEqual(cost, COST_PER_CALL)
+        self.assertEqual(output_rows[0]["attorney_email"], "bo@earlier.com")
+        self.assertEqual(output_rows[0]["email_source"], "lookup")
+        self.assertEqual(output_rows[0]["expert_fit"], "strong_fit")
+        with self.pool.connection() as conn:
+            stored = conn.execute("SELECT extract FROM extracts WHERE url = %s", (URL,)).fetchone()[0]
+        self.assertEqual(stored["attorneys"][0]["email"], "bo@earlier.com")
+        self.assertEqual(stored["expert_fit"], "strong_fit")
+
+    def test_extracting_again_keeps_the_earlier_email_on_a_not_fit_case(self):
+        self.save_answer_with_a_lookup()
+        reply = {**STRONG_NO_EMAIL_REPLY, "expert_fit": "not_fit"}
+        openrouter = FakeOpenRouter(extract_reply=reply, lookup_reply=LOOKUP_FOUND)
+
+        output_rows, cost = self.process(lookup_enabled=True, openrouter=openrouter)
+
+        self.assertEqual(openrouter.calls, 1)
+        self.assertAlmostEqual(cost, COST_PER_CALL)
+        self.assertEqual(output_rows[0]["attorney_email"], "bo@earlier.com")
+        self.assertEqual(output_rows[0]["expert_fit"], "not_fit")
+
     def test_saved_answer_of_an_expert_without_fit_field_is_still_used(self):
         entry = {
             "url": URL,
