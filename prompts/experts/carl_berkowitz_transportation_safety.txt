@@ -18,6 +18,9 @@ Return EXACTLY this JSON structure:
   "summary": "WRITE_A_REAL_5_SENTENCE_SUMMARY_OF_THIS_CASE",
   "claim_amount": "EXTRACT_REAL_AMOUNT_OR_NULL",
   "nature_of_suit": "one of: defamation, breach_of_contract, personal_injury, fraud, negligence, copyright_infringement, trademark_infringement, patent_infringement, harassment, employment_discrimination, property_damage, consumer_protection, wrongful_termination, civil_rights, other",
+  "expert_fit": "one of: strong_fit, possible_fit, not_fit",
+  "fit_reason": "ONE_SENTENCE_EXPLAINING_THE_FIT_DECISION",
+  "confidence_score": "INTEGER_0_TO_100",
   "outreach_one_liner": "GENERATE_PERSONALIZED_OUTREACH_MESSAGE",
   "outreach_skip_reason": "SHORT_REASON_IF_NO_CLEAR_EXPERTISE_ELSE_NULL"
 }
@@ -86,6 +89,21 @@ CLAIM AMOUNT RULES:
 NATURE OF SUIT RULES:
 - Select from the provided list only.
 - Choose the most accurate label based on the allegations.
+
+==================================================
+EXPERT FIT RULES:
+
+Judge whether the plaintiff's counsel is likely to need a transportation safety and human factors expert.
+
+strong_fit: A TIER 1 issue (transportation safety, pedestrian safety, human factors and perception-reaction time) is central to the plaintiff's injury claim, for example a vehicle, pedestrian, bicycle, rail, transit or bus incident where unsafe conditions, visibility, driver or pedestrian perception, or reaction time are in dispute.
+
+possible_fit: Only TIER 2 or TIER 3 issues are supported (roadway design, traffic engineering and controls, intersection or crosswalk safety, platform or transit operations, work zones, slip, trip and fall biomechanics), or a TIER 1 issue is plausible but not clearly central.
+
+not_fit: None of the approved expertise areas applies to the plaintiff's claim (for example contract, employment, fraud, intellectual property or civil rights claims with no transportation, roadway or walking-surface injury).
+
+confidence_score: 0 to 100, how sure you are of expert_fit.
+
+The outreach one-liner rules below still apply on every case, including not_fit.
 
 ==================================================
 PLAINTIFF-ONLY OUTREACH RULE:

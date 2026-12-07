@@ -23,7 +23,7 @@ PRODUCTION_DEVIATIONS = {
     "artur_sadowski_police_procedures": {"no_drafting_leftovers", "shared_case_name_format", "shared_column_names"},
     "bob_kingsbery_fencing_livestock": {"no_hard_coded_opener", "shared_column_names"},
     "bob_stolzberg_legal_malpractice": {"no_hard_coded_opener", "shared_column_names"},
-    "carl_berkowitz_transportation_safety": {"fit_scale_triggers_email_lookup", "shared_column_names"},
+    "carl_berkowitz_transportation_safety": {"shared_column_names"},
     "cassandre_voltaire_wound_care": {"fit_scale_triggers_email_lookup"},
     "crista_lopes_ai_software_ip": {"no_hard_coded_opener", "one_outreach_section"},
     "darrin_mangiacarne_addiction_medicine": {"no_drafting_leftovers", "no_hard_coded_opener"},
@@ -57,7 +57,6 @@ PRODUCTION_DEVIATIONS = {
     "sam_morhaim_periodontics": {"fit_scale_triggers_email_lookup", "shared_column_names"},
     "sameer_somal_defamation_valuations": {"shared_column_names"},
     "sandra_clark_andrew_zimbaldi_property_management": {"no_drafting_leftovers", "shared_case_name_format"},
-    "steve_white_forensic_pathology": {"fit_scale_triggers_email_lookup"},
     "tim_martin_mining_safety": {"no_hard_coded_opener"},
     "wayne_evans_gymnastics": {"no_hard_coded_opener"},
 }

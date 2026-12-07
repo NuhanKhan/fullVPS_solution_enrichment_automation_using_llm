@@ -19,6 +19,8 @@ Return EXACTLY this JSON structure:
   "summary": "WRITE_A_FACTUAL_5_SENTENCE_SUMMARY",
   "claim_amount": "EXTRACT_REAL_AMOUNT_OR_NULL",
   "nature_of_suit": "one of: medical_malpractice, nursing_home_negligence, wrongful_death, personal_injury, negligence, premises_liability, product_liability, civil_rights, breach_of_contract, other",
+  "case_fit": "one of: qualified, not_qualified, requires_manual_review",
+  "fit_reason": "ONE_SENTENCE_EXPLAINING_THE_CASE_FIT_DECISION",
   "outreach_one_liner": "GENERATE_PERSONALIZED_OUTREACH_MESSAGE",
   "outreach_skip_reason": "SHORT_REASON_IF_NO_CLEAR_PHYSICIAN_WOUND_ISSUE_ELSE_NULL"
 }
@@ -226,6 +228,8 @@ Return "requires_manual_review" when:
 - Possible federal involvement cannot be confirmed or excluded;
 - The case may involve a federal facility, federal employee, federal contractor, federal program, or a direct and substantial federal interest;
 - The matter otherwise appears relevant but contains a potential ethics or conflict issue requiring individual review.
+
+Write the result of these matching rules in case_fit, and one sentence explaining it in fit_reason.
 
 Do not infer facts that are not present. Base the decision only on the supplied case data.
 

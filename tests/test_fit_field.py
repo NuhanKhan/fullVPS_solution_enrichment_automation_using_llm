@@ -17,14 +17,12 @@ ALL_NAMED = {"all_named": True}
 NO_FIT_FIELD_PROMPTS = {
     "anthony_andre_slip_and_fall",
     "kenneth_solomon_slip_and_fall",
-    "carl_berkowitz_transportation_safety",
-    "cassandre_voltaire_wound_care",
     "kit_darby_aviation",
     "medilex_medical",
-    "steve_white_forensic_pathology",
 }
 
 OWN_FIT_FIELDS = {
+    "cassandre_voltaire_wound_care": "case_fit",
     "jim_wheeler_obgyn": "case_fit",
     "richard_brue_hospitalist": "hospitalist_status",
     "sam_morhaim_periodontics": "morhaim_status",

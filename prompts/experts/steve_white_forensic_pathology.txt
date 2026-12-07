@@ -19,6 +19,9 @@ Return EXACTLY this JSON structure:
   "summary": "WRITE_A_FACTUAL_5_SENTENCE_SUMMARY",
   "claim_amount": "EXTRACT_REAL_AMOUNT_OR_NULL",
   "nature_of_suit": "one of: wrongful_death, medical_malpractice, civil_rights, negligence, product_liability, personal_injury, nursing_home_negligence, premises_liability, motor_vehicle_accident, other",
+  "expert_fit": "one of: strong_fit, possible_fit, not_fit",
+  "fit_reason": "ONE_SENTENCE_EXPLAINING_THE_FIT_DECISION",
+  "confidence_score": "INTEGER_0_TO_100",
   "outreach_one_liner": "GENERATE_PERSONALIZED_OUTREACH_MESSAGE_OR_NULL",
   "outreach_skip_reason": "SHORT_REASON_IF_YOU_SET_outreach_one_liner_TO_NULL_ELSE_NULL"
 }
@@ -148,6 +151,22 @@ When a death is central to the complaint, select wrongful_death unless a more sp
 - Use medical_malpractice when negligent healthcare is the central theory.
 - Use civil_rights when law-enforcement, correctional, or custodial conduct is the central theory.
 - Use product_liability when an allegedly defective product is the central theory.
+
+==================================================
+EXPERT FIT RULES:
+==================================================
+
+Judge whether the plaintiff's counsel is likely to need a forensic pathologist.
+
+strong_fit: A death is central to the claim and a TIER 1 issue (cause and manner of death, autopsy interpretation, injury timing and mechanism) is disputed or must be explained, for example a death in custody, a death after restraint or use of force, a disputed overdose or toxicology finding, a sudden unexplained death, or an infant or pediatric death.
+
+possible_fit: Only TIER 2 or TIER 3 issues are supported, or a death is involved but its cause is not in question, or a nonfatal injury where injury timing or mechanism needs pathology analysis.
+
+not_fit: No death and no injury mechanism question that pathology could help with, or the claim does not turn on medical causation at all.
+
+confidence_score: 0 to 100, how sure you are of expert_fit.
+
+The outreach one-liner rules below still apply on every case, including not_fit.
 
 ==================================================
 PLAINTIFF-ONLY OUTREACH RULE:

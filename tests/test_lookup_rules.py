@@ -46,6 +46,22 @@ class TestRealRulesFile(unittest.TestCase):
         self.assertTrue(case_wants_lookup(rule, {"morhaim_status": "requires_manual_review"}))
         self.assertFalse(case_wants_lookup(rule, {"morhaim_status": "not_qualified"}))
 
+    def test_berkowitz_and_steve_white_get_lookups_on_fit_cases_only(self):
+        for expert in ("carl_berkowitz_transportation_safety", "steve_white_forensic_pathology"):
+            with self.subTest(expert=expert):
+                rule = rule_for_expert(self.rules, expert)
+                self.assertTrue(case_wants_lookup(rule, {"expert_fit": "strong_fit"}))
+                self.assertTrue(case_wants_lookup(rule, {"expert_fit": "possible_fit"}))
+                self.assertFalse(case_wants_lookup(rule, {"expert_fit": "not_fit"}))
+                self.assertFalse(case_wants_lookup(rule, {}))
+
+    def test_voltaire_qualified_and_manual_review_get_lookups(self):
+        rule = rule_for_expert(self.rules, "cassandre_voltaire_wound_care")
+        self.assertTrue(case_wants_lookup(rule, {"case_fit": "qualified"}))
+        self.assertTrue(case_wants_lookup(rule, {"case_fit": "requires_manual_review"}))
+        self.assertFalse(case_wants_lookup(rule, {"case_fit": "not_qualified"}))
+        self.assertFalse(case_wants_lookup(rule, {}))
+
     def test_all_named_expert_gets_lookups_without_any_fit(self):
         rule = rule_for_expert(self.rules, "kit_darby_aviation")
         self.assertTrue(case_wants_lookup(rule, {}))
