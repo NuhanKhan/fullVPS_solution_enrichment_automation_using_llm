@@ -46,6 +46,7 @@ from tests.test_board_runner import (
     FakeOpenRouter,
     FakeService,
     complaint_rows,
+    http_error,
     native_text,
 )
 
@@ -1041,7 +1042,7 @@ class TestRetrySheetAndBoard(RetryBase):
         run, _ = get_run(self.pool, run_id)
         self.assertEqual(run["output_tab"], new_tab)
 
-    def test_a_retry_with_fewer_rows_uses_a_new_tab(self):
+    def test_a_retry_with_fewer_rows_rewrites_the_tab_and_clears_the_old_rows_below(self):
         old_rows = failed_ocr_row(2, "https://example.com/2.pdf")
         old_rows.append({"row_index": 2, "download_error": "", "extract_error": ""})
         old_rows.append({"row_index": 2, "download_error": "", "extract_error": ""})
@@ -1051,15 +1052,109 @@ class TestRetrySheetAndBoard(RetryBase):
         service = self.make_service(run_id)
         self.export_original(service, run_id)
         tab = f"Output run {run_id}"
+        self.assertEqual(len(self.tab(service, tab)), 4)
+
+        _, error = self.retry(service, run_id)
+
+        self.assertIsNone(error)
+        self.assertEqual(list(service.sheets["file-0"]), ["Final", tab])
+        table = self.tab(service, tab)
+        self.assertEqual(len(table), 2)
+        self.assertEqual(str(table[1][0]), "2")
+        self.assertEqual(table[1][table[0].index("download_error")], "")
+        run, _ = get_run(self.pool, run_id)
+        self.assertEqual(run["output_tab"], None)
+
+    def test_a_shorter_retry_clears_only_after_the_new_table_is_written(self):
+        old_rows = failed_ocr_row(2, "https://example.com/2.pdf")
+        old_rows.append({"row_index": 2, "download_error": "", "extract_error": ""})
+        run_id = self.make_finished_run([
+            (old_rows, "ocr: 503 Service Unavailable", 0.0),
+        ])
+        service = self.make_service(run_id)
+        self.export_original(service, run_id)
+        tab = f"Output run {run_id}"
+        service.writes.clear()
+
+        _, error = self.retry(service, run_id)
+
+        self.assertIsNone(error)
+        kinds = [write["values"] == "clear" for write in service.writes if tab in write["range"]]
+        self.assertTrue(kinds)
+        self.assertFalse(kinds[0])
+        self.assertTrue(kinds[-1])
+
+    def test_a_failed_clear_is_an_export_error(self):
+        old_rows = failed_ocr_row(2, "https://example.com/2.pdf")
+        old_rows.append({"row_index": 2, "download_error": "", "extract_error": ""})
+        run_id = self.make_finished_run([
+            (old_rows, "ocr: 503 Service Unavailable", 0.0),
+        ])
+        service = self.make_service(run_id)
+        self.export_original(service, run_id)
+
+        def refuse_clear(kind: str, range_name: str, values: list | None) -> None:
+            if kind == "clear":
+                raise http_error()
+
+        service.on_request = refuse_clear
+
+        with self.assertLogs(level="ERROR") as captured:
+            self.retry(service, run_id)
+
+        output = "\n".join(captured.output)
+        self.assertIn("export: clear", output)
+        self.assertIn(f"retry with --export {run_id}", output)
+
+    def test_a_tab_edited_while_the_retry_runs_is_left_alone(self):
+        old_rows = failed_extract_row(2, "https://example.com/2.pdf")
+        old_rows.append({"row_index": 2, "download_error": "", "extract_error": ""})
+        run_id = self.make_finished_run([
+            (old_rows, "validate: reply has no attorneys list", COST_PER_CALL),
+        ])
+        service = self.make_service(run_id)
+        self.export_original(service, run_id)
+        tab = f"Output run {run_id}"
+        openrouter = FakeOpenRouter()
+        completions = openrouter.chat.completions
+        answer = completions.create
+
+        def edit_then_answer(**kwargs):
+            self.edited_tab(service, tab)
+            return answer(**kwargs)
+
+        completions.create = edit_then_answer
+        before_retry = [list(row) for row in self.tab(service, tab)]
+
+        _, error = self.retry(service, run_id, openrouter=openrouter)
+
+        self.assertIsNone(error)
+        self.assertEqual(completions.calls, 1)
+        edited = self.tab(service, tab)
+        self.assertEqual(len(edited), len(before_retry))
+        self.assertEqual(edited[1][0], "sorted by hand")
+        new_tab = f"Output run {run_id} retry 1"
+        self.assertIn(new_tab, service.sheets["file-0"])
+        run, _ = get_run(self.pool, run_id)
+        self.assertEqual(run["output_tab"], new_tab)
+
+    def test_a_shorter_retry_on_an_edited_tab_still_uses_a_new_tab(self):
+        old_rows = failed_ocr_row(2, "https://example.com/2.pdf")
+        old_rows.append({"row_index": 2, "download_error": "", "extract_error": ""})
+        run_id = self.make_finished_run([
+            (old_rows, "ocr: 503 Service Unavailable", 0.0),
+        ])
+        service = self.make_service(run_id)
+        self.export_original(service, run_id)
+        tab = f"Output run {run_id}"
+        self.edited_tab(service, tab)
         before = [list(row) for row in self.tab(service, tab)]
 
         _, error = self.retry(service, run_id)
 
         self.assertIsNone(error)
         self.assertEqual(self.tab(service, tab), before)
-        new_tab = f"Output run {run_id} retry 1"
-        self.assertIn(new_tab, service.sheets["file-0"])
-        self.assertEqual(len(self.tab(service, new_tab)), 2)
+        self.assertEqual(len(self.tab(service, f"Output run {run_id} retry 1")), 2)
 
     def test_second_retry_uses_the_next_free_name(self):
         run_id = self.make_finished_run([

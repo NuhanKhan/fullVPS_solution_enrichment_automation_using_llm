@@ -361,7 +361,7 @@ A row is not retried for ever: one that already failed `RETRY_MAX_ATTEMPTS` time
 
 Without `--dry-run` the failed jobs go back in the queue with their old output, error and cost, the run is set to `running`, and the command continues through the same path as `--resume`: workers, `--max-cost`, then the export, and the board row's `STATUS`, `Progress` and `Output` when the run has one. A row that fails again stays failed; nothing is tried twice in one command. The old and new cost of a retried job are added, so the run's cost still equals the sum of its recorded steps.
 
-The retry is exported to the run's old tab only when that tab still holds exactly the table the run exported. If the tab was edited, sorted or deleted by hand, it is left alone and the retry goes to the next free `Output run <id> retry <n>` tab; the log says why and a board row's `Output` link follows the new tab. Tabs are never cleared or deleted.
+The retry is exported to the run's old tab only when that tab still holds exactly the table the run exported. If the tab was edited, sorted or deleted by hand, it is left alone and the retry goes to the next free `Output run <id> retry <n>` tab; the log says why and a board row's `Output` link follows the new tab. When the old tab is the run's own and the new table is shorter or narrower, the new table is written over it and the old rows below and columns to the right are cleared, so nothing of the earlier table is left; that is checked again right before the write. An edited tab is never cleared, and no tab is ever deleted.
 
 ## Running on a server
 

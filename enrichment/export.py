@@ -28,7 +28,14 @@ from enrichment.job_queue import (
     set_run_output_tab,
 )
 from enrichment.run_lock import acquire_run_lock, release_run_lock
-from enrichment.sheets import get_sheet_values, get_tabs, quote_tab, write_table
+from enrichment.sheets import (
+    clear_range,
+    get_sheet_values,
+    get_tabs,
+    leftover_ranges,
+    quote_tab,
+    write_table,
+)
 
 
 def build_table(output_rows: list[dict]) -> tuple[list[str], list[list]]:
@@ -256,14 +263,23 @@ def _export_run_locked(service: Resource, pool: ConnectionPool, run_id: int,
         tab = OUTPUT_TAB_PATTERN.format(run_id=run_id)
 
     guard = (run["settings"] or {}).get("retry_guard")
+    leftover = None
     if guard and guard.get("tab") == tab:
-        tab, error = _guard_retry_tab(service, pool, run_id, run["sheet_id"], tab, rows, guard)
+        tab, leftover, error = _guard_retry_tab(service, pool, run_id, run["sheet_id"], tab, guard)
         if error:
             return (None, error)
 
     cells, error = write_table(service, run["sheet_id"], tab, header, rows)
     if error:
         return (None, error)
+
+    if leftover:
+        # The tab held only our earlier table, so what the new table does not cover is stale
+        for range_name in leftover_ranges(tab, len(rows) + 1, len(header), leftover["rows"],
+                                          leftover["width"]):
+            _, error = clear_range(service, run["sheet_id"], range_name)
+            if error:
+                return (None, f"export: {error}")
 
     if guard:
         _, clear_error = clear_retry_guard(pool, run_id)
@@ -274,11 +290,13 @@ def _export_run_locked(service: Resource, pool: ConnectionPool, run_id: int,
 
 
 def _guard_retry_tab(service: Resource, pool: ConnectionPool, run_id: int, sheet_id: str, tab: str,
-                     rows: list[list], guard: dict) -> tuple[str | None, str | None]:
+                     guard: dict) -> tuple[str | None, dict | None, str | None]:
     """Keep the tab a retry protected when it still holds the table it had before the retry.
 
-    A tab that was edited, sorted, or is gone is never touched: the retry goes to the next free
-    retry tab instead, and the run's Output link follows it.
+    Returns (tab, leftover, error). leftover is the size of the earlier table ({"rows", "width"},
+    header included) when the tab is kept, so the export can clear what a smaller new table does
+    not cover. A tab that was edited, sorted, or is gone is never touched: the retry goes to the
+    next free retry tab instead, and the run's Output link follows it.
     """
 
     tabs, error = get_tabs(service, sheet_id)
@@ -289,6 +307,7 @@ def _guard_retry_tab(service: Resource, pool: ConnectionPool, run_id: int, sheet
         titles.append(entry["title"])
 
     reason = None
+    leftover = None
     if tab not in titles:
         reason = f"tab {tab!r} is gone"
     else:
@@ -299,15 +318,18 @@ def _guard_retry_tab(service: Resource, pool: ConnectionPool, run_id: int, sheet
             current = sheet_table_text(values)
             if text_fingerprint(current) != guard.get("fingerprint"):
                 reason = f"tab {tab!r} was edited or sorted since the upload"
-            elif len(rows) < guard.get("rows", 0):
-                reason = f"the new table has fewer rows than tab {tab!r}"
+            else:
+                width = 0
+                for row in values:
+                    width = max(width, len(row))
+                leftover = {"rows": len(values), "width": width}
 
     if reason is None:
-        return (tab, None)
+        return (tab, leftover, None)
 
     new_tab = retry_tab_name(titles, run_id)
     _, set_error = set_run_output_tab(pool, run_id, new_tab)
     if set_error:
-        return (None, set_error)
+        return (None, None, set_error)
     logging.warning(f"retry: run {run_id}: {reason}, exporting to a new tab {new_tab!r}")
-    return (new_tab, None)
+    return (new_tab, None, None)

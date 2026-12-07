@@ -250,6 +250,34 @@ class FakeValues:
         return FakeRequest(on_execute=lambda: self.service.check_execute(range, values))
 
 
+    def clear(self, spreadsheetId: str, range: str, body: dict) -> FakeRequest:
+        self.service.threads.add(threading.get_ident())
+        self.service.check_request("clear", range)
+        title, cells = parse_range(range)
+        rows = self.service.tab(spreadsheetId, title)
+        if rows is None:
+            raise http_error()
+        start, end = cells.split(":")
+        first_row, first_column = parse_start(start)
+        last_row, last_column = parse_start(end)
+        # The parameter is called range, like Google's, so the builtin is not used here
+        row_number = first_row
+        while row_number <= min(last_row, len(rows) - 1):
+            row = rows[row_number]
+            column = first_column
+            while column <= min(last_column, len(row) - 1):
+                row[column] = ""
+                column += 1
+            row_number += 1
+        for row in rows:
+            while row and row[-1] == "":
+                row.pop()
+        while rows and not rows[-1]:
+            rows.pop()
+        self.service.writes.append({"range": range, "values": "clear"})
+        return FakeRequest()
+
+
 class FakeUsage:
 
     def __init__(self, cost: float):

@@ -9,12 +9,14 @@ from googleapiclient.errors import HttpError
 from enrichment.sheets import (
     GOOGLE_ERRORS,
     chunk_rows,
+    clear_range,
     column_letter,
     dicts_to_rows,
     ensure_tab,
     get_sheet_links,
     get_sheet_values,
     get_tabs,
+    leftover_ranges,
     merge_header,
     quote_tab,
     rows_to_dicts,
@@ -862,3 +864,76 @@ class TestSheetsModuleUsesRetry(unittest.TestCase):
         source = source_path.read_text(encoding="utf-8")
 
         self.assertNotIn(".execute()", source)
+
+
+class TestLeftoverRanges(unittest.TestCase):
+
+    def test_shorter_table_leaves_the_rows_below(self):
+        self.assertEqual(leftover_ranges("Output", new_rows=3, new_width=4, old_rows=10, old_width=4),
+                         ["'Output'!A4:D10"])
+
+    def test_narrower_table_leaves_the_columns_to_the_right(self):
+        self.assertEqual(leftover_ranges("Output", new_rows=5, new_width=2, old_rows=5, old_width=28),
+                         ["'Output'!C1:AB5"])
+
+    def test_shorter_and_narrower_table_leaves_both(self):
+        self.assertEqual(leftover_ranges("Out put", new_rows=3, new_width=2, old_rows=10, old_width=5),
+                         ["'Out put'!A4:E10", "'Out put'!C1:E3"])
+
+    def test_taller_but_narrower_table_clears_columns_only_where_the_old_table_was(self):
+        self.assertEqual(leftover_ranges("Output", new_rows=9, new_width=4, old_rows=5, old_width=6),
+                         ["'Output'!E1:F5"])
+
+    def test_empty_old_tab_leaves_nothing(self):
+        self.assertEqual(leftover_ranges("Output", new_rows=3, new_width=4, old_rows=0, old_width=0), [])
+
+    def test_same_or_larger_table_leaves_nothing(self):
+        self.assertEqual(leftover_ranges("Output", new_rows=5, new_width=4, old_rows=5, old_width=4), [])
+        self.assertEqual(leftover_ranges("Output", new_rows=9, new_width=6, old_rows=5, old_width=4), [])
+
+
+class FakeClearRequest:
+
+    def __init__(self, service: "FakeClearService", range_name: str):
+        self.service = service
+        self.range_name = range_name
+
+    def execute(self) -> dict:
+        if self.service.fail:
+            raise http_error()
+        self.service.cleared.append(self.range_name)
+        return {}
+
+
+class FakeClearService:
+
+    def __init__(self, fail: bool = False):
+        self.fail = fail
+        self.cleared = []
+
+    def spreadsheets(self) -> "FakeClearService":
+        return self
+
+    def values(self) -> "FakeClearService":
+        return self
+
+    def clear(self, spreadsheetId: str, range: str, body: dict) -> FakeClearRequest:
+        return FakeClearRequest(self, range)
+
+
+class TestClearRange(unittest.TestCase):
+
+    def test_range_is_cleared(self):
+        service = FakeClearService()
+
+        cleared, error = clear_range(service, "sheet", "'Output'!A4:D10")
+
+        self.assertIsNone(error)
+        self.assertTrue(cleared)
+        self.assertEqual(service.cleared, ["'Output'!A4:D10"])
+
+    def test_google_error_is_returned(self):
+        cleared, error = clear_range(FakeClearService(fail=True), "sheet", "'Output'!A4:D10")
+
+        self.assertIsNone(cleared)
+        self.assertTrue(error.startswith("clear 'Output'!A4:D10: "))

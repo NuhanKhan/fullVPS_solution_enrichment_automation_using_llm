@@ -241,6 +241,36 @@ def chunk_rows(rows: list[list], size: int) -> list[list[list]]:
         batches.append(rows[start:start + size])
     return batches
 
+def leftover_ranges(tab: str, new_rows: int, new_width: int, old_rows: int, old_width: int) -> list[str]:
+    """The A1 ranges of an old table that a smaller new table written at A1 does not cover.
+
+    Rows and widths count sheet rows and columns, header included. Returns the rows below the new
+    table and the columns to its right, each only where the old table reached.
+    """
+
+    ranges = []
+    if old_width < 1:
+        return ranges
+    if old_rows > new_rows:
+        ranges.append(f"{quote_tab(tab)}!A{new_rows + 1}:{column_letter(old_width - 1)}{old_rows}")
+    if old_width > new_width:
+        last_row = min(new_rows, old_rows)
+        ranges.append(f"{quote_tab(tab)}!{column_letter(new_width)}1:{column_letter(old_width - 1)}{last_row}")
+    return ranges
+
+
+def clear_range(service: Resource, sheet_id: str, range_name: str) -> tuple[bool | None, str | None]:
+    """Blank the values in one A1 range. Clearing twice gives the same result, so it may be repeated."""
+
+    try:
+        request = service.spreadsheets().values().clear(spreadsheetId=sheet_id, range=range_name, body={})
+        execute(request, repeat_safe=True)
+    except GOOGLE_ERRORS as e:
+        logging.error(f"Error clearing {range_name}: {e}")
+        return (None, f"clear {range_name}: {e}")
+    return (True, None)
+
+
 def grow_tab(service: Resource, sheet_id: str, tab: str, rows_needed: int) -> tuple[bool | None, str | None]:
     """Give a tab at least rows_needed rows. Never makes it smaller. Returns (True if changed, None) or (None, error)."""
 
