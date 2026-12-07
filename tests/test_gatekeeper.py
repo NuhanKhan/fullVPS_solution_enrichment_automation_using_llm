@@ -140,7 +140,8 @@ class TestTheReasonOrder(unittest.TestCase):
                 continue
             with self.subTest(expected=expected, also_present=also_present):
                 result = only(run([item], {"ada@example.com": past},
-                                  campaign_experts={"7": MAIN_EXPERT}))
+                                  campaign_experts={"7": MAIN_EXPERT},
+                                  block_not_interested=True))
                 self.assertEqual(result["reason"], expected)
 
     def test_older_case_comes_before_the_better_case_in_this_list(self):
@@ -276,8 +277,15 @@ class TestBlockSigns(unittest.TestCase):
 
     def test_not_interested_blocks_while_the_switch_is_on(self):
         result = only(run([candidate()], {"ada@example.com": history(
-            leads=[lead_row(category="NOT INTERESTED")])}))
+            leads=[lead_row(category="NOT INTERESTED")])}, block_not_interested=True))
         self.assertEqual(result["reason"], "not interested")
+
+    def test_not_interested_does_not_block_by_default(self):
+        # Client decision 2026-12-08: a lawyer who answered Not Interested may be emailed again
+        # about a new case.
+        result = only(run([candidate()], {"ada@example.com": history(
+            leads=[lead_row(category="Not Interested")])}))
+        self.assertEqual(result["reason"], "may be emailed")
 
     def test_the_not_interested_switch_can_be_turned_off(self):
         result = only(run([candidate()], {"ada@example.com": history(
@@ -354,7 +362,7 @@ class TestTheFourWorldCombinations(unittest.TestCase):
                     result = only(run([candidate(expert=candidate_expert)], {
                         "ada@example.com": history(leads=[lead_row(world=row_world,
                                                                   category=category)])
-                    }))
+                    }, block_not_interested=True))
                     self.assertEqual(result["reason"], expected)
 
     def test_a_lead_that_is_gone_while_its_emails_stay(self):

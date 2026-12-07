@@ -284,8 +284,9 @@ HUBSPOT_EXPERT_SIGNS = ("expert_type", "bio", "cv", "hourly_rate", "referral_fee
 # The gatekeeper decides who may be emailed. It never sends anything: it only writes a CSV.
 # An address emailed less than this many days ago is left alone; exactly this many days is allowed.
 MIN_DAYS_BETWEEN_EMAILS = 14
-# "Not interested" is a block sign by default. The user can turn this one sign off in config.py.
-BLOCK_NOT_INTERESTED = True
+# "Not interested" is not a block sign (client decision 2026-12-08: such a lawyer may be emailed
+# again about a new case). Set True to make it one.
+BLOCK_NOT_INTERESTED = False
 BLOCK_CATEGORIES = ("do not contact", "wrong person", "pro se")
 NOT_INTERESTED_CATEGORY = "not interested"
 # A reply in one of these categories makes an address warm. The names come from Smartlead and are
