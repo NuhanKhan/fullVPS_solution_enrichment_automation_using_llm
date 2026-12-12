@@ -1,6 +1,8 @@
 import unittest
 from datetime import UTC, datetime, timedelta, timezone
+from pathlib import Path
 
+from enrichment.config import HELD_EXPERTS, PROMPTS_DIR
 from enrichment.gatekeeper import as_datetime, evaluate, retainer_status
 
 CHECK_TIME = datetime(2026, 12, 1, 9, 0, tzinfo=UTC)
@@ -16,6 +18,7 @@ RULES = {
 MAIN_EXPERT = "expert_a"
 SUB_EXPERT = "medilex_medical"
 OTHER_EXPERT = "expert_b"
+HELD_EXPERT = "expert_held"
 
 
 def email_row(world="MAIN", campaign_id=7, sent_time=CHECK_TIME - 30 * DAY, **overrides):
@@ -68,7 +71,7 @@ def candidate(row=2, expert=MAIN_EXPERT, email="ada@example.com",
 
 
 def run(candidates, histories=None, rules=None, campaign_experts=None,
-        check_time=CHECK_TIME, min_days=None, block_not_interested=None):
+        check_time=CHECK_TIME, min_days=None, block_not_interested=None, held_experts=None):
     histories = histories or {}
     filled = {}
     for item in candidates:
@@ -81,6 +84,8 @@ def run(candidates, histories=None, rules=None, campaign_experts=None,
         settings["min_days"] = min_days
     if block_not_interested is not None:
         settings["block_not_interested"] = block_not_interested
+    if held_experts is not None:
+        settings["held_experts"] = held_experts
     return evaluate(candidates, filled, check_time, rules or RULES,
                     campaign_experts or {}, **settings)
 
@@ -121,6 +126,10 @@ class TestTheReasonOrder(unittest.TestCase):
              history(leads=[lead_row(category="do not contact")])),
             ("wrong person", "pro se", candidate(),
              history(leads=[lead_row(category="wrong person"), lead_row(category="pro se")])),
+            ("no fit", "expert on hold", candidate(fit_value="not_fit", expert=HELD_EXPERT),
+             history()),
+            ("expert on hold", "bounced", candidate(expert=HELD_EXPERT),
+             history(emails=[email_row(is_bounced=True)])),
             ("pro se", "not interested", candidate(),
              history(leads=[lead_row(category="pro se"), lead_row(category="Not Interested")])),
             ("not interested", "emailed 1 days ago", candidate(),
@@ -141,7 +150,7 @@ class TestTheReasonOrder(unittest.TestCase):
             with self.subTest(expected=expected, also_present=also_present):
                 result = only(run([item], {"ada@example.com": past},
                                   campaign_experts={"7": MAIN_EXPERT},
-                                  block_not_interested=True))
+                                  block_not_interested=True, held_experts=(HELD_EXPERT,)))
                 self.assertEqual(result["reason"], expected)
 
     def test_older_case_comes_before_the_better_case_in_this_list(self):
@@ -858,3 +867,39 @@ class TestTheReportFields(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestHeldExperts(unittest.TestCase):
+    """Experts the client holds back: their fitting cases are never emailed (client, 2026-12-13)."""
+
+    def test_a_fitting_case_of_a_held_expert_is_on_hold(self):
+        result = only(run([candidate(expert=HELD_EXPERT)], held_experts=(HELD_EXPERT,)))
+        self.assertEqual(result["reason"], "expert on hold")
+
+    def test_a_held_case_never_takes_the_address_from_another_expert(self):
+        held = candidate(row=2, expert=HELD_EXPERT, fit_value="strong_fit", confidence="99")
+        other = candidate(row=3, expert=OTHER_EXPERT, fit_value="possible_fit", confidence="40")
+        reasons = [row["reason"] for row in run([held, other], held_experts=(HELD_EXPERT,))]
+        self.assertEqual(reasons, ["expert on hold", "may be emailed"])
+
+    def test_an_expert_not_on_the_list_is_not_held(self):
+        result = only(run([candidate(expert=OTHER_EXPERT)], held_experts=(HELD_EXPERT,)))
+        self.assertEqual(result["reason"], "may be emailed")
+
+    def test_the_shipped_hold_list_holds_the_early_stage_experts(self):
+        self.assertEqual(set(HELD_EXPERTS), {
+            "doug_seeman_entomology",
+            "rick_larkin_emergency_management",
+            "simon_dardashti_pain_management",
+            "tim_martin_mining_safety",
+            "veronica_carullo_pediatric_anesthesiology",
+        })
+
+    def test_every_held_expert_is_a_prompt_key(self):
+        for expert in HELD_EXPERTS:
+            with self.subTest(expert=expert):
+                self.assertTrue((Path(PROMPTS_DIR) / "experts" / f"{expert}.txt").is_file())
+
+    def test_the_default_hold_list_is_used(self):
+        result = only(run([candidate(expert="tim_martin_mining_safety")]))
+        self.assertEqual(result["reason"], "expert on hold")

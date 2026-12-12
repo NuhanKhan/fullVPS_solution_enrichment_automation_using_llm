@@ -12,6 +12,7 @@ from enrichment.config import (
     BLOCK_CATEGORIES,
     BLOCK_NOT_INTERESTED,
     GENERIC_EMAIL_PREFIXES,
+    HELD_EXPERTS,
     MIN_DAYS_BETWEEN_EMAILS,
     NOT_INTERESTED_CATEGORY,
     SUB_EXPERTS,
@@ -300,7 +301,7 @@ def _notes_text(notes: list[str]) -> str:
 
 def _decide_one(candidate: dict, history: dict, check_time: datetime, rules: dict,
                 campaign_experts: dict, min_days: int,
-                block_not_interested: bool) -> dict:
+                block_not_interested: bool, held_experts: tuple) -> dict:
     expert = str(candidate.get("expert") or "")
     world = world_of_expert(expert)
     email = normalize_email(candidate.get("email"))
@@ -348,6 +349,11 @@ def _decide_one(candidate: dict, history: dict, check_time: datetime, rules: dic
         result["notes"] = _notes_text(notes)
         return result
 
+    if expert in held_experts:
+        result["reason"] = "expert on hold"
+        result["notes"] = _notes_text(notes)
+        return result
+
     sign = block_sign(history, world, block_not_interested)
     if sign:
         result["reason"] = sign
@@ -386,7 +392,8 @@ def _decide_one(candidate: dict, history: dict, check_time: datetime, rules: dic
 def evaluate(candidates: list[dict], histories: dict[str, dict], check_time: datetime,
              rules: dict, campaign_experts: dict,
              min_days: int = MIN_DAYS_BETWEEN_EMAILS,
-             block_not_interested: bool = BLOCK_NOT_INTERESTED) -> list[dict]:
+             block_not_interested: bool = BLOCK_NOT_INTERESTED,
+             held_experts: tuple = HELD_EXPERTS) -> list[dict]:
     """The report row of every candidate, in the order the candidates came.
 
     A candidate that passes every earlier rule may still lose rule 7: one email per address and
@@ -399,7 +406,7 @@ def evaluate(candidates: list[dict], histories: dict[str, dict], check_time: dat
         key = normalize_email(candidate.get("email"))
         history = histories.get(key) or {}
         results.append(_decide_one(candidate, history, moment, rules, campaign_experts,
-                                   min_days, block_not_interested))
+                                   min_days, block_not_interested, held_experts))
 
     groups = {}
     for position, result in enumerate(results):

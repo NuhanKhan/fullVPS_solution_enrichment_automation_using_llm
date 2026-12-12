@@ -287,6 +287,15 @@ MIN_DAYS_BETWEEN_EMAILS = 14
 # "Not interested" is not a block sign (client decision 2026-12-08: such a lawyer may be emailed
 # again about a new case). Set True to make it one.
 BLOCK_NOT_INTERESTED = False
+# Experts the client holds back until they are confirmed (client, 2026-12-13): a fitting case of
+# theirs is never emailed and never takes an address from another expert's case.
+HELD_EXPERTS = (
+    "doug_seeman_entomology",
+    "rick_larkin_emergency_management",
+    "simon_dardashti_pain_management",
+    "tim_martin_mining_safety",
+    "veronica_carullo_pediatric_anesthesiology",
+)
 BLOCK_CATEGORIES = ("do not contact", "wrong person", "pro se")
 NOT_INTERESTED_CATEGORY = "not interested"
 # A reply in one of these categories makes an address warm. The names come from Smartlead and are
