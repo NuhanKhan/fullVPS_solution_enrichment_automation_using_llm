@@ -1208,8 +1208,12 @@ class TestWholeMatchRun(MatchPipelineTestCase):
         step_costs = self.rows("SELECT coalesce(sum(cost), 0) FROM job_steps WHERE run_id = %s",
                                (summary["run_id"],))[0][0]
 
-        self.assertEqual(len(body), 3)
-        self.assertEqual([row[0] for row in body], [2, 3, 4])
+        # Changed on purpose 2026-12-13: the formsite link has no PDF, so its row is not in the tab
+        self.assertEqual(len(body), 2)
+        self.assertEqual([row[0] for row in body], [2, 3])
+        formsite_rows = self.rows("SELECT output_rows FROM jobs WHERE run_id = %s AND input_row->>'row_index' = '4'",
+                                  (summary["run_id"],))
+        self.assertTrue(formsite_rows[0][0][0]["download_error"].startswith("strip:"))
         self.assertIn("match_rank", header)
         self.assertIn("attorney_side", header)
         self.assertGreater(header.index("match_rank"), header.index("email_check"))
@@ -1222,8 +1226,6 @@ class TestWholeMatchRun(MatchPipelineTestCase):
         self.assertEqual(self.table_cell(header, nobody, "match_rank"), "none")
         self.assertEqual(self.table_cell(header, nobody, "attorney_last_name"), "Ruiz")
         self.assertEqual(self.table_cell(header, nobody, "attorney_side"), "plaintiff")
-        formsite = body[2]
-        self.assertTrue(self.table_cell(header, formsite, "download_error").startswith("strip:"))
         self.assertAlmostEqual(float(job_costs), float(step_costs), places=6)
         self.assertAlmostEqual(float(job_costs), summary["cost_usd"], places=4)
 

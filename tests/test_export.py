@@ -466,9 +466,11 @@ HOME = "home-expert"
 OTHER = "other-expert"
 
 
-def match_row(row_index: int, expert: str, fit: str = "", error: str = "", rank="") -> dict:
+def match_row(row_index: int, expert: str, fit: str = "", error: str = "", rank="",
+              download_error: str = "") -> dict:
     return {
         "row_index": row_index, "expert": expert, "expert_fit": fit, "extract_error": error,
+        "download_error": download_error,
         "match_rank": rank, "match_fit": "possible_fit", "match_percent": 61,
         "matched_experts": f"{OTHER} 61", "reader_summary": "a summary", "attorney_side": "plaintiff",
     }
@@ -520,12 +522,23 @@ class TestHomeExpertRows(unittest.TestCase):
         self.assertEqual(kept[0]["expert_fit"], "strong_fit")
 
     def test_a_complaint_the_expert_could_not_be_asked_keeps_its_error_row(self):
-        rows = [match_row(2, "", error="download: 404"), match_row(3, HOME, "strong_fit")]
+        # Changed on purpose 2026-12-13: a link without a PDF is now left out, an unread scan is not
+        rows = [match_row(2, "", download_error="ocr: local: read timed out"), match_row(3, HOME, "strong_fit")]
 
         kept = home_expert_rows(rows, HOME, DEFAULT_RULE)
 
         self.assertEqual([(row["row_index"], row["expert"]) for row in kept], [(2, ""), (3, HOME)])
-        self.assertEqual(kept[0]["extract_error"], "download: 404")
+        self.assertEqual(kept[0]["download_error"], "ocr: local: read timed out")
+
+    def test_a_link_without_a_pdf_is_left_out(self):
+        # User, 2026-12-13: no PDF means nothing to extract or enrich
+        rows = [match_row(2, "", download_error="strip: no %PDF marker found"),
+                match_row(3, "", download_error="download: 404 Client Error"),
+                match_row(4, HOME, "strong_fit")]
+
+        kept = home_expert_rows(rows, HOME, DEFAULT_RULE)
+
+        self.assertEqual([row["row_index"] for row in kept], [4])
 
     def test_error_rows_of_a_complaint_the_expert_answered_are_left_out(self):
         rows = [match_row(2, "", error="match: jev: no usable expert"), match_row(2, HOME, "possible_fit")]
@@ -572,9 +585,11 @@ class TestExportOfAMatchRun(unittest.TestCase):
         self.assertIsNone(error)
         add_jobs(self.pool, run_id, [{"row_index": 2, LINK: "https://example.com/2.pdf"},
                                      {"row_index": 3, LINK: "https://example.com/3.pdf"},
-                                     {"row_index": 4, LINK: "https://example.com/4.pdf"}])
+                                     {"row_index": 4, LINK: "https://example.com/4.pdf"},
+                                     {"row_index": 5, LINK: "https://example.com/5.pdf"}])
         for output_rows in ([match_row(2, OTHER, "possible_fit", rank=1), match_row(2, HOME, "possible_fit", rank="home")],
-                            [match_row(3, "", error="download: 404")],
+                            [match_row(3, "", download_error="download: 404")],
+                            [match_row(5, "", download_error="ocr: local: read timed out")],
                             [match_row(4, HOME, "not_fit", rank=1), match_row(4, OTHER, "strong_fit", rank=2)]):
             job, error = claim_job(self.pool, run_id)
             self.assertIsNone(error)
@@ -594,7 +609,7 @@ class TestExportOfAMatchRun(unittest.TestCase):
         self.assertEqual(header, default_columns())
         experts = [row[header.index("expert")] for row in written[1:]]
         self.assertEqual(experts, [HOME, ""])
-        self.assertEqual([row[header.index("row_index")] for row in written[1:]], [2, 3])
+        self.assertEqual([row[header.index("row_index")] for row in written[1:]], [2, 5])
         parsed = read_csv(result["csv_path"])
         self.assertEqual(parsed[0], header)
         self.assertEqual(len(parsed), 3)
@@ -606,8 +621,11 @@ class TestExportOfAMatchRun(unittest.TestCase):
         result, error = export_run(service, self.pool, run_id, self.tmp_dir.name)
 
         self.assertIsNone(error)
+        # every expert of a run without a home expert, but never a link without a PDF
         self.assertEqual(result["rows"], 5)
-        self.assertIn("match_rank", service.calls[0]["values"][0])
+        written = service.calls[0]["values"]
+        self.assertIn("match_rank", written[0])
+        self.assertNotIn(3, [row[written[0].index("row_index")] for row in written[1:]])
 
     def test_the_table_a_retry_compares_with_is_the_filtered_one(self):
         run_id = self.finished_match_run({"home_expert": HOME})
@@ -643,6 +661,19 @@ class TestExportOfAMatchRun(unittest.TestCase):
         self.assertIsNone(result)
         self.assertIn("lookup rules", error)
         self.assertEqual(service.calls, [])
+
+    def test_an_expert_run_keeps_its_rows_without_a_pdf(self):
+        run_id, error = create_run(self.pool, "sheet-id", "Input", "Output", EXPERT, {})
+        self.assertIsNone(error)
+        add_jobs(self.pool, run_id, [{"row_index": 2, LINK: "https://example.com/2.pdf"}])
+        job, error = claim_job(self.pool, run_id)
+        finish_job(self.pool, job["id"], [{"row_index": 2, "expert": EXPERT,
+                                           "download_error": "strip: no %PDF marker found"}], 0.0, None)
+
+        result, error = export_run(FakeService(tabs=["Output"]), self.pool, run_id, self.tmp_dir.name)
+
+        self.assertIsNone(error)
+        self.assertEqual(result["rows"], 1)
 
     def test_an_expert_run_with_a_home_setting_is_not_filtered(self):
         run_id, error = create_run(self.pool, "sheet-id", "Input", "Output", EXPERT, {"home_expert": HOME})

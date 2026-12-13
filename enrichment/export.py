@@ -14,6 +14,7 @@ from enrichment.config import (
     EMAIL_LOOKUP_RULES_PATH,
     MATCH_RUN_EXPERT,
     OUTPUT_TAB_PATTERN,
+    RETRY_NO_PDF_STEPS,
     RETRY_OUTPUT_TAB_PATTERN,
 )
 from enrichment.format_output import (
@@ -210,6 +211,12 @@ def output_rows_from_jobs(expert: str, jobs: list[dict]) -> list[dict]:
     return output_rows
 
 
+def has_no_pdf(output_row: dict) -> bool:
+    """True for the row of a link whose PDF never came back: nothing to extract or enrich there."""
+
+    return str(output_row.get("download_error") or "").startswith(RETRY_NO_PDF_STEPS)
+
+
 def home_expert_rows(output_rows: list[dict], home_expert: str, rule: dict) -> list[dict]:
     """The rows a file searched for one expert shows: that expert's fits only, without match columns.
 
@@ -218,8 +225,8 @@ def home_expert_rows(output_rows: list[dict], home_expert: str, rule: dict) -> l
     expert is kept when its rule (the email lookup rule: strong or possible fit, the expert's own
     fit words, or every row for an expert without a fit label) calls it a fit, or when it failed,
     so an unjudged complaint never disappears. A complaint without a row of the home expert keeps
-    its rows with no expert (the error row of a link that could not be read). Everything left out
-    stays in the database. The input rows are not changed.
+    its rows with no expert (the error row of a scan that could not be read). A link without a PDF
+    is never shown. Everything left out stays in the database. The input rows are not changed.
     """
 
     answered = set()
@@ -229,6 +236,8 @@ def home_expert_rows(output_rows: list[dict], home_expert: str, rule: dict) -> l
 
     kept = []
     for output_row in output_rows:
+        if has_no_pdf(output_row):
+            continue
         expert = output_row.get("expert") or ""
         failed = bool(output_row.get("extract_error") or output_row.get("download_error"))
         if expert == home_expert:
@@ -245,12 +254,19 @@ def home_expert_rows(output_rows: list[dict], home_expert: str, rule: dict) -> l
 
 
 def run_output_rows(run: dict, jobs: list[dict]) -> tuple[list[dict] | None, str | None]:
-    """The rows a run exports: a match run with a home expert shows only that expert's fits."""
+    """The rows a run exports. A match run never shows a link without a PDF (user, 2026-12-13), and
+    one with a home expert shows only that expert's fits."""
 
     output_rows = output_rows_from_jobs(run["expert"], jobs)
-    home_expert = (run.get("settings") or {}).get("home_expert")
-    if run["expert"] != MATCH_RUN_EXPERT or not home_expert:
+    if run["expert"] != MATCH_RUN_EXPERT:
         return (output_rows, None)
+    home_expert = (run.get("settings") or {}).get("home_expert")
+    if not home_expert:
+        with_pdf = []
+        for output_row in output_rows:
+            if not has_no_pdf(output_row):
+                with_pdf.append(output_row)
+        return (with_pdf, None)
     rules, error = load_lookup_rules(EMAIL_LOOKUP_RULES_PATH)
     if error:
         return (None, f"export: {error}")
