@@ -14,14 +14,17 @@ from enrichment.db import apply_schema
 from enrichment.export import (
     build_table,
     export_run,
+    home_expert_rows,
     output_rows_from_jobs,
     save_csv,
     sheet_table_text,
+    table_of_run,
     table_text,
     table_to_csv,
 )
 from enrichment.format_output import MATCH_COLUMNS, build_output_rows, default_columns
 from enrichment.job_queue import add_jobs, claim_job, create_run, finish_job, get_run
+from enrichment.lookup_rules import DEFAULT_RULE
 
 INPUT_ROW = {"row_index": 2, "Complaint Link": "https://x.com/a.pdf"}
 PDF_OK = {"text": "body", "source": "native", "error": None}
@@ -457,6 +460,201 @@ class TestExportRun(unittest.TestCase):
         parsed = read_csv(result["csv_path"])
         row_index_column = parsed[0].index("row_index")
         self.assertEqual([row[row_index_column] for row in parsed[1:]], ["2"])
+
+
+HOME = "home-expert"
+OTHER = "other-expert"
+
+
+def match_row(row_index: int, expert: str, fit: str = "", error: str = "", rank="") -> dict:
+    return {
+        "row_index": row_index, "expert": expert, "expert_fit": fit, "extract_error": error,
+        "match_rank": rank, "match_fit": "possible_fit", "match_percent": 61,
+        "matched_experts": f"{OTHER} 61", "reader_summary": "a summary", "attorney_side": "plaintiff",
+    }
+
+
+class TestHomeExpertRows(unittest.TestCase):
+    """A board file was searched for one expert, so its tab shows only that expert (user, 2026-12-13)."""
+
+    def test_only_the_home_experts_rows_are_kept(self):
+        rows = [match_row(2, OTHER, "possible_fit", rank=1), match_row(2, HOME, "possible_fit", rank="home"),
+                match_row(3, HOME, "strong_fit", rank=2), match_row(3, OTHER, "strong_fit", rank=1)]
+
+        kept = home_expert_rows(rows, HOME, DEFAULT_RULE)
+
+        self.assertEqual([(row["row_index"], row["expert"]) for row in kept], [(2, HOME), (3, HOME)])
+        self.assertEqual([row["expert_fit"] for row in kept], ["possible_fit", "strong_fit"])
+
+    def test_a_not_fit_row_of_the_home_expert_is_left_out(self):
+        # User, 2026-12-13: a not fit stays in the database, never in the sheet
+        rows = [match_row(2, HOME, "not_fit"), match_row(2, "", error="match: jev: no usable expert"),
+                match_row(3, HOME, "possible_fit")]
+
+        kept = home_expert_rows(rows, HOME, DEFAULT_RULE)
+
+        self.assertEqual([(row["row_index"], row["expert_fit"]) for row in kept], [(3, "possible_fit")])
+
+    def test_an_expert_with_its_own_fit_field_keeps_its_fits(self):
+        rule = {"field": "case_fit", "values": ["qualified", "requires_manual_review"]}
+        rows = [{**match_row(2, HOME), "case_fit": "qualified"},
+                {**match_row(3, HOME), "case_fit": "not_qualified"},
+                {**match_row(4, HOME), "case_fit": "requires_manual_review"}]
+
+        kept = home_expert_rows(rows, HOME, rule)
+
+        self.assertEqual([row["row_index"] for row in kept], [2, 4])
+
+    def test_an_expert_without_a_fit_label_keeps_every_row(self):
+        rows = [match_row(2, HOME), match_row(3, HOME, "not_fit")]
+
+        kept = home_expert_rows(rows, HOME, {"all_named": True})
+
+        self.assertEqual([row["row_index"] for row in kept], [2, 3])
+
+    def test_the_match_columns_are_left_out(self):
+        kept = home_expert_rows([match_row(2, HOME, "strong_fit", rank=1)], HOME, DEFAULT_RULE)
+
+        for column in MATCH_COLUMNS:
+            self.assertNotIn(column, kept[0])
+        self.assertEqual(kept[0]["expert_fit"], "strong_fit")
+
+    def test_a_complaint_the_expert_could_not_be_asked_keeps_its_error_row(self):
+        rows = [match_row(2, "", error="download: 404"), match_row(3, HOME, "strong_fit")]
+
+        kept = home_expert_rows(rows, HOME, DEFAULT_RULE)
+
+        self.assertEqual([(row["row_index"], row["expert"]) for row in kept], [(2, ""), (3, HOME)])
+        self.assertEqual(kept[0]["extract_error"], "download: 404")
+
+    def test_error_rows_of_a_complaint_the_expert_answered_are_left_out(self):
+        rows = [match_row(2, "", error="match: jev: no usable expert"), match_row(2, HOME, "possible_fit")]
+
+        kept = home_expert_rows(rows, HOME, DEFAULT_RULE)
+
+        self.assertEqual([row["expert"] for row in kept], [HOME])
+
+    def test_a_failed_answer_of_the_home_expert_is_kept(self):
+        rows = [match_row(2, HOME, error="validate: expert_fit is missing"), match_row(2, OTHER, "strong_fit")]
+
+        kept = home_expert_rows(rows, HOME, DEFAULT_RULE)
+
+        self.assertEqual([(row["expert"], row["extract_error"]) for row in kept],
+                         [(HOME, "validate: expert_fit is missing")])
+
+    def test_a_complaint_with_only_other_experts_is_left_out(self):
+        self.assertEqual(home_expert_rows([match_row(2, OTHER, "strong_fit")], HOME, DEFAULT_RULE), [])
+
+    def test_the_input_rows_are_not_changed(self):
+        rows = [match_row(2, HOME, "strong_fit")]
+
+        home_expert_rows(rows, HOME, DEFAULT_RULE)
+
+        self.assertIn("match_rank", rows[0])
+
+
+@unittest.skipUnless(TEST_DATABASE_URL, "TEST_DATABASE_URL is not set")
+class TestExportOfAMatchRun(unittest.TestCase):
+
+    def setUp(self):
+        self.pool = ConnectionPool(TEST_DATABASE_URL, min_size=1, max_size=TEST_DB_POOL_SIZE, open=False)
+        self.pool.open()
+        self.pool.wait()
+        self.addCleanup(self.pool.close)
+        with self.pool.connection() as conn:
+            conn.execute(DROP_TABLES)
+        self.assertIsNone(apply_schema(self.pool)[1])
+        self.tmp_dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp_dir.cleanup)
+
+    def finished_match_run(self, settings: dict) -> int:
+        run_id, error = create_run(self.pool, "sheet-id", "Input", "Output", MATCH_RUN_EXPERT, settings)
+        self.assertIsNone(error)
+        add_jobs(self.pool, run_id, [{"row_index": 2, LINK: "https://example.com/2.pdf"},
+                                     {"row_index": 3, LINK: "https://example.com/3.pdf"},
+                                     {"row_index": 4, LINK: "https://example.com/4.pdf"}])
+        for output_rows in ([match_row(2, OTHER, "possible_fit", rank=1), match_row(2, HOME, "possible_fit", rank="home")],
+                            [match_row(3, "", error="download: 404")],
+                            [match_row(4, HOME, "not_fit", rank=1), match_row(4, OTHER, "strong_fit", rank=2)]):
+            job, error = claim_job(self.pool, run_id)
+            self.assertIsNone(error)
+            finish_job(self.pool, job["id"], output_rows, 0.0, None)
+        return run_id
+
+    def test_a_run_with_a_home_expert_exports_only_that_expert(self):
+        run_id = self.finished_match_run({"home_expert": HOME})
+        service = FakeService(tabs=["Output"])
+
+        result, error = export_run(service, self.pool, run_id, self.tmp_dir.name)
+
+        self.assertIsNone(error)
+        self.assertEqual(result["rows"], 2)
+        written = service.calls[0]["values"]
+        header = written[0]
+        self.assertEqual(header, default_columns())
+        experts = [row[header.index("expert")] for row in written[1:]]
+        self.assertEqual(experts, [HOME, ""])
+        self.assertEqual([row[header.index("row_index")] for row in written[1:]], [2, 3])
+        parsed = read_csv(result["csv_path"])
+        self.assertEqual(parsed[0], header)
+        self.assertEqual(len(parsed), 3)
+
+    def test_a_run_without_a_home_expert_exports_every_expert(self):
+        run_id = self.finished_match_run({})
+        service = FakeService(tabs=["Output"])
+
+        result, error = export_run(service, self.pool, run_id, self.tmp_dir.name)
+
+        self.assertIsNone(error)
+        self.assertEqual(result["rows"], 5)
+        self.assertIn("match_rank", service.calls[0]["values"][0])
+
+    def test_the_table_a_retry_compares_with_is_the_filtered_one(self):
+        run_id = self.finished_match_run({"home_expert": HOME})
+
+        header, rows, error = table_of_run(self.pool, run_id)
+
+        self.assertIsNone(error)
+        self.assertEqual(header, default_columns())
+        self.assertEqual(len(rows), 2)
+
+    def test_the_home_experts_rule_comes_from_the_lookup_rules_file(self):
+        run_id, error = create_run(self.pool, "sheet-id", "Input", "Output", MATCH_RUN_EXPERT,
+                                   {"home_expert": HOME})
+        self.assertIsNone(error)
+        add_jobs(self.pool, run_id, [{"row_index": 2, LINK: "https://example.com/2.pdf"}])
+        job, error = claim_job(self.pool, run_id)
+        finish_job(self.pool, job["id"], [match_row(2, HOME, "not_fit")], 0.0, None)
+        rules = {"default": DEFAULT_RULE, HOME: {"all_named": True}}
+
+        with patch("enrichment.export.load_lookup_rules", return_value=(rules, None)):
+            result, error = export_run(FakeService(tabs=["Output"]), self.pool, run_id, self.tmp_dir.name)
+
+        self.assertIsNone(error)
+        self.assertEqual(result["rows"], 1)
+
+    def test_an_unreadable_rules_file_stops_the_export(self):
+        run_id = self.finished_match_run({"home_expert": HOME})
+        service = FakeService(tabs=["Output"])
+
+        with patch("enrichment.export.load_lookup_rules", return_value=(None, "lookup rules x: bad")):
+            result, error = export_run(service, self.pool, run_id, self.tmp_dir.name)
+
+        self.assertIsNone(result)
+        self.assertIn("lookup rules", error)
+        self.assertEqual(service.calls, [])
+
+    def test_an_expert_run_with_a_home_setting_is_not_filtered(self):
+        run_id, error = create_run(self.pool, "sheet-id", "Input", "Output", EXPERT, {"home_expert": HOME})
+        self.assertIsNone(error)
+        add_jobs(self.pool, run_id, [{"row_index": 2, LINK: "https://example.com/2.pdf"}])
+        job, error = claim_job(self.pool, run_id)
+        finish_job(self.pool, job["id"], [{"row_index": 2, "expert": EXPERT, "case_name_short": "A"}], 0.0, None)
+
+        result, error = export_run(FakeService(tabs=["Output"]), self.pool, run_id, self.tmp_dir.name)
+
+        self.assertIsNone(error)
+        self.assertEqual(result["rows"], 1)
 
 
 class TestMatchTable(unittest.TestCase):

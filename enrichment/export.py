@@ -11,6 +11,7 @@ from psycopg_pool import ConnectionPool
 
 from enrichment.config import (
     COMPLAINT_LINK_COLUMN,
+    EMAIL_LOOKUP_RULES_PATH,
     MATCH_RUN_EXPERT,
     OUTPUT_TAB_PATTERN,
     RETRY_OUTPUT_TAB_PATTERN,
@@ -26,6 +27,11 @@ from enrichment.job_queue import (
     get_run,
     run_jobs,
     set_run_output_tab,
+)
+from enrichment.lookup_rules import (
+    case_wants_lookup,
+    load_lookup_rules,
+    rule_for_expert,
 )
 from enrichment.run_lock import acquire_run_lock, release_run_lock
 from enrichment.sheets import (
@@ -156,7 +162,10 @@ def table_of_run(pool: ConnectionPool, run_id: int) -> tuple[list[str] | None, l
         return (None, None, f"export: run {run_id} not found")
     if fresh["cleared_at"] is not None:
         return (None, None, f"export: run {run_id} was cleared after 90 days, its answers are gone")
-    header, rows = build_table(output_rows_from_jobs(run["expert"], jobs))
+    output_rows, error = run_output_rows(run, jobs)
+    if error:
+        return (None, None, error)
+    header, rows = build_table(output_rows)
     return (header, rows, None)
 
 
@@ -199,6 +208,53 @@ def output_rows_from_jobs(expert: str, jobs: list[dict]) -> list[dict]:
                 row_expert, job["input_row"], COMPLAINT_LINK_COLUMN, pdf_result, None, job["error"],
             ))
     return output_rows
+
+
+def home_expert_rows(output_rows: list[dict], home_expert: str, rule: dict) -> list[dict]:
+    """The rows a file searched for one expert shows: that expert's fits only, without match columns.
+
+    The client reads such a tab as that expert's results, so another expert's fit would read as
+    this expert's, and a not fit is not needed there at all (user, 2026-12-13). A row of the home
+    expert is kept when its rule (the email lookup rule: strong or possible fit, the expert's own
+    fit words, or every row for an expert without a fit label) calls it a fit, or when it failed,
+    so an unjudged complaint never disappears. A complaint without a row of the home expert keeps
+    its rows with no expert (the error row of a link that could not be read). Everything left out
+    stays in the database. The input rows are not changed.
+    """
+
+    answered = set()
+    for output_row in output_rows:
+        if output_row.get("expert") == home_expert:
+            answered.add(output_row.get("row_index"))
+
+    kept = []
+    for output_row in output_rows:
+        expert = output_row.get("expert") or ""
+        failed = bool(output_row.get("extract_error") or output_row.get("download_error"))
+        if expert == home_expert:
+            keep = failed or case_wants_lookup(rule, output_row)
+        else:
+            keep = expert == "" and output_row.get("row_index") not in answered
+        if keep:
+            row = {}
+            for column, value in output_row.items():
+                if column not in MATCH_COLUMNS:
+                    row[column] = value
+            kept.append(row)
+    return kept
+
+
+def run_output_rows(run: dict, jobs: list[dict]) -> tuple[list[dict] | None, str | None]:
+    """The rows a run exports: a match run with a home expert shows only that expert's fits."""
+
+    output_rows = output_rows_from_jobs(run["expert"], jobs)
+    home_expert = (run.get("settings") or {}).get("home_expert")
+    if run["expert"] != MATCH_RUN_EXPERT or not home_expert:
+        return (output_rows, None)
+    rules, error = load_lookup_rules(EMAIL_LOOKUP_RULES_PATH)
+    if error:
+        return (None, f"export: {error}")
+    return (home_expert_rows(output_rows, home_expert, rule_for_expert(rules, home_expert)), None)
 
 
 def export_run(service: Resource, pool: ConnectionPool, run_id: int, output_dir: str,
@@ -252,7 +308,10 @@ def _export_run_locked(service: Resource, pool: ConnectionPool, run_id: int,
     if fresh["cleared_at"] is not None:
         return (None, f"export: run {run_id} was cleared after 90 days, its answers are gone")
 
-    header, rows = build_table(output_rows_from_jobs(run["expert"], jobs))
+    output_rows, error = run_output_rows(run, jobs)
+    if error:
+        return (None, error)
+    header, rows = build_table(output_rows)
     csv_path = os.path.join(output_dir, f"run_{run_id}.csv")
     saved_path, error = save_csv(csv_path, table_to_csv(header, rows))
     if error:
