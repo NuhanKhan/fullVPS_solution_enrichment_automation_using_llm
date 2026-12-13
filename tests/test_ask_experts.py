@@ -116,5 +116,40 @@ class TestExpertsToAsk(unittest.TestCase):
         self.assertEqual(MATCH_SURE_CONFIDENCE, 95)
 
 
+
+class TestHomeExpert(unittest.TestCase):
+    """The expert whose file the complaint came from is always asked (user, 2026-12-13)."""
+
+    def test_home_expert_nobody_predicted_is_asked_last(self):
+        predictions = [prediction(EXPERT_A), prediction(EXPERT_B, apart=True)]
+
+        self.assertEqual(experts_to_ask(predictions, home=EXPERT_C), [EXPERT_A, EXPERT_B, EXPERT_C])
+
+    def test_home_expert_already_chosen_is_asked_once_in_its_place(self):
+        predictions = [prediction(EXPERT_A), prediction(EXPERT_B), prediction(EXPERT_C)]
+
+        self.assertEqual(experts_to_ask(predictions, home=EXPERT_B), [EXPERT_A, EXPERT_B, EXPERT_C])
+
+    def test_home_expert_ranked_below_the_best_five_is_asked(self):
+        predictions = [prediction(expert, confidence=50)
+                       for expert in (EXPERT_A, EXPERT_B, EXPERT_C, EXPERT_D, EXPERT_E, EXPERT_F, EXPERT_G)]
+
+        self.assertEqual(experts_to_ask(predictions, home=EXPERT_G),
+                         [EXPERT_A, EXPERT_B, EXPERT_C, EXPERT_D, EXPERT_E, EXPERT_G])
+
+    def test_home_apart_expert_is_asked_once(self):
+        predictions = [prediction(EXPERT_A), prediction(EXPERT_H, apart=True)]
+
+        self.assertEqual(experts_to_ask(predictions, home=EXPERT_H), [EXPERT_A, EXPERT_H])
+
+    def test_home_expert_is_asked_when_nobody_was_predicted(self):
+        self.assertEqual(experts_to_ask([], home=EXPERT_D), [EXPERT_D])
+
+    def test_no_home_expert_changes_nothing(self):
+        predictions = [prediction(EXPERT_A), prediction(EXPERT_B, apart=True)]
+
+        self.assertEqual(experts_to_ask(predictions, home=None), experts_to_ask(predictions))
+
+
 if __name__ == "__main__":
     unittest.main()

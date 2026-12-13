@@ -2,12 +2,13 @@ from enrichment.config import MATCH_FULL_PROMPTS, MATCH_SURE_CONFIDENCE
 
 
 def experts_to_ask(predictions: list[dict], top: int = MATCH_FULL_PROMPTS,
-                   sure: int = MATCH_SURE_CONFIDENCE) -> list[str]:
+                   sure: int = MATCH_SURE_CONFIDENCE, home: str | None = None) -> list[str]:
     """The experts who get the full prompt: the first top ranked, then every later ranked expert
-    whose confidence is at least sure, then every apart expert.
+    whose confidence is at least sure, then every apart expert, then the home expert.
 
-    An apart expert takes no rank place, so it is added after the ranked ones. An expert already
-    chosen is not repeated. A shorter list is returned as it is.
+    An apart expert takes no rank place, so it is added after the ranked ones. The home expert is
+    the one whose file the complaint came from: it is always asked, last unless it was chosen
+    already. An expert already chosen is not repeated. A shorter list is returned as it is.
     """
 
     chosen = []
@@ -25,5 +26,8 @@ def experts_to_ask(predictions: list[dict], top: int = MATCH_FULL_PROMPTS,
         if entry["expert"] in chosen:
             continue
         chosen.append(entry["expert"])
+
+    if home and home not in chosen:
+        chosen.append(home)
 
     return chosen

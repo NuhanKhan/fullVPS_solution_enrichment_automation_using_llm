@@ -15,6 +15,7 @@ from enrichment.config import (
     ESTIMATED_COST_PER_READING,
     ESTIMATED_LLM_COST_PER_ROW,
     JEV_MODEL,
+    MATCH_LEFT_OUT,
     MATCH_RUN_EXPERT,
     OPENROUTER_API_KEY,
     READER_MAX_TOKENS,
@@ -68,6 +69,7 @@ FORMSITE_URL = "https://example.formsite.com/f/1"
 EXPERT_A = "ariel_cohen_emergency_medicine"
 EXPERT_B = "crista_lopes_ai_software_ip"
 MEDILEX = "medilex_medical"
+SOLOMON = "kenneth_solomon_slip_and_fall"
 
 READ_COST = 0.01
 EXTRACT_COST = 0.01
@@ -294,7 +296,7 @@ class MatchPipelineTestCase(unittest.TestCase):
                      high_for: dict | None = None, prompt_change: str = "stop",
                      lookup_enabled: bool = False, max_cost: float | None = None,
                      dry_run: bool = False, workers: int = 1,
-                     make_session=None) -> tuple[dict | None, str | None]:
+                     make_session=None, home_expert: str | None = None) -> tuple[dict | None, str | None]:
         if openrouter is None:
             openrouter = FakeOpenRouter()
         if high_for is not None:
@@ -305,8 +307,16 @@ class MatchPipelineTestCase(unittest.TestCase):
         return run_match_pipeline(
             self.pool, self.service(rows), None, openrouter, SHEET_LINK, None, None, 2, None,
             lookup_enabled, prompt_change, dry_run, max_cost, workers,
-            make_session=make_session,
+            make_session=make_session, home_expert=home_expert,
         )
+
+    def job_rows(self, run_id: int) -> list[dict]:
+        jobs, error = run_jobs(self.pool, run_id)
+        self.assertIsNone(error)
+        rows = []
+        for job in jobs:
+            rows.extend(job["output_rows"] or [])
+        return rows
 
 
 class TestSplitRepeats(unittest.TestCase):
@@ -369,11 +379,27 @@ class TestSetup(MatchPipelineTestCase):
         self.assertEqual(make_engine(self.setup, None).version, tool.version)
 
     def test_every_profile_has_its_prompts(self):
-        self.assertEqual(set(self.setup["prompts_by_expert"]), set(self.setup["profiles"]))
+        # Changed on purpose 2026-12-13: a left-out expert has prompts but no place in the ranking
+        self.assertTrue(set(self.setup["profiles"]) <= set(self.setup["prompts_by_expert"]))
         for expert, prompts in self.setup["prompts_by_expert"].items():
             self.assertIn("expert", prompts, expert)
             self.assertIn("expert_version", prompts, expert)
             self.assertIn("fit_field", prompts, expert)
+
+    def test_left_out_expert_has_prompts_but_is_not_ranked(self):
+        # User, 2026-12-13: Solomon's prompt is Andre's word for word
+        self.assertEqual(MATCH_LEFT_OUT, (SOLOMON,))
+        self.assertIn(SOLOMON, self.setup["prompts_by_expert"])
+        self.assertNotIn(SOLOMON, self.setup["profiles"])
+        self.assertIn("anthony_andre_slip_and_fall", self.setup["profiles"])
+
+    def test_the_match_version_follows_the_left_out_list(self):
+        everyone, error = load_match_setup(left_out=())
+        self.assertIsNone(error)
+
+        self.assertIn(SOLOMON, everyone["profiles"])
+        self.assertNotEqual(everyone["jev_version"], self.setup["jev_version"])
+        self.assertEqual(set(everyone["prompts_by_expert"]), set(self.setup["prompts_by_expert"]))
 
     def test_profile_without_a_prompt_stops_before_a_run_is_created(self):
         original = pipeline.load_prompts
@@ -440,6 +466,19 @@ class TestPlan(MatchPipelineTestCase):
                     + (ESTIMATED_COST_PER_MATCH_ROW - ESTIMATED_COST_PER_READING)
                     + ESTIMATED_LLM_COST_PER_ROW)
         self.assertAlmostEqual(match_estimate(plan), expected)
+
+    def test_plan_counts_the_home_experts_answer_to_buy(self):
+        selected = [row(URL_A)]
+        self.save_reading(URL_A)
+        self.save_match(URL_A, [EXPERT_A])
+
+        without, error = match_plan(self.pool, selected, self.setup)
+        self.assertIsNone(error)
+        with_home, error = match_plan(self.pool, selected, self.setup, home_expert=EXPERT_B)
+        self.assertIsNone(error)
+
+        self.assertEqual(without["answers to buy"], 1)
+        self.assertEqual(with_home["answers to buy"], 2)
 
     def test_plan_counts_a_kept_older_answer_as_saved(self):
         selected = [row(URL_A)]
@@ -677,6 +716,115 @@ class TestMatchRun(MatchPipelineTestCase):
         jobs, error = run_jobs(self.pool, run["id"])
         self.assertEqual([job["input_row"]["row_index"] for job in jobs], [2, 4])
         self.assertIn("1 repeats", "\n".join(captured.output))
+
+
+class TestHomeExpertRun(MatchPipelineTestCase):
+    """The expert whose file the complaint came from is always asked (user, 2026-12-13)."""
+
+    def tab(self) -> list[list]:
+        return [["Complaint Link", "Case"], [URL_A, "case a"]]
+
+    def test_home_expert_is_stored_on_the_run_and_asked(self):
+        summary, error = self.run_pipeline(self.tab(), home_expert=EXPERT_B)
+
+        self.assertIsNone(error)
+        run, error = get_run(self.pool, summary["run_id"])
+        self.assertEqual(run["settings"]["home_expert"], EXPERT_B)
+        rows = self.job_rows(summary["run_id"])
+        self.assertEqual([row["expert"] for row in rows if row["match_rank"] == 1], [EXPERT_A])
+        self.assertEqual({row["match_rank"] for row in rows if row["expert"] == EXPERT_B}, {"home"})
+
+    def test_without_a_home_expert_the_setting_is_empty_and_nobody_else_is_asked(self):
+        summary, error = self.run_pipeline(self.tab())
+
+        self.assertIsNone(error)
+        run, error = get_run(self.pool, summary["run_id"])
+        self.assertIsNone(run["settings"]["home_expert"])
+        self.assertNotIn(EXPERT_B, {row["expert"] for row in self.job_rows(summary["run_id"])})
+
+    def test_unknown_home_expert_stops_before_a_run_is_created(self):
+        summary, error = self.run_pipeline(self.tab(), home_expert="nobody_at_all")
+
+        self.assertIsNone(summary)
+        self.assertTrue(error.startswith("match:"), error)
+        self.assertIn("nobody_at_all", error)
+        self.assertEqual(self.rows("SELECT count(*) FROM runs")[0][0], 0)
+
+    def test_unknown_home_expert_stops_a_dry_run_too(self):
+        summary, error = self.run_pipeline(self.tab(), home_expert="nobody_at_all", dry_run=True)
+
+        self.assertIsNone(summary)
+        self.assertIn("nobody_at_all", error)
+
+    def test_dry_run_plan_counts_the_home_experts_answer(self):
+        self.save_reading(URL_A)
+        self.save_match(URL_A, [EXPERT_A])
+
+        without, error = self.run_pipeline(self.tab(), dry_run=True)
+        self.assertIsNone(error)
+        with_home, error = self.run_pipeline(self.tab(), dry_run=True, home_expert=EXPERT_B)
+        self.assertIsNone(error)
+
+        self.assertEqual(without["answers to buy"], 1)
+        self.assertEqual(with_home["answers to buy"], 2)
+
+    def test_resume_plans_with_the_home_expert_of_the_run(self):
+        settings = {
+            "lookup_enabled": False, "prompt_change": "stop", "workers": 1, "max_cost": None,
+            "repeats": 0, "reader_version": self.setup["reader"]["version"],
+            "match_version": self.setup["jev_version"], "home_expert": EXPERT_B,
+        }
+        run_id, error = create_run(self.pool, SHEET_ID, INPUT_TAB, None, MATCH_RUN_EXPERT, settings)
+        self.assertIsNone(error)
+        add_jobs(self.pool, run_id, [row(URL_A)])
+
+        with patch("enrichment.match_pipeline.match_plan", wraps=match_plan) as plan, \
+                patch("enrichment.match_pipeline.runner.run_workers", return_value=({"run_id": run_id}, None)):
+            _summary, error = resume_match_run(self.pool, None, FakeOpenRouter(), run_id, None, 1, None,
+                                               make_session=lambda: None)
+
+        self.assertIsNone(error)
+        self.assertEqual(plan.call_args.kwargs["home_expert"], EXPERT_B)
+
+    def test_a_left_out_expert_can_be_the_home_expert(self):
+        summary, error = self.run_pipeline(self.tab(), home_expert=SOLOMON)
+
+        self.assertIsNone(error)
+        rows = self.job_rows(summary["run_id"])
+        self.assertEqual({row["match_rank"] for row in rows if row["expert"] == SOLOMON}, {"home"})
+
+    def test_resume_asks_the_home_expert_stored_on_the_run(self):
+        settings = {
+            "lookup_enabled": False, "prompt_change": "stop", "workers": 1, "max_cost": None,
+            "repeats": 0, "reader_version": self.setup["reader"]["version"],
+            "match_version": self.setup["jev_version"], "home_expert": EXPERT_B,
+        }
+        run_id, error = create_run(self.pool, SHEET_ID, INPUT_TAB, None, MATCH_RUN_EXPERT, settings)
+        self.assertIsNone(error)
+        add_jobs(self.pool, run_id, [row(URL_A)])
+
+        _summary, error = resume_match_run(self.pool, None, FakeOpenRouter(), run_id, None, 1, None,
+                                           make_session=lambda: None)
+
+        self.assertIsNone(error)
+        rows = self.job_rows(run_id)
+        self.assertEqual({row["match_rank"] for row in rows if row["expert"] == EXPERT_B}, {"home"})
+
+    def test_resume_of_a_run_with_an_unknown_home_expert_is_refused(self):
+        settings = {
+            "lookup_enabled": False, "prompt_change": "stop", "workers": 1, "max_cost": None,
+            "repeats": 0, "reader_version": self.setup["reader"]["version"],
+            "match_version": self.setup["jev_version"], "home_expert": "nobody_at_all",
+        }
+        run_id, error = create_run(self.pool, SHEET_ID, INPUT_TAB, None, MATCH_RUN_EXPERT, settings)
+        self.assertIsNone(error)
+        add_jobs(self.pool, run_id, [row(URL_A)])
+
+        summary, error = resume_match_run(self.pool, None, FakeOpenRouter(), run_id, None, 1, None,
+                                          make_session=lambda: None)
+
+        self.assertIsNone(summary)
+        self.assertIn("nobody_at_all", error)
 
 
 class TestResume(MatchPipelineTestCase):

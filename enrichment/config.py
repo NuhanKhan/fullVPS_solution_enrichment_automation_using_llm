@@ -154,6 +154,10 @@ MATCH_APART = {
 # already has the same attorneys and case fields. Its prompt still runs in an expert run or on the
 # board.
 MATCH_FROM_READING = ("medilex_medical",)
+# Experts the matchmaker does not rank (user, 2026-12-13). Kenneth Solomon's slip and fall prompt is
+# Andre's word for word, so the two would take two of the best places with the same answer. A
+# left-out expert still has its prompt loaded and is asked as the home expert of its own file.
+MATCH_LEFT_OUT = ("kenneth_solomon_slip_and_fall",)
 # Jev's own match limit. DeepSeek keeps MATCH_MAX_MATCHES, which is part of its version.
 JEV_MAX_MATCHES = 8
 DECISIONS_PRICE_PER_MILLION = 0.042

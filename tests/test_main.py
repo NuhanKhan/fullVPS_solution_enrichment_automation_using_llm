@@ -528,6 +528,27 @@ class TestMatchOption(unittest.TestCase):
             with self.subTest(extra=extra), self.assertRaises(SystemExit):
                 self.parse(["--match", "--link", self.SHEET_LINK, "--max-cost", "5"] + extra)
 
+    def test_home_expert_only_goes_with_match(self):
+        with self.assertRaises(SystemExit):
+            self.parse(["--link", self.SHEET_LINK, "--expert", EXPERT, "--home-expert", EXPERT])
+        args = self.parse(["--match", "--link", self.SHEET_LINK, "--max-cost", "5", "--home-expert", EXPERT])
+        self.assertEqual(args.home_expert, EXPERT)
+        self.assertIsNone(self.parse(["--match", "--link", self.SHEET_LINK, "--max-cost", "5"]).home_expert)
+
+    def test_home_expert_reaches_the_match_run(self):
+        argv = ["main.py", "--match", "--link", self.SHEET_LINK, "--max-cost", "2.5", "--home-expert", EXPERT]
+        pool = SimpleNamespace(close=lambda: None)
+
+        with patch("sys.argv", argv), \
+                patch("main.get_db_pool", return_value=pool), \
+                patch("main.get_service", return_value="service"), \
+                patch("main.get_ocr_client", return_value="mistral"), \
+                patch("main.get_openrouter_client", return_value="openrouter"), \
+                patch("main.run_match_pipeline", return_value=({"run_id": 7, "jobs_left": 1}, None)) as match:
+            run_main()
+
+        self.assertEqual(match.call_args.kwargs["home_expert"], EXPERT)
+
     def test_rows_is_not_a_match_option(self):
         with self.assertRaises(SystemExit):
             self.parse(["--match", "--link", self.SHEET_LINK, "--max-cost", "5", "--rows", "2"])

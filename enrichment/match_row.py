@@ -30,6 +30,8 @@ READING_ROW_FIELDS = ("plaintiff_firm", "case_name_short", "claim_amount", "summ
 # Rank labels for an apart expert and for a row that no expert fits.
 RANK_APART = "apart"
 RANK_NONE = "none"
+# The expert whose file the complaint came from, asked although the matchmaker did not choose it.
+RANK_HOME = "home"
 
 
 class TextOnce:
@@ -403,15 +405,47 @@ def from_reading_rows(pool, openrouter_client, expert: str, prompts: dict | None
     return add_attorney_side(rows, reading.get("attorneys") or []), cost
 
 
+def ask_expert(pool, mistral_client, openrouter_client, prompts_by_expert: dict, expert: str,
+               row: dict, reading: dict | None, source: str | None, lookup_enabled: bool,
+               redo_changed: bool, known: dict, text_source, steps,
+               month: MonthBudget | None = None) -> tuple[list[dict], float]:
+    """The rows of one chosen expert and what they cost, without the match columns.
+
+    The reading expert writes its rows from the reading when there is one; without a reading its
+    own prompt runs. An expert without loaded prompts gives its own error row. Never raises.
+    """
+
+    prompts = prompts_by_expert.get(expert)
+    if expert in MATCH_FROM_READING and reading is not None:
+        return from_reading_rows(
+            pool, openrouter_client, expert, prompts, row, reading, source, lookup_enabled,
+            known, steps, month=month,
+        )
+    if prompts is None:
+        error = f"prompt: no prompts loaded for expert {expert}"
+        logging.error(f"row {row['row_index']}: {error}")
+        return failure_rows(expert, row, source_pdf_result(source), error), 0.0
+    return process_row(
+        pool, mistral_client, openrouter_client, prompts, expert, row, lookup_enabled,
+        redo_changed, steps=ExpertSteps(steps, expert), text_source=text_source,
+        known_emails=known, month=month,
+    )
+
+
 def process_match_row(pool, mistral_client, openrouter_client, engine, reader, prompts_by_expert,
                       row: dict, lookup_enabled: bool, redo_changed: bool,
-                      steps=NO_STEPS, month: MonthBudget | None = None) -> tuple[list[dict], float]:
+                      steps=NO_STEPS, month: MonthBudget | None = None,
+                      home_expert: str | None = None) -> tuple[list[dict], float]:
     """One complaint that nobody sorted: read it, match it, then run the experts that fit.
 
     The text is read once, the email of an attorney is looked up once, and nothing already paid
     for is paid again. A failed text or reading gives one error row, a failed match gives the
     reading's rows, and a failed expert leaves the other experts' rows in place. Never raises. An
     answer made with an older prompt is used as it is unless redo_changed is set.
+
+    home_expert is the expert whose file the complaint came from. Whenever the text could be read,
+    it is asked too, with its own rank if the matchmaker ranked it, else the rank home; when nobody
+    fits, its rows take the place of the reading's.
     Returns (output rows, dollars spent on this complaint).
     """
 
@@ -426,9 +460,19 @@ def process_match_row(pool, mistral_client, openrouter_client, engine, reader, p
     if read["error"]:
         logging.error(f"row {row_index}: {read['error']}")
         extract_error = None
-        if read["pdf_result"] is not None and not read["pdf_result"]["error"]:
+        text_read = read["pdf_result"] is not None and not read["pdf_result"]["error"]
+        if text_read:
             extract_error = read["error"]
-        return failure_rows("", row, read["pdf_result"], extract_error), cost
+        output_rows = failure_rows("", row, read["pdf_result"], extract_error)
+        if home_expert and text_read:
+            home_rows, home_cost = ask_expert(
+                pool, mistral_client, openrouter_client, prompts_by_expert, home_expert, row, None,
+                read["pdf_result"]["source"], lookup_enabled, redo_changed,
+                saved_lookups(pool, row_index, url), text_source, steps, month=month,
+            )
+            cost += home_cost
+            output_rows.extend(add_match_columns(home_rows, RANK_HOME, "", "", "", None))
+        return output_rows, cost
 
     reading = read["reading"]
     source = read["source"]
@@ -438,13 +482,32 @@ def process_match_row(pool, mistral_client, openrouter_client, engine, reader, p
 
     if match["error"]:
         logging.error(f"row {row_index}: match: {match['error']}")
-        return reading_rows(row, reading, source, extract_error=f"match: {match['error']}", rank=""), cost
+        output_rows = reading_rows(row, reading, source, extract_error=f"match: {match['error']}", rank="")
+        if home_expert:
+            home_rows, home_cost = ask_expert(
+                pool, mistral_client, openrouter_client, prompts_by_expert, home_expert, row,
+                reading, source, lookup_enabled, redo_changed, saved_lookups(pool, row_index, url),
+                text_source, steps, month=month,
+            )
+            cost += home_cost
+            output_rows.extend(add_match_columns(home_rows, RANK_HOME, "", "", "",
+                                                 reading.get("summary")))
+        return output_rows, cost
 
     predictions = engine.predictions(match["entry"])
     if not predictions:
         top = top_score(match["raw"])
         percent = top[1] if top else ""
         matched = f"{top[0]} {top[1]}" if top else ""
+        if home_expert:
+            logging.info(f"row {row_index}: no expert fits, the home expert {home_expert} is asked")
+            home_rows, home_cost = ask_expert(
+                pool, mistral_client, openrouter_client, prompts_by_expert, home_expert, row,
+                reading, source, lookup_enabled, redo_changed, saved_lookups(pool, row_index, url),
+                text_source, steps, month=month,
+            )
+            cost += home_cost
+            return add_match_columns(home_rows, RANK_HOME, "", "", matched, reading.get("summary")), cost
         logging.info(f"row {row_index}: no expert fits, the reading's attorneys are kept")
         return reading_rows(row, reading, source, percent=percent, matched=matched), cost
 
@@ -456,28 +519,18 @@ def process_match_row(pool, mistral_client, openrouter_client, engine, reader, p
     known = saved_lookups(pool, row_index, url)
 
     output_rows = []
-    for expert in experts_to_ask(predictions):
-        entry = chosen[expert]
-        prompts = prompts_by_expert.get(expert)
-        if expert in MATCH_FROM_READING:
-            expert_rows, expert_cost = from_reading_rows(
-                pool, openrouter_client, expert, prompts, row, reading, source, lookup_enabled,
-                known, steps, month=month,
-            )
-            cost += expert_cost
-        elif prompts is None:
-            error = f"prompt: no prompts loaded for expert {expert}"
-            logging.error(f"row {row_index}: {error}")
-            expert_rows = failure_rows(expert, row, source_pdf_result(source), error)
+    for expert in experts_to_ask(predictions, home=home_expert):
+        expert_rows, expert_cost = ask_expert(
+            pool, mistral_client, openrouter_client, prompts_by_expert, expert, row, reading,
+            source, lookup_enabled, redo_changed, known, text_source, steps, month=month,
+        )
+        cost += expert_cost
+        entry = chosen.get(expert)
+        if entry is None:
+            add_match_columns(expert_rows, RANK_HOME, "", "", matched, reading.get("summary"))
         else:
-            expert_rows, expert_cost = process_row(
-                pool, mistral_client, openrouter_client, prompts, expert, row, lookup_enabled,
-                redo_changed, steps=ExpertSteps(steps, expert), text_source=text_source,
-                known_emails=known, month=month,
-            )
-            cost += expert_cost
-        add_match_columns(expert_rows, ranks[expert], entry["fit"], entry["confidence"], matched,
-                          reading.get("summary"))
+            add_match_columns(expert_rows, ranks[expert], entry["fit"], entry["confidence"], matched,
+                              reading.get("summary"))
         output_rows.extend(expert_rows)
 
     logging.info(f"row {row_index}: {len(predictions)} experts fit, {len(output_rows)} rows, "

@@ -25,6 +25,7 @@ from enrichment.config import (
     JEV_MODEL,
     JEV_STRONG_THRESHOLD,
     MATCH_FROM_READING,
+    MATCH_LEFT_OUT,
     MATCH_RUN_EXPERT,
     NON_PDF_HOSTS,
     OPENROUTER_API_KEY,
@@ -68,11 +69,14 @@ PLAN_KEYS = (
 MAX_REPEAT_ROWS_IN_LOG = 20
 
 
-def load_match_setup(profiles_path: str = DEFAULT_PROFILES_PATH) -> tuple[dict | None, str | None]:
+def load_match_setup(profiles_path: str = DEFAULT_PROFILES_PATH,
+                     left_out: tuple = MATCH_LEFT_OUT) -> tuple[dict | None, str | None]:
     """Everything a match run reads from disk before it starts: profiles, question, reader, prompts.
 
     A profile without a prompt file, or a prompt that cannot load, is an error naming the expert,
-    and it comes before any sheet read or run is created. Returns (setup, None) or (None, error).
+    and it comes before any sheet read or run is created. An expert in left_out keeps its prompts,
+    so it can still be a file's home expert, but has no place in the matchmaker's ranking.
+    Returns (setup, None) or (None, error).
     """
 
     profiles, error = load_profiles(profiles_path)
@@ -96,6 +100,12 @@ def load_match_setup(profiles_path: str = DEFAULT_PROFILES_PATH) -> tuple[dict |
             return (None, f"prompt: {expert}: {error}")
         prompts_by_expert[expert] = prompts
 
+    ranked = {}
+    for expert, profile in profiles.items():
+        if expert not in left_out:
+            ranked[expert] = profile
+    profiles = ranked
+
     setup = {
         "profiles": profiles,
         "question": question,
@@ -104,6 +114,14 @@ def load_match_setup(profiles_path: str = DEFAULT_PROFILES_PATH) -> tuple[dict |
         "jev_version": jev_version(profiles, question, JEV_MODEL, reader["version"]),
     }
     return (setup, None)
+
+
+def home_expert_error(setup: dict, home_expert: str | None) -> str | None:
+    """A home expert must be an expert whose prompts are loaded."""
+
+    if home_expert and home_expert not in setup["prompts_by_expert"]:
+        return f"match: home expert {home_expert} has no prompt file in prompts/experts"
+    return None
 
 
 def make_engine(setup: dict, session) -> JevEngine:
@@ -154,7 +172,8 @@ def repeats_message(repeats: list[dict]) -> str | None:
 
 
 def match_plan(pool: ConnectionPool, selected: list[dict], setup: dict, prompt_change: str = "stop",
-               lookup_enabled: bool = True, repeats: int = 0) -> tuple[dict | None, str | None]:
+               lookup_enabled: bool = True, repeats: int = 0,
+               home_expert: str | None = None) -> tuple[dict | None, str | None]:
     """What a match run would do with the selected rows, read from the store only. Free.
 
     One query per kind over every selected link, so a tab of thousands plans in seconds. The
@@ -202,7 +221,7 @@ def match_plan(pool: ConnectionPool, selected: list[dict], setup: dict, prompt_c
         saved = {}
         for entry in extracts.get(url, []):
             saved[entry["expert"]] = entry
-        for expert in experts_to_ask(predictions):
+        for expert in experts_to_ask(predictions, home=home_expert):
             if expert in MATCH_FROM_READING:
                 continue
             prompts = setup["prompts_by_expert"][expert]
@@ -286,7 +305,8 @@ def match_prompt_change_error(plan: dict, prompt_change: str) -> str | None:
 
 def make_match_row_worker(pool: ConnectionPool, mistral_client, openrouter_client, setup: dict,
                           lookup_enabled: bool, redo_changed: bool,
-                          make_session: Callable[[], object] = get_decisions_session
+                          make_session: Callable[[], object] = get_decisions_session,
+                          home_expert: str | None = None
                           ) -> Callable[[], Callable[[dict, object], tuple[list[dict], float]]]:
     """The factory run_workers calls once per thread: its own Jev session and engine, then the row.
 
@@ -301,7 +321,7 @@ def make_match_row_worker(pool: ConnectionPool, mistral_client, openrouter_clien
             return process_match_row(
                 pool, mistral_client, openrouter_client, engine, setup["reader"],
                 setup["prompts_by_expert"], input_row, lookup_enabled, redo_changed, steps=steps,
-                month=month,
+                month=month, home_expert=home_expert,
             )
 
         return row_worker
@@ -314,17 +334,22 @@ def run_match_pipeline(pool: ConnectionPool, service, mistral_client, openrouter
                        limit: int | None, lookup_enabled: bool, prompt_change: str, dry_run: bool,
                        max_cost: float | None, workers: int,
                        profiles_path: str = DEFAULT_PROFILES_PATH,
-                       make_session: Callable[[], object] = get_decisions_session
+                       make_session: Callable[[], object] = get_decisions_session,
+                       home_expert: str | None = None
                        ) -> tuple[dict | None, str | None]:
     """Read a whole tab, plan it, queue the first row of each link, and run every complaint.
 
     A dry run reads the sheet and the store, logs the plan and stops before a run is created and
     before a client or a session is built. prompt_change is "stop", "redo" or "keep", as in an
     expert run. Rows with a link an earlier row already had are left out and counted in the run's
-    settings. Returns (summary, None) or (None, error).
+    settings. home_expert, the expert whose file this is, is always asked and is stored on the run.
+    Returns (summary, None) or (None, error).
     """
 
     setup, error = load_match_setup(profiles_path)
+    if error:
+        return (None, error)
+    error = home_expert_error(setup, home_expert)
     if error:
         return (None, error)
 
@@ -344,7 +369,10 @@ def run_match_pipeline(pool: ConnectionPool, service, mistral_client, openrouter
     if message:
         logging.info(message)
 
-    plan, error = match_plan(pool, first_rows, setup, prompt_change, lookup_enabled, len(repeats))
+    if home_expert:
+        logging.info(f"home expert {home_expert} is asked on every complaint")
+    plan, error = match_plan(pool, first_rows, setup, prompt_change, lookup_enabled, len(repeats),
+                             home_expert=home_expert)
     if error:
         return (None, error)
     estimate = match_estimate(plan)
@@ -377,6 +405,7 @@ def run_match_pipeline(pool: ConnectionPool, service, mistral_client, openrouter
         "repeats": len(repeats),
         "reader_version": setup["reader"]["version"],
         "match_version": setup["jev_version"],
+        "home_expert": home_expert,
     }
     run_id, error = create_run(pool, sheet_id, input_tab, output_tab, MATCH_RUN_EXPERT, settings)
     if error:
@@ -388,7 +417,7 @@ def run_match_pipeline(pool: ConnectionPool, service, mistral_client, openrouter
 
     make_row_worker = make_match_row_worker(
         pool, mistral_client, openrouter_client, setup, lookup_enabled, prompt_change == "redo",
-        make_session=make_session,
+        make_session=make_session, home_expert=home_expert,
     )
     summary, error = runner.run_workers(
         pool, mistral_client, openrouter_client, None, MATCH_RUN_EXPERT, run_id, workers,
@@ -423,14 +452,19 @@ def resume_match_run(pool: ConnectionPool, mistral_client, openrouter_client, ru
     lookup_enabled = details["lookup_enabled"]
     prompt_change = details["prompt_change"]
 
+    home_expert = settings.get("home_expert")
+
     setup, error = load_match_setup(profiles_path)
+    if error:
+        return (None, error)
+    error = home_expert_error(setup, home_expert)
     if error:
         return (None, error)
 
     jobs, error = queued_jobs(pool, run_id)
     if error:
         return (None, error)
-    plan, error = match_plan(pool, jobs, setup, prompt_change, lookup_enabled)
+    plan, error = match_plan(pool, jobs, setup, prompt_change, lookup_enabled, home_expert=home_expert)
     if error:
         return (None, error)
     paid = match_paid_work(plan)
@@ -467,7 +501,7 @@ def resume_match_run(pool: ConnectionPool, mistral_client, openrouter_client, ru
 
         make_row_worker = make_match_row_worker(
             pool, mistral_client, openrouter_client, setup, lookup_enabled,
-            prompt_change == "redo", make_session=make_session,
+            prompt_change == "redo", make_session=make_session, home_expert=home_expert,
         )
         return runner.run_workers(pool, mistral_client, openrouter_client, None, MATCH_RUN_EXPERT,
                                   run_id, workers, lookup_enabled, prompt_change == "redo", max_cost,

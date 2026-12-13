@@ -343,7 +343,7 @@ class MatchRowTestCase(unittest.TestCase):
         return FakeOpenRouter(**kwargs)
 
     def process(self, engine=None, prompts=None, openrouter=None, lookup_enabled=True, steps=None,
-                redo_changed=False, reader=None):
+                redo_changed=False, reader=None, home_expert=None):
         if engine is None:
             engine = FakeEngine()
         if openrouter is None:
@@ -352,7 +352,7 @@ class MatchRowTestCase(unittest.TestCase):
             steps = NoSteps()
         return process_match_row(self.pool, self.mistral, openrouter, engine, reader or READER,
                                  PROMPTS_BY_EXPERT if prompts is None else prompts, self.row(),
-                                 lookup_enabled, redo_changed, steps=steps)
+                                 lookup_enabled, redo_changed, steps=steps, home_expert=home_expert)
 
     def rows_of(self, sql: str, params: tuple = ()) -> list:
         with self.pool.connection() as conn:
@@ -836,6 +836,111 @@ class TestProcessMatchRow(MatchRowTestCase):
         self.process()
 
         self.assertEqual(self.rows_of("SELECT count(*) FROM tool_costs")[0][0], 0)
+
+
+class TestHomeExpert(MatchRowTestCase):
+    """The expert whose file the complaint came from is always asked (user, 2026-12-13)."""
+
+    def test_home_expert_nobody_predicted_is_asked_with_rank_home(self):
+        openrouter = self.client()
+
+        output_rows, _cost = self.process(openrouter=openrouter, home_expert=EXPERT_C)
+
+        self.assertEqual(openrouter.completions.extract_calls, 3)
+        self.assertEqual([row["expert"] for row in output_rows], [EXPERT_A, EXPERT_B, EXPERT_C])
+        self.assertEqual([row["match_rank"] for row in output_rows], [1, 2, "home"])
+        self.assertEqual(output_rows[2]["match_fit"], "")
+        self.assertEqual(output_rows[2]["match_percent"], "")
+        self.assertEqual(output_rows[2]["matched_experts"], output_rows[0]["matched_experts"])
+        self.assertEqual(output_rows[2]["reader_summary"], SECRET_SUMMARY)
+
+    def test_home_expert_ranked_sixth_keeps_its_rank_and_percent(self):
+        predictions = [
+            {"expert": expert, "fit": "possible_fit", "confidence": percent, "reason": "", "apart": False}
+            for expert, percent in ((EXPERT_A, 92), (EXPERT_B, 81), (EXPERT_C, 75), (EXPERT_D, 66),
+                                    (EXPERT_E, 61), (EXPERT_F, 48))
+        ]
+        openrouter = self.client()
+
+        output_rows, _cost = self.process(engine=FakeEngine(predictions=predictions), openrouter=openrouter,
+                                          home_expert=EXPERT_F)
+
+        self.assertEqual(openrouter.completions.extract_calls, 6)
+        self.assertEqual(output_rows[-1]["expert"], EXPERT_F)
+        self.assertEqual(output_rows[-1]["match_rank"], 6)
+        self.assertEqual(output_rows[-1]["match_fit"], "possible_fit")
+        self.assertEqual(output_rows[-1]["match_percent"], 48)
+
+    def test_home_expert_among_the_chosen_is_asked_once(self):
+        openrouter = self.client()
+
+        output_rows, _cost = self.process(openrouter=openrouter, home_expert=EXPERT_B)
+
+        self.assertEqual(openrouter.completions.extract_calls, 2)
+        self.assertEqual([row["expert"] for row in output_rows], [EXPERT_A, EXPERT_B])
+        self.assertEqual([row["match_rank"] for row in output_rows], [1, 2])
+
+    def test_nobody_fits_gives_the_home_experts_rows_instead_of_the_reading(self):
+        scores = {EXPERT_A: [0.6, 0.1, 0.1]}
+        openrouter = self.client()
+
+        output_rows, _cost = self.process(engine=FakeEngine(predictions=[], scores=scores),
+                                          openrouter=openrouter, home_expert=EXPERT_D)
+
+        self.assertEqual(openrouter.completions.extract_calls, 1)
+        self.assertEqual({row["expert"] for row in output_rows}, {EXPERT_D})
+        self.assertEqual({row["match_rank"] for row in output_rows}, {"home"})
+        self.assertEqual({row["matched_experts"] for row in output_rows}, {f"{EXPERT_A} 20"})
+        self.assertEqual({row["extract_error"] for row in output_rows}, {""})
+
+    def test_failed_match_keeps_the_reading_and_asks_the_home_expert(self):
+        openrouter = self.client()
+
+        output_rows, _cost = self.process(engine=FakeEngine(error="jev: no usable expert"),
+                                          openrouter=openrouter, home_expert=EXPERT_D)
+
+        self.assertEqual(openrouter.completions.extract_calls, 1)
+        reading_part = [row for row in output_rows if row["expert"] == ""]
+        home_part = [row for row in output_rows if row["expert"] == EXPERT_D]
+        self.assertEqual(len(reading_part), 2)
+        self.assertEqual({row["extract_error"] for row in reading_part}, {"match: jev: no usable expert"})
+        self.assertTrue(home_part)
+        self.assertEqual({row["match_rank"] for row in home_part}, {"home"})
+        self.assertEqual({row["extract_error"] for row in home_part}, {""})
+
+    def test_failed_reading_with_readable_text_still_asks_the_home_expert(self):
+        openrouter = self.client(reading_reply={"summary": "too short", "attorneys": []})
+        engine = FakeEngine()
+
+        output_rows, _cost = self.process(engine=engine, openrouter=openrouter, home_expert=EXPERT_D)
+
+        self.assertEqual(engine.asked, [])
+        self.assertEqual(openrouter.completions.extract_calls, 1)
+        self.assertTrue(output_rows[0]["extract_error"].startswith("reader:"))
+        home_part = [row for row in output_rows if row["expert"] == EXPERT_D]
+        self.assertTrue(home_part)
+        self.assertEqual({row["match_rank"] for row in home_part}, {"home"})
+        self.assertEqual({row["reader_summary"] for row in home_part}, {""})
+
+    def test_reading_expert_as_home_runs_its_own_prompt_when_the_reading_failed(self):
+        openrouter = self.client(reading_reply={"summary": "too short", "attorneys": []})
+
+        output_rows, _cost = self.process(openrouter=openrouter, home_expert=MEDILEX)
+
+        self.assertEqual(openrouter.completions.extract_calls, 1)
+        home_part = [row for row in output_rows if row["expert"] == MEDILEX]
+        self.assertTrue(home_part)
+        self.assertEqual({row["match_rank"] for row in home_part}, {"home"})
+
+    def test_failed_text_asks_nobody(self):
+        self.text_reply = {"text": "", "source": "", "error": "download: boom", "cost": 0.0}
+        openrouter = self.client()
+
+        output_rows, _cost = self.process(openrouter=openrouter, home_expert=EXPERT_D)
+
+        self.assertEqual(openrouter.completions.extract_calls, 0)
+        self.assertEqual(len(output_rows), 1)
+        self.assertEqual(output_rows[0]["download_error"], "download: boom")
 
 
 class TestReadingExpertRows(MatchRowTestCase):

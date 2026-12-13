@@ -312,6 +312,10 @@ Three broad experts stand apart from the ranking, each with its own fit cut-off 
 
 Who gets the full prompt: the first five ranked experts, then every later ranked expert whose `match_percent` is at least `MATCH_SURE_CONFIDENCE` (95, since 2026-12-02), then every apart expert. A later expert keeps its own rank in `match_rank` (6, 7 or 8).
 
+`--home-expert <prompt key>` is for a tab that was searched for one expert, such as a file on the job board: that expert is asked on every complaint whose text could be read, even when the matchmaker did not choose it, so the run finds everything an expert run of that file would. It keeps its own rank when the matchmaker ranked it, otherwise its rows carry `match_rank` `home`. When nobody fits, its rows take the place of the reading's; when the reading or the match fails, its rows are written beside the error rows. It is stored on the run, so `--resume` and `--retry-failed` keep it.
+
+The experts in `MATCH_LEFT_OUT` (in `enrichment/config.py`) have no place in the ranking: today `kenneth_solomon_slip_and_fall`, whose prompt is `anthony_andre_slip_and_fall`'s word for word. Their prompts still load, so one can be the home expert of its own file.
+
 `medilex_medical` is also in `MATCH_FROM_READING`: its match-run rows are written from the neutral reading already paid for, and its prompt is not run. They carry the reading's attorneys (with phone and address filled as for any row), `plaintiff_firm`, `case_name_short`, `summary`, `claim_amount`, and `nature_of_suit` (the reading's claims joined with `; `). `expert_fit`, `confidence_score` and `outreach_one_liner` are blank on purpose: these rows get no outreach line, and that is not a warning. The step is recorded as `extract`, skipped, cost 0, `<expert>: written from the reading`. A saved answer of that expert is neither read nor written, and `--redo-changed` changes nothing for it. Its prompt still runs in an expert run or on the board.
 
 Its attorneys without an email are looked up by its rule in `prompts/email_lookup_rules.json` like any expert. Because these rows write nothing to `extracts`, the answers are kept in the `reading_lookups` table, one per complaint and attorney, keyed by the first and last name. A lookup saved there, or in any expert's saved answer, is used across experts, runs and retries, so an attorney is paid for once per complaint; a failed lookup is tried again next time. An attorney whose last name is too short to be a name key is marked but never looked up for these rows.
@@ -322,7 +326,7 @@ A match run's table has six extra columns right after the default ones, in this 
 
 | Column | Meaning |
 |---|---|
-| `match_rank` | `1`, `2`, ... in rank order, `apart` for an expert outside the ranking, `none` when nobody fits. |
+| `match_rank` | `1`, `2`, ... in rank order, `apart` for an expert outside the ranking, `home` for the home expert when the matchmaker did not rank it, `none` when nobody fits. |
 | `match_fit` | `strong_fit` or `possible_fit`, on the rows of an expert that was asked. |
 | `match_percent` | Jev's percentage for that expert, or the best percentage when nobody fits. |
 | `matched_experts` | Every expert Jev predicted, with its percentage, in one cell. |
