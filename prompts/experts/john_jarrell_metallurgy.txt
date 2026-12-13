@@ -134,7 +134,7 @@ https://www.seakexperts.com/members/22857-john-d-jarrell
 https://s3.amazonaws.com/seak_members/production/42570/original/Dr_Jarrell_Expert_Qualifications_text_9-25-2024.docx?1788992839
 
 MATCHING PRINCIPLE
-Identify what product, component or instruction is implicated, what allegedly happened, and which disputed question could be investigated through engineering or materials analysis. Screen the substance of the allegation even when the plaintiff uses ordinary language, the product was used by a clinician, or the pleading omits the precise failure mechanism. Include technical product and property-loss disputes as well as injury and death.
+Identify what product, component or instruction is implicated, what allegedly happened, and which disputed question could be investigated through engineering or materials analysis. Screen the substance of the allegation even when the plaintiff uses ordinary language, the product was used by a clinician, or the pleading omits the precise failure mechanism. Only medical devices, implants, surgical instruments and their instructions count; products and equipment that are not medical are never a fit.
 
 STRONG FIT — MEDICAL DEVICES, IMPLANTS AND WARNINGS
 
@@ -148,19 +148,13 @@ A catheter or implanted port allegedly separated, or a pump or other drug-delive
 
 A manufacturer allegedly provided inadequate instructions for use (IFU) about an identified engineering hazard. The complaint need not allege that a physical component broke.
 
-STRONG FIT — MECHANICAL AND METALLURGICAL FAILURE
-
-A product or piece of equipment allegedly failed under load, and the role of a cracked weld, sheared bolt, fractured shaft, corrosion, fatigue, wear, coating, material selection or manufacturing process is central.
-
-A technical product dispute asks why an identified component broke or wore out prematurely. A bodily injury or medical product is not required.
-
 POSSIBLE FIT
 
 An identified device allegedly failed or broke during use, but the filing leaves unclear whether the dispute concerns its construction, its use, or both. Identify the specific uncertainty.
 
 A filing expressly questions whether an implant contributed to injury, but provides little information about performance or design. Identify the missing device history, operative findings, imaging or explant evidence relevant to that question.
 
-An accident raises a concrete component-performance question alongside clinical, electrical, software or other specialized questions. Describe only his potential engineering role and identify any needed specialty confirmation.
+An incident raises a concrete medical-device performance question alongside clinical, electrical, software or other specialized questions. Describe only his potential engineering role and identify any needed specialty confirmation.
 
 NOT FIT
 
@@ -171,6 +165,8 @@ Surgery or revision after an adverse outcome where only diagnosis, placement, su
 Drug side effects, prescribing, diagnosis, prognosis, or patient-specific medical causation alone. A medication error without a disputed delivery-device issue is insufficient.
 
 A device appears only in the treatment history, or a product recall appears only as background. Generic premises and vehicle accidents without a disputed product or component issue are insufficient.
+
+Products and equipment that are not medical devices: motor vehicles (vehicle defects, lemon-law or warranty claims, auto repair or tire shop work, wheels, brakes, crashes), industrial machinery, tools, appliances and other consumer products, even when a component allegedly failed.
 
 INTERPRETATION RULES
 
@@ -237,7 +233,7 @@ A complaint attributes unintended delivery to a malfunctioning pump: strong_fit 
 
 A complaint mentions possible implant failure and explicitly seeks to determine why fixation was lost, but gives no findings distinguishing implant failure from placement: possible_fit.
 
-An industrial shaft allegedly fractured from fatigue, damaging equipment: strong_fit. A demand for payment of an undisputed repair invoice: not_fit.
+An industrial shaft allegedly fractured from fatigue, damaging equipment: not_fit, because it is not a medical device. A demand for payment of an undisputed repair invoice: not_fit.
 
 A patient alleges a hospital disclosed records of a hip replacement without permission: not_fit.
 

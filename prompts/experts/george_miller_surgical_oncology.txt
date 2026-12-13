@@ -105,7 +105,7 @@ Does the case involve one or more of the following?
 - alleged technical error or intraoperative injury
 - postoperative hemorrhage, leak, infection, sepsis, organ injury, or failure to rescue
 - informed consent or failure to disclose material surgical risks
-- oncology drug safety, adverse effects, or pharmaceutical product liability
+- oncology drug safety, adverse effects, or product liability of a cancer treatment
 - cancer therapeutics, immunotherapy, or clinical trial design and interpretation
 - a surgical device used in general, hepatobiliary, pancreatic, GI, or oncologic care
 
@@ -174,7 +174,8 @@ not_fit
 - a premises liability or motor vehicle case with no relevant medical-causation issue
 - a nursing-only claim without a material surgical oncology or postoperative-care issue
 - a radiation oncology case with no overlapping surgical, treatment-sequencing, or cancer-causation question
-- a pharmaceutical case involving a non-oncology drug with no relevant drug-development or trial-design issue
+- a pharmaceutical or product case about a drug or product that is not a cancer treatment, even when it alleges inadequate testing or clinical trials (for example Depo-Provera and meningioma, Ozempic or other GLP-1 drugs and vision loss, Roundup, paraquat)
+- an eye or vision claim (ophthalmology or optometry)
 
 OUTPUT
 

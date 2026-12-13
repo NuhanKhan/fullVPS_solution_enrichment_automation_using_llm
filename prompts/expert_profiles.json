@@ -392,7 +392,7 @@
     "draft": true
   },
   "george_miller_surgical_oncology": {
-    "specialty": "General surgery, surgical oncology, hepatobiliary-pancreatic surgery and drug safety",
+    "specialty": "General surgery, surgical oncology, hepatobiliary-pancreatic surgery and cancer drug safety",
     "group": "medical",
     "accepts": [
       "general surgery or surgical oncology negligence",
@@ -411,7 +411,9 @@
       "purely orthopedic, neurosurgical or cardiac claims",
       "routine primary care without cancer or surgery",
       "premises or motor vehicle case without medical causation",
-      "nursing-only claim"
+      "nursing-only claim",
+      "non-cancer drugs or products such as Depo-Provera, GLP-1 drugs, Roundup or paraquat",
+      "eye or vision claims"
     ],
     "draft": true
   },
@@ -492,7 +494,7 @@
     "draft": true
   },
   "john_jarrell_metallurgy": {
-    "specialty": "Medical device, implant and surgical instrument engineering, metallurgical and mechanical failure analysis",
+    "specialty": "Medical device, implant and surgical instrument engineering and metallurgical failure analysis",
     "group": "engineering",
     "accepts": [
       "orthopedic implant fracture, loosening, wear, corrosion or metal debris",
@@ -501,17 +503,17 @@
       "power morcellator tissue dissemination and its warnings",
       "catheter, port or infusion pump failure or wrong delivery",
       "medical device instructions for use or risk warnings",
-      "fractured weld, bolt, shaft or component under load",
-      "fatigue, corrosion, wear or material selection failure",
-      "manufacturing or assembly defect in a product or equipment",
-      "industrial equipment or product failure causing loss"
+      "fatigue, corrosion, wear or material failure of a medical device",
+      "manufacturing or assembly defect in a medical device"
     ],
     "rejects": [
       "surgical technique or diagnosis only",
       "drug side effects or prescribing only",
       "medical privacy, billing or employment claims",
       "device mentioned only in treatment history",
-      "premises or vehicle accident without a product issue"
+      "premises accident",
+      "motor vehicle defects, lemon law, auto repair or crashes",
+      "industrial machinery, tools or consumer products that are not medical"
     ],
     "draft": true
   },
@@ -711,7 +713,7 @@
     "accepts": [
       "real estate transactions",
       "land use, zoning or entitlement",
-      "development or construction projects",
+      "real estate development projects",
       "real estate partnerships",
       "property valuation or damages",
       "due diligence",
@@ -720,7 +722,9 @@
     "rejects": [
       "personal injury such as slip and fall",
       "tenant disputes without development issues",
-      "real estate is peripheral"
+      "real estate is peripheral",
+      "construction defects, workmanship or contractor disputes",
+      "building collapse or property damage without a development issue"
     ],
     "draft": true
   },

@@ -123,7 +123,7 @@ Does the case center on:
 
 Real estate transactions?
 Land use / zoning / entitlement?
-Development or construction projects?
+Real estate development projects (entitlement, approvals, development execution)?
 Real estate partnerships or deals?
 Property valuation or damages?
 
@@ -136,7 +136,7 @@ strong_fit:
 
 Core issue involves:
 Land use / entitlement / zoning
-Development execution or failure
+Development execution or failure of a real estate project (not construction workmanship)
 Real estate deal structure or due diligence
 Partnership disputes tied to development
 Expert analysis likely central
@@ -152,6 +152,7 @@ not_fit:
 Real estate is peripheral
 Personal injury (e.g., slip and fall)
 Tenant disputes without development issues
+Construction defects, workmanship, contractor payment or delay disputes, and building collapse or property damage claims, unless a land use, entitlement or development-deal issue is central
 OUTPUT
 
 expert_fit: strong_fit | possible_fit | not_fit
