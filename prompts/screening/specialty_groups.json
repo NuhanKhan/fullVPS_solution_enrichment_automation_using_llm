@@ -1,0 +1,13 @@
+[
+  {"group": "Labor economist", "words": ["labor economist", "labour economist", "employment economist", "forensic economist", "earnings economist", "economic damages", "damages economist"]},
+  {"group": "Labor statistician", "words": ["statistic"]},
+  {"group": "Vocational expert", "words": ["vocational"]},
+  {"group": "Wage-and-hour damages analyst", "words": ["payroll", "wage and hour", "wage hour", "timekeeping"]},
+  {"group": "Valuation expert (equity and business)", "words": ["valuation", "equity compensation"]},
+  {"group": "Forensic accountant", "words": ["forensic account"]},
+  {"group": "Digital forensics examiner", "words": ["digital forensic", "computer forensic", "electronic evidence"]},
+  {"group": "Psychiatrist or psychologist", "words": ["psychiatr", "psycholog"]},
+  {"group": "Toxicologist", "words": ["toxicolog"]},
+  {"group": "Industrial hygienist", "words": ["industrial hygien", "exposure scien"]},
+  {"group": "Occupational medicine physician", "words": ["occupational medicine", "occupational and environmental medicine"]}
+]

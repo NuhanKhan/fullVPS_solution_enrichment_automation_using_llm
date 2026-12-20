@@ -1,0 +1,65 @@
+"""Screening results in PostgreSQL: one row per category and radar link."""
+
+import psycopg
+from psycopg.types.json import Jsonb
+from psycopg_pool import ConnectionPool, PoolTimeout
+
+from enrichment.storable_text import storable_json
+
+SAVE_SQL = """
+INSERT INTO screenings (category, radar_link, version, status, kind, input_row, result, flags, raw_reply,
+                        error, cost, provider, tokens_in, tokens_out, tokens_reasoning, seconds)
+VALUES (%(category)s, %(radar_link)s, %(version)s, %(status)s, %(kind)s, %(row)s, %(result)s, %(flags)s,
+        %(raw_reply)s, %(error)s, %(cost)s, %(provider)s, %(tokens_in)s, %(tokens_out)s,
+        %(tokens_reasoning)s, %(seconds)s)
+ON CONFLICT (category, radar_link) DO UPDATE SET
+    version = EXCLUDED.version, status = EXCLUDED.status, kind = EXCLUDED.kind,
+    input_row = EXCLUDED.input_row, result = EXCLUDED.result, flags = EXCLUDED.flags,
+    raw_reply = EXCLUDED.raw_reply, error = EXCLUDED.error, cost = EXCLUDED.cost,
+    provider = EXCLUDED.provider, tokens_in = EXCLUDED.tokens_in, tokens_out = EXCLUDED.tokens_out,
+    tokens_reasoning = EXCLUDED.tokens_reasoning, seconds = EXCLUDED.seconds, created_at = now()
+"""
+LOAD_SQL = (
+    "SELECT category, radar_link, version, status, kind, input_row, result, flags, raw_reply, error "
+    "FROM screenings WHERE category = %s ORDER BY (input_row->>'row_index')::int, radar_link"
+)
+LINKS_SQL = "SELECT radar_link FROM screenings WHERE category = %s AND version = %s"
+
+
+def save_screening(pool: ConnectionPool, entry: dict) -> tuple[bool | None, str | None]:
+    """Store or update one result. The error names the kind of failure only, never the case."""
+
+    entry = storable_json(entry)
+    values = dict(entry)
+    values["row"] = Jsonb(entry["row"])
+    values["flags"] = Jsonb(entry["flags"])
+    values["result"] = None if entry["result"] is None else Jsonb(entry["result"])
+    try:
+        with pool.connection() as conn:
+            conn.execute(SAVE_SQL, values)
+    except (psycopg.Error, PoolTimeout) as exc:
+        return None, f"db: save screening: {type(exc).__name__}"
+    return True, None
+
+
+def load_screenings(pool: ConnectionPool, category: str) -> tuple[list[dict] | None, str | None]:
+    """Every result of a category, in sheet order."""
+
+    try:
+        with pool.connection() as conn:
+            rows = conn.execute(LOAD_SQL, (category,)).fetchall()
+    except (psycopg.Error, PoolTimeout) as exc:
+        return None, f"db: load screenings: {type(exc).__name__}"
+    keys = ("category", "radar_link", "version", "status", "kind", "row", "result", "flags", "raw_reply", "error")
+    return [dict(zip(keys, row, strict=True)) for row in rows], None
+
+
+def load_screened_links(pool: ConnectionPool, category: str, version: str) -> tuple[set | None, str | None]:
+    """The links this version has already answered, held answers included: they were paid for."""
+
+    try:
+        with pool.connection() as conn:
+            rows = conn.execute(LINKS_SQL, (category, version)).fetchall()
+    except (psycopg.Error, PoolTimeout) as exc:
+        return None, f"db: load screened links: {type(exc).__name__}"
+    return {row[0] for row in rows}, None

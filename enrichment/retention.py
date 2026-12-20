@@ -61,6 +61,7 @@ SAVED_ANSWER_TABLES = (
     "reading_lookups",
     "matches",
     "match_checks",
+    "screenings",
 )
 
 CSV_RUN_NAME = re.compile(r"^run_(\d+)\.csv$")
@@ -106,6 +107,7 @@ COUNT_LABELS = (
     ("reading_lookups", "reading lookups"),
     ("matches", "matches"),
     ("match_checks", "match checks"),
+    ("screenings", "screenings"),
     ("csv_files", "CSV files"),
 )
 

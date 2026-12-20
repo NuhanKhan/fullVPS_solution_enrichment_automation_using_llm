@@ -1,0 +1,34 @@
+Use a reject-first approach. Look for one of these expert assignments:
+
+- Payroll reconstruction: A payroll or wage-and-hour damages analyst can
+  examine a common pay practice, multiple workers or sites, missing time
+  records, off-the-clock work, or complex overtime, bonus, or commission
+  calculations. Look for time punches, schedules, payroll exports, pay
+  codes, and policies.
+- Future earnings loss: A labor economist can project earnings and benefits;
+  a vocational expert can evaluate the ability to obtain comparable work.
+  Recommend both only if both questions are material.
+- Group-wide employment patterns: Consider a labor statistician only when
+  identifiable hiring, pay, promotion, or termination decisions are alleged
+  and there is a plausible dataset to analyze.
+- Complex compensation: Consider a forensic accountant or valuation expert
+  if commissions, equity, or executive pay require reconstruction or valuation.
+- Workplace harm: Consider a specialty-matched medical or exposure expert
+  when a specific condition, exposure, or impairment is alleged and the
+  corresponding technical question is disputed.
+
+Use these as pilot triage bands, not as legal rules or estimates of case value:
+- Under $25,000 tied to the expert issue: Usually SKIP absent a documented
+  group-wide practice or another concrete scale signal.
+- $25,000–$100,000: Advance selectively when a narrow expert assignment could
+  materially affect the evaluation.
+- Above $100,000 or credible multi-worker exposure: Can support PRIORITY,
+  but only with a clear expert question.
+
+If value is unknown, do not guess. Look for a common policy, multiple workers
+or sites, a long pay period, documented compensation, or lasting loss of
+earning capacity. A headline demand or class-action label is not enough.
+
+Reject routine individual pay disputes, simple back-pay math, ordinary
+credibility disputes, and cases turning only on legal classification,
+exemption, or whether a termination was unlawful.

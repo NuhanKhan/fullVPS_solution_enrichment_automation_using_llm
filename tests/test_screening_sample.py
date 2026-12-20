@@ -1,0 +1,89 @@
+import unittest
+
+from enrichment.screening_sample import KINDS, kind_counts, pick_sample, row_kind
+
+
+def row(number: int = 1, **values) -> dict:
+    data = {
+        "row_index": number + 1,
+        "Radar Link": f"https://radar.example.com/{number}",
+        "Case Type": "Employment",
+        "Claims": "Employment Claims",
+        "Summary": f"A former clerk, number {number}, sued over an unrelated matter at the workplace last year.",
+    }
+    data.update(values)
+    return data
+
+
+class TestRowKind(unittest.TestCase):
+
+    def test_no_summary_is_thin_whatever_the_labels_say(self):
+        self.assertEqual(row_kind(row(Summary=" ", Claims="Class Action Claim")), "thin")
+
+    def test_class_paga_and_collective_cases_are_group_wide(self):
+        self.assertEqual(row_kind(row(Claims="Class Action Claim; Wage and Hour Claims")), "group_wide")
+        self.assertEqual(row_kind(row(Claims="Private Attorneys General Act (PAGA)")), "group_wide")
+        self.assertEqual(row_kind(row(Summary="A collective action over unpaid overtime for drivers.")), "group_wide")
+
+    def test_commission_bonus_and_equity_are_complex_compensation(self):
+        for words in ("unpaid commissions", "a withheld bonus", "stock options", "deferred compensation"):
+            with self.subTest(words=words):
+                self.assertEqual(row_kind(row(Claims="Wage and Hour Claims",
+                                              Summary=f"A former manager alleges {words} were not paid.")),
+                                 "complex_compensation")
+
+    def test_wage_claim_of_one_person_is_individual_wage(self):
+        self.assertEqual(row_kind(row(Claims="Wage and Hour Claims; Employment Claims",
+                                      Summary="A cook was fired and not paid overtime.")), "individual_wage")
+
+    def test_firing_without_a_wage_claim_is_termination(self):
+        self.assertEqual(row_kind(row(Summary="The company terminated her after she complained.")), "termination")
+        self.assertEqual(row_kind(row(**{"Case Type": "Employment - Wrongful Termination"})), "termination")
+
+    def test_everything_else_is_other(self):
+        self.assertEqual(row_kind(row()), "other")
+
+
+class TestPickSample(unittest.TestCase):
+
+    def rows(self) -> list[dict]:
+        rows = []
+        for number in range(40):
+            changes = [
+                {"Summary": ""},
+                {"Claims": "Class Action Claim"},
+                {"Summary": f"Manager {number} alleges unpaid commissions."},
+                {"Claims": "Wage and Hour Claims"},
+            ][number % 4]
+            rows.append(row(number, **changes))
+        return rows
+
+    def test_each_kind_gives_the_same_number_of_rows(self):
+        picked = pick_sample(self.rows(), per_kind=3, seed=1)
+
+        self.assertEqual(kind_counts(picked), {"thin": 3, "group_wide": 3, "complex_compensation": 3,
+                                               "individual_wage": 3, "termination": 0, "other": 0})
+        self.assertEqual(list(kind_counts(picked)), list(KINDS))
+
+    def test_order_of_the_sheet_does_not_change_the_sample_and_the_seed_does(self):
+        rows = self.rows()
+        first = [item["Radar Link"] for item in pick_sample(rows, 3, 1)]
+
+        self.assertEqual(first, [item["Radar Link"] for item in pick_sample(rows[::-1], 3, 1)])
+        self.assertNotEqual(first, [item["Radar Link"] for item in pick_sample(rows, 3, 2)])
+
+    def test_same_link_or_same_summary_is_taken_once(self):
+        rows = [row(1), row(1), row(2, Summary=row(1)["Summary"])]
+
+        self.assertEqual(len(pick_sample(rows, 5, 1)), 1)
+        self.assertEqual(len(pick_sample([row(1, Summary=""), row(1, Summary="")], 5, 1)), 1)
+
+    def test_rows_without_a_summary_are_not_taken_for_copies_of_each_other(self):
+        self.assertEqual(len(pick_sample([row(1, Summary=""), row(2, Summary="")], 5, 1)), 2)
+
+    def test_row_without_a_radar_link_is_left_out(self):
+        self.assertEqual(pick_sample([row(1, **{"Radar Link": " "})], 5, 1), [])
+
+
+if __name__ == "__main__":
+    unittest.main()

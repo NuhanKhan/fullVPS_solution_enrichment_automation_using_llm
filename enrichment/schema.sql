@@ -76,6 +76,30 @@ CREATE TABLE IF NOT EXISTS reading_lookups (
     PRIMARY KEY (url, first_name, last_name)
 );
 
+-- One screening result per category and radar link. A rerun with a changed prompt updates the row.
+-- status is ok, or held when the answer was paid for but malformed: raw_reply then keeps it for a
+-- person to read. input_row holds only the fields that were sent, the row number and the PDF link.
+CREATE TABLE IF NOT EXISTS screenings (
+    category text NOT NULL,
+    radar_link text NOT NULL,
+    version text NOT NULL,
+    status text NOT NULL CHECK (status IN ('ok', 'held')),
+    kind text,
+    input_row jsonb NOT NULL,
+    result jsonb,
+    flags jsonb NOT NULL DEFAULT '[]',
+    raw_reply text,
+    error text,
+    cost numeric,
+    provider text,
+    tokens_in int,
+    tokens_out int,
+    tokens_reasoning int,
+    seconds numeric,
+    created_at timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (category, radar_link)
+);
+
 -- The pairs a check-unjudged run chose, stored before the first paid call. A stopped check
 -- continues with the same pairs even when the answer key grows meanwhile. The primary key is
 -- (url, expert, version), so one Jev version has one set of pairs.

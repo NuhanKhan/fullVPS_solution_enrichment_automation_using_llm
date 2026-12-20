@@ -43,13 +43,14 @@ MARKER = "ZzPrivateMarkerZz"
 OUTPUT_DIR = "output"
 
 DROP_TABLES = (
-    "DROP TABLE IF EXISTS spending_reservations, spending_limits, "
+    "DROP TABLE IF EXISTS screenings, spending_reservations, spending_limits, "
     "tool_costs, job_steps, jobs, runs, reading_lookups, readings, "
     "match_checks, matches, ocr_texts, extracts, smartlead_emails, smartlead_leads, "
     "smartlead_progress, smartlead_campaigns, smartlead_categories CASCADE"
 )
 
-SAVED_ANSWER_TABLES = ("extracts", "ocr_texts", "readings", "reading_lookups", "matches", "match_checks")
+SAVED_ANSWER_TABLES = ("extracts", "ocr_texts", "readings", "reading_lookups", "matches", "match_checks",
+                       "screenings")
 
 SEARCHED_TABLES = SAVED_ANSWER_TABLES + ("jobs",)
 
@@ -141,6 +142,14 @@ class RetentionTestCase(unittest.TestCase):
                  "no firm to compare", created_at),
             )
 
+    def add_screening(self, url: str, created_at: datetime) -> None:
+        with self.pool.connection() as conn:
+            conn.execute(
+                "INSERT INTO screenings (category, radar_link, version, status, input_row, raw_reply, created_at) "
+                "VALUES ('category', %s, 'v1', 'held', %s, 'raw', %s)",
+                (url, Jsonb({"Case Name": "a case"}), created_at),
+            )
+
     def add_match(self, url: str, created_at: datetime, version: str = "v1") -> None:
         with self.pool.connection() as conn:
             conn.execute(
@@ -164,6 +173,7 @@ class RetentionTestCase(unittest.TestCase):
         self.add_reading(f"https://example.test/reading_{tag}.pdf", created_at)
         self.add_reading_lookup(f"https://example.test/lookup_{tag}.pdf", created_at)
         self.add_match(f"https://example.test/match_{tag}.pdf", created_at)
+        self.add_screening(f"https://example.test/screening_{tag}", created_at)
         self.add_check(f"https://example.test/check_{tag}.pdf", created_at)
 
     def table_count(self, table: str) -> int:
@@ -622,7 +632,7 @@ class TestPurgeDryRunWholeDatabase(RetentionTestCase):
 
     ALL_TABLES = (
         "extracts", "ocr_texts", "readings", "reading_lookups", "matches", "match_checks",
-        "runs", "jobs", "job_steps", "tool_costs",
+        "screenings", "runs", "jobs", "job_steps", "tool_costs",
     )
 
     def table_snapshot(self) -> dict:
@@ -812,6 +822,9 @@ class TestPurgeLeavesNothingPersonal(RetentionTestCase):
         self.add_reading_lookup("https://example.test/marked-lookup.pdf", old)
         with self.pool.connection() as conn:
             conn.execute("UPDATE reading_lookups SET search_query = %s, email = %s", (MARKER, MARKER))
+        self.add_screening("https://example.test/marked-screening", old)
+        with self.pool.connection() as conn:
+            conn.execute("UPDATE screenings SET input_row = %s, raw_reply = %s", (Jsonb({"a": MARKER}), MARKER))
         self.add_match("https://example.test/marked-match.pdf", old)
         with self.pool.connection() as conn:
             conn.execute("UPDATE matches SET matches = %s, dropped = %s, raw = %s",

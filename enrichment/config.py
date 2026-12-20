@@ -87,6 +87,15 @@ READER_MODEL = EXTRACT_MODEL
 READER_MAX_TOKENS = 16000
 READER_SUMMARY_MIN_CHARS = 200
 ESTIMATED_COST_PER_READING = 0.0035
+# Screening: which kinds of experts are worth looking for, from the sheet's own row and no PDF.
+# One shared prompt, one guidance file per category beside it, one result per category and radar link.
+SCREENING_DIR = "prompts/screening"
+SPECIALTY_GROUPS_PATH = "prompts/screening/specialty_groups.json"
+SCREENING_MODEL = EXTRACT_MODEL
+SCREENING_MAX_TOKENS = 16000  # reasoning counts; a limit of 8,000 cut off a third of the matchmaker's calls
+ESTIMATED_COST_PER_SCREENING = 0.003  # not measured yet
+SCREENING_CASE_TAB = "Screening pilot"
+SCREENING_SHORTLIST_TAB = "Specialty shortlist"
 EMAIL_LOOKUP_MODEL = "perplexity/sonar"
 # The matchmaker reads one summary and ranks the experts. It uses the same allowed providers as
 # the expert prompts, one attempt, and a small output limit because it returns a short list.

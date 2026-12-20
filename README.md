@@ -598,6 +598,25 @@ Age counts from when an entry was last written or used by a run, so a complaint 
 
 `uv run python match_tool.py compare-summaries --per-expert 10 --seed 1` is free. It takes the cases Jev answered on both summaries, prints the two reports under each other at the same thresholds, how often the two put a judged pair in the same band, and how the reading's attorney list compares with the saved answer's: the same set of emails, the reading has fewer or more, one side has none, and the same for the number of attorneys. Nothing is called and no email, name or firm is printed.
 
+## Finding out which experts to look for
+
+`screen_tool.py` screens a category sheet before any expert is chosen: which kinds of experts are worth looking for, what they would be asked, and which cases support that. It reads the sheet's own columns only. No PDF is opened, no expert is matched, nothing is looked up or sent.
+
+```
+uv run python screen_tool.py run --link "<sheet link>" --category employment_wages --dry-run
+uv run python screen_tool.py run --link "<sheet link>" --category employment_wages --max-cost 1.00 --workers 5
+uv run python screen_tool.py export --link "<sheet link>" --category employment_wages
+```
+
+- **Prompts:** `prompts/screening/system.txt` is shared by every category, and `prompts/screening/<category>.txt` is added after it. A new category is a new file.
+- **The pilot:** `--per-kind` rows (default 16) of each of six kinds: no summary, group-wide, complex compensation, one person's wage claim, termination, other. The choice comes from `--seed` and the Radar Link, so the same command picks the same rows.
+- **Results** are stored in `screenings`, one per category and Radar Link. A row that this prompt already answered costs nothing; after a prompt change the same result is updated. An answer that is malformed is stored as held, with its raw text, and is not paid for again. A call that failed is not stored, so the next run asks it again.
+- **Checks:** the case name and link always come from the sheet. A PRIORITY without an expert, a disputed question, a supporting fact, a record or any stakes is held. `flags` marks what a person should look at, such as an amount that is not in the summary.
+- **Export** writes `Screening pilot` (every case, PRIORITY first) and `Specialty shortlist` (PRIORITY cases only, each counted once per specialty) to the same sheet, and both as CSV files in `output/`. The input tab is never written. A tab that already holds data is refused unless `--replace` is given.
+- `prompts/screening/specialty_groups.json` lists the names that mean one specialty. The first group with a matching word wins, and a name no group knows stays as it is.
+
+The monthly spending stop applies. `--max-cost` counts the calls in flight too.
+
 ## Changing a prompt
 
 Every cached answer remembers which version of the prompt wrote it (a short fingerprint like `9f3bd9581a55`, shown in the log and in `cache_tool.py stats`). Changing any word of the prompt gives a new fingerprint. Spacing and line breaks do not count.
@@ -683,6 +702,7 @@ The unit tests make no network calls and cost nothing.
 ```
 main.py                  command line options, logging, builds the API clients
 cache_tool.py            command line for cache stats and prune
+screen_tool.py           command line for finding out which experts to look for
 db_tool.py               command line for the PostgreSQL schema, retention purge and the Grafana reader role
 docker-compose.yml       local PostgreSQL on port 5433, Grafana behind the grafana profile
 enrichment/              the pipeline code, one job per file
@@ -704,6 +724,11 @@ enrichment/              the pipeline code, one job per file
   cache_maintenance.py   cache stats and age based pruning
   db.py                  PostgreSQL pool, schema apply, table list
   retention.py           delete texts and answers after 90 days, keep the counts and costs
+  screening.py           one sheet row -> the screening request; the reply -> a checked result
+  screening_sample.py    the mixed pilot
+  screening_run.py       worker threads and cost limits for screening
+  screening_store.py     screening results in PostgreSQL
+  screening_report.py    the case table and the shortlist of specialties
   steps.py               one job_steps row per finished step, never fails a row
   grafana_reader.py      the read-only grafana_reader role and the three views it may read
   schema.sql             the tables, including job_steps, and the views for Grafana

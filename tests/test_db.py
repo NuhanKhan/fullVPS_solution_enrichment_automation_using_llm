@@ -16,7 +16,7 @@ BAD_DB_URL = "postgresql://nobody:nothing@127.0.0.1:1/nothing"  # port 1 is neve
 BAD_DB_TIMEOUT = 1  # seconds to wait before the pool gives up
 
 DROP_TABLES = (
-    "DROP TABLE IF EXISTS expert_contacts, hubspot_experts, spending_reservations, spending_limits, smartlead_emails, smartlead_leads, smartlead_progress, "
+    "DROP TABLE IF EXISTS screenings, expert_contacts, hubspot_experts, spending_reservations, spending_limits, smartlead_emails, smartlead_leads, smartlead_progress, "
     "smartlead_campaigns, smartlead_categories, reading_lookups, readings, match_checks, matches, "
     "job_steps, jobs, runs, ocr_texts, extracts CASCADE"
 )
@@ -25,7 +25,7 @@ SCHEMA_TABLES = {
     "extracts", "hubspot_experts", "expert_contacts", "ocr_texts", "matches", "match_checks", "reading_lookups", "readings", "runs",
     "jobs", "job_steps", "smartlead_campaigns", "smartlead_categories", "smartlead_leads",
     "smartlead_emails", "smartlead_progress", "tool_costs", "spending_limits",
-    "spending_reservations",
+    "spending_reservations", "screenings",
 }
 
 INSERT_STEP_SQL = (
@@ -259,6 +259,17 @@ class TestApplySchema(unittest.TestCase):
             "created_at",
         ])
 
+    def test_screenings_has_exactly_the_planned_columns(self):
+        apply_schema(self.pool)
+
+        columns = column_names(self.pool, "screenings")
+
+        self.assertEqual(columns, [
+            "category", "radar_link", "version", "status", "kind", "input_row", "result", "flags",
+            "raw_reply", "error", "cost", "provider", "tokens_in", "tokens_out", "tokens_reasoning",
+            "seconds", "created_at",
+        ])
+
     def test_apply_schema_then_list_tables_names_the_planned_tables(self):
         apply_schema(self.pool)
 
@@ -268,7 +279,7 @@ class TestApplySchema(unittest.TestCase):
         self.assertEqual(tables, [
             "expert_contacts", "extracts", "hubspot_experts", "job_steps", "jobs",
             "match_checks", "matches", "ocr_texts",
-            "reading_lookups", "readings", "runs", "smartlead_campaigns", "smartlead_categories",
+            "reading_lookups", "readings", "runs", "screenings", "smartlead_campaigns", "smartlead_categories",
             "smartlead_emails", "smartlead_leads", "smartlead_progress", "spending_limits",
             "spending_reservations", "tool_costs",
         ])
