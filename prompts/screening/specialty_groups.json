@@ -9,5 +9,6 @@
   {"group": "Psychiatrist or psychologist", "words": ["psychiatr", "psycholog"]},
   {"group": "Toxicologist", "words": ["toxicolog"]},
   {"group": "Industrial hygienist", "words": ["industrial hygien", "exposure scien"]},
+  {"group": "Physiatrist (physical medicine and rehabilitation)", "words": ["physiatr", "physical medicine"]},
   {"group": "Occupational medicine physician", "words": ["occupational medicine", "occupational and environmental medicine"]}
 ]

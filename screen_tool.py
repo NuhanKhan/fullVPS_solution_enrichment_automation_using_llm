@@ -33,7 +33,7 @@ from enrichment.screening_run import (
     plan_screening,
     run_screening,
 )
-from enrichment.screening_sample import kind_counts, pick_sample
+from enrichment.screening_sample import KINDS, kind_counts, pick_sample
 from enrichment.screening_store import load_screenings
 from enrichment.sheet_link import parse_sheet_link, pick_input_tab
 from enrichment.sheets import (
@@ -56,12 +56,21 @@ def dollars(text: str) -> float:
     return value
 
 
+def kind_list(text: str) -> tuple:
+    kinds = tuple(part.strip() for part in text.split(","))
+    for kind in kinds:
+        if kind not in KINDS:
+            raise argparse.ArgumentTypeError(f"{kind!r} is not one of {', '.join(KINDS)}")
+    return kinds
+
+
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Screen sheet rows for kinds of experts worth looking for.")
     commands = parser.add_subparsers(dest="command", required=True)
 
     run = commands.add_parser("run", help="screen a mixed pilot of rows")
-    run.add_argument("--per-kind", type=int, default=16, help="rows of each of the six kinds")
+    run.add_argument("--per-kind", type=int, default=16, help="rows of each kind")
+    run.add_argument("--kinds", type=kind_list, default=KINDS, help="only these kinds, comma separated")
     run.add_argument("--seed", type=int, default=1)
     run.add_argument("--max-cost", type=dollars, default=None)
     run.add_argument("--workers", type=int, default=5)
@@ -122,7 +131,7 @@ def run_command(args: argparse.Namespace) -> int:
     if error:
         return failed(error)
 
-    sample = pick_sample(rows, args.per_kind, args.seed)
+    sample = pick_sample(rows, args.per_kind, args.seed, args.kinds)
     logging.info(f"{len(rows)} rows in the tab, {len(sample)} in the pilot: {kind_counts(sample)}")
 
     pool = get_db_pool()

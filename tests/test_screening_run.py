@@ -54,6 +54,15 @@ class TestLoadPrompts(unittest.TestCase):
         self.assertIn("reject-first approach", prompts["category"])
         self.assertTrue(prompts["version"])
 
+    def test_every_shipped_category_has_its_own_version(self):
+        versions = set()
+        for category in ("employment_wages", "construction_property"):
+            prompts, error = load_screening_prompts(category)
+            self.assertIsNone(error)
+            versions.add(prompts["version"])
+
+        self.assertEqual(len(versions), 2)
+
     def test_unknown_category_is_an_error_that_names_it(self):
         for category in ("nothing", "system", "../reader"):
             with self.subTest(category=category):

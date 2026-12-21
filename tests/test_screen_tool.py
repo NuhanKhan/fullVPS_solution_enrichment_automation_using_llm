@@ -3,6 +3,7 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import screen_tool
+from enrichment.screening_sample import KINDS
 
 LINK = "https://docs.google.com/spreadsheets/d/sheet-1/edit"
 HEADER = ["Radar Link", "Complaint Link", "Case Name", "Case Type", "Summary", "Claims",
@@ -28,6 +29,12 @@ class TestArgs(unittest.TestCase):
         for value in ("0", "-1", "nan", "inf"):
             with self.subTest(value=value), patch("sys.stderr"), self.assertRaises(SystemExit):
                 args("run", "--link", LINK, "--category", "employment_wages", "--max-cost", value)
+
+
+    def test_unknown_or_empty_kind_is_refused(self):
+        for value in ("termination,nothing", "", ","):
+            with self.subTest(value=value), patch("sys.stderr"), self.assertRaises(SystemExit):
+                args("run", "--link", LINK, "--category", "employment_wages", "--dry-run", "--kinds", value)
 
 
 class TestRunCommand(unittest.TestCase):
@@ -69,7 +76,13 @@ class TestRunCommand(unittest.TestCase):
         with patch.object(screen_tool, "pick_sample", return_value=[]) as pick:
             self.run_command("--max-cost", "0.5", "--seed", "9")
 
-        self.assertEqual(pick.call_args.args[1:], (2, 9))
+        self.assertEqual(pick.call_args.args[1:], (2, 9, KINDS))
+
+    def test_named_kinds_reach_the_sample(self):
+        with patch.object(screen_tool, "pick_sample", return_value=[]) as pick:
+            self.run_command("--max-cost", "0.5", "--kinds", "termination, other")
+
+        self.assertEqual(pick.call_args.args[3], ("termination", "other"))
 
     def test_month_stop_prevents_a_paid_run(self):
         self.assertEqual(self.run_command("--max-cost", "0.5", month_error="budget: stop"), 1)

@@ -36,8 +36,8 @@ def sample_order(seed: int, link: str) -> str:
     return hashlib.sha256(f"{seed}{link}".encode()).hexdigest()
 
 
-def pick_sample(rows: list[dict], per_kind: int, seed: int) -> list[dict]:
-    """Up to per_kind rows of every kind in a seeded order, each with its kind added.
+def pick_sample(rows: list[dict], per_kind: int, seed: int, kinds: tuple = KINDS) -> list[dict]:
+    """Up to per_kind rows of each named kind in a seeded order, each with its kind added.
 
     The order comes from the link, so it does not depend on the sheet's order. The same filing
     under several links (an identical summary) is taken once.
@@ -56,7 +56,7 @@ def pick_sample(rows: list[dict], per_kind: int, seed: int) -> list[dict]:
     for _digest, link, row in ordered:
         kind = row_kind(row)
         summary = " ".join(str(row.get("Summary") or "").split())
-        if len(picked[kind]) >= per_kind or link in links or (summary and summary in summaries):
+        if kind not in kinds or len(picked[kind]) >= per_kind or link in links or (summary and summary in summaries):
             continue
         links.add(link)
         summaries.add(summary)

@@ -1,0 +1,11 @@
+Identify the system, work activity, or project control at issue. Match the
+engineer to the physical system: structural, building envelope, geotechnical,
+civil/drainage, mechanical, electrical, or plumbing. Consider a scheduling
+expert for disputed delay or sequencing, an estimator for repair or completion
+costs, or a safety specialist for the specific activity or premises condition.
+
+Look for a defined defect, incident, milestone, or repair scope with material
+injury, cost, or schedule impact. Check drawings, specifications, inspections,
+job logs, schedules, change orders, or bids. Reject routine payment, contract,
+and landlord-tenant disputes without a technical issue. Recommend both a
+safety expert and an engineer only if each answers a different question.

@@ -65,6 +65,19 @@ class TestPickSample(unittest.TestCase):
                                                "individual_wage": 3, "termination": 0, "other": 0})
         self.assertEqual(list(kind_counts(picked)), list(KINDS))
 
+    def test_only_the_named_kinds_are_picked(self):
+        picked = pick_sample(self.rows(), per_kind=3, seed=1, kinds=("thin", "individual_wage"))
+
+        self.assertEqual({kind: count for kind, count in kind_counts(picked).items() if count},
+                         {"thin": 3, "individual_wage": 3})
+
+    def test_a_larger_sample_of_fewer_kinds_keeps_the_rows_of_the_smaller_one(self):
+        small = pick_sample(self.rows(), 3, 1)
+        large = pick_sample(self.rows(), 8, 1, kinds=("group_wide",))
+
+        self.assertEqual([item["Radar Link"] for item in small if item["kind"] == "group_wide"],
+                         [item["Radar Link"] for item in large[:3]])
+
     def test_order_of_the_sheet_does_not_change_the_sample_and_the_seed_does(self):
         rows = self.rows()
         first = [item["Radar Link"] for item in pick_sample(rows, 3, 1)]
