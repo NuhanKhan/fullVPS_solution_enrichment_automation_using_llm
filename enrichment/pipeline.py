@@ -60,6 +60,7 @@ from enrichment.job_queue import (
 from enrichment.lookup_rules import load_lookup_rules, rule_for_expert
 from enrichment.oneliner_fallback import (
     FALLBACK_WARNING,
+    is_unusable_one_liner,
     load_fallbacks,
     resolve_one_liner,
     rules_for_expert,
@@ -243,6 +244,20 @@ def row_warned(output_rows: list[dict]) -> bool:
 
 def correct_extract(extract: dict, row_index: int, rules: dict) -> dict:
     """Apply n8n's post-processing to a fresh extract: a usable one-liner and shared firm contacts."""
+
+    if rules.get("document_only"):
+        # Keep contacts as extracted. Never infer a common firm or invent outreach.
+        eligible = (
+            extract.get("expert_fit") in ("strong_fit", "possible_fit")
+            and (extract.get("case_name_short") or "").strip()
+            and extract["attorneys"]
+        )
+        if not eligible:
+            return {**extract, "outreach_one_liner": None, "extract_warning": None}
+        if is_unusable_one_liner(extract.get("outreach_one_liner")):
+            warning = extract.get("extract_warning") or "outreach_one_liner is unusable"
+            return {**extract, "outreach_one_liner": None, "extract_warning": warning}
+        return extract
 
     one_liner, used_fallback = resolve_one_liner(extract, row_index, rules)
     warning = extract.get("extract_warning")

@@ -1,4 +1,20 @@
 {
+  "giulio_zuccoli_neuroradiology": {
+    "specialty": "Pediatric and adult neuroradiology, neurological injury patterns and disputed imaging interpretation",
+    "group": "medical",
+    "accepts": [
+      "neonatal hypoxic-ischemic brain injury",
+      "traumatic brain injury or intracranial bleeding with imaging-based causation questions",
+      "missed or delayed reporting of neurological findings on imaging",
+      "stroke, metabolic disease or other neurological imaging questions"
+    ],
+    "rejects": [
+      "generic head impact or transient headache alone",
+      "treatment decisions without a separate neurological imaging issue",
+      "routine orthopedic imaging"
+    ],
+    "draft": true
+  },
   "al_vangura_motor_vehicle": {
     "specialty": "Motor vehicle crash biomechanics, injury causation, occupant kinematics and mechanical failure analysis",
     "group": "transportation",
