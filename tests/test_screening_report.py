@@ -1,4 +1,6 @@
 import json
+import os
+import tempfile
 import unittest
 
 from enrichment.config import SPECIALTY_GROUPS_PATH
@@ -62,17 +64,31 @@ class TestSpecialtyGroup(unittest.TestCase):
         self.assertEqual(specialty_group("Payroll economist", GROUPS), "Wage-and-hour damages analyst")
 
     def test_shipped_groups_load_and_split_the_specialties_the_prompt_names(self):
-        groups, error = load_groups(SPECIALTY_GROUPS_PATH)
+        groups, error = load_groups(SPECIALTY_GROUPS_PATH, "employment_wages")
 
         self.assertIsNone(error)
         names = ("payroll analyst", "labor economist", "vocational expert", "labor statistician",
                  "forensic accountant", "business valuation expert")
         self.assertEqual(len({specialty_group(name, groups) for name in names}), len(names))
         with open(SPECIALTY_GROUPS_PATH, encoding="utf-8") as f:
-            self.assertEqual(json.load(f), groups)
+            self.assertEqual(json.load(f)["employment_wages"], groups)
+
+    def test_groups_of_one_category_never_rename_another_categorys_specialties(self):
+        groups, error = load_groups(SPECIALTY_GROUPS_PATH, "ip_digital_evidence")
+
+        self.assertIsNone(error)
+        self.assertEqual(specialty_group("IP damages economist", groups), "IP damages economist")
+
+    def test_category_without_groups_has_none(self):
+        path = os.path.join(self.enterContext(tempfile.TemporaryDirectory()), "groups.json")
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump({"employment_wages": [{"group": "Payroll", "words": ["payroll"]}]}, f)
+
+        self.assertEqual(load_groups(path, "consumer_claims"), ([], None))
+        self.assertEqual(load_groups(path, "employment_wages"), ([{"group": "Payroll", "words": ["payroll"]}], None))
 
     def test_missing_groups_file_is_an_error(self):
-        groups, error = load_groups("prompts/screening/none.json")
+        groups, error = load_groups("prompts/screening/none.json", "employment_wages")
 
         self.assertIsNone(groups)
         self.assertTrue(error.startswith("read: "))
@@ -90,7 +106,7 @@ class TestCaseRows(unittest.TestCase):
         self.assertEqual(list(row), CASE_COLUMNS)
         self.assertEqual(row["decision"], "PRIORITY")
         self.assertEqual(row["sheet_row"], 4)
-        self.assertEqual(row["pilot_kind"], "group_wide")
+        self.assertEqual(row["sample_kind"], "group_wide")
         self.assertEqual(row["primary_specialty"], "Economist")
         self.assertEqual(row["primary_question"], "Q1")
         self.assertEqual(row["secondary_specialty"], "Vocational")
@@ -135,7 +151,7 @@ class TestShortlist(unittest.TestCase):
         self.assertEqual(len(rows), 1)
         self.assertEqual(list(rows[0]), SHORTLIST_COLUMNS)
         self.assertEqual(rows[0]["specialty"], "Wage-and-hour damages analyst")
-        self.assertEqual(rows[0]["pilot_priority_cases"], 2)
+        self.assertEqual(rows[0]["priority_cases"], 2)
         self.assertEqual(rows[0]["as_primary"], 2)
         self.assertEqual(rows[0]["as_secondary"], 1)
         self.assertEqual(rows[0]["pattern"], "recurring")
@@ -147,7 +163,7 @@ class TestShortlist(unittest.TestCase):
 
         rows = shortlist_rows(items, GROUPS)
 
-        self.assertEqual([(row["specialty"], row["pilot_priority_cases"], row["pattern"]) for row in rows],
+        self.assertEqual([(row["specialty"], row["priority_cases"], row["pattern"]) for row in rows],
                          [("Wage-and-hour damages analyst", 2, "recurring"), ("Labor economist", 1, "one-off")])
         self.assertEqual(rows[1]["questions"], "Q2")
 

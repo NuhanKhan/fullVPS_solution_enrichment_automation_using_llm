@@ -10,7 +10,7 @@ DECISION_ORDER = ("PRIORITY", "REVIEW", HELD, "SKIP")
 MAX_EXAMPLES = 3
 
 CASE_COLUMNS = [
-    "decision", "case_name", "radar_link", "complaint_link", "sheet_row", "pilot_kind",
+    "decision", "case_name", "radar_link", "complaint_link", "sheet_row", "sample_kind",
     "primary_specialty", "primary_experience", "primary_question",
     "secondary_specialty", "secondary_experience", "secondary_question",
     "disputed_question", "supporting_case_fact", "documented_amount_usd", "amount_basis",
@@ -18,17 +18,21 @@ CASE_COLUMNS = [
     "case_type", "claims", "industry", "summary",
 ]
 SHORTLIST_COLUMNS = [
-    "specialty", "pilot_priority_cases", "pattern", "as_primary", "as_secondary",
+    "specialty", "priority_cases", "pattern", "as_primary", "as_secondary",
     "questions", "strongest_stakes", "example_cases", "names_used",
 ]
 
 
-def load_groups(path: str) -> tuple[list[dict] | None, str | None]:
-    """The names that mean one specialty: [{"group": str, "words": [str]}], the first match wins."""
+def load_groups(path: str, category: str) -> tuple[list[dict] | None, str | None]:
+    """One category's names that mean one specialty: [{"group": str, "words": [str]}], the first match wins.
+
+    The file holds a list per category, because a word that means one specialty in one category
+    means another elsewhere. A category with no list has no groups.
+    """
 
     try:
         with open(path, encoding="utf-8") as f:
-            return json.load(f), None
+            return json.load(f).get(category, []), None
     except (OSError, json.JSONDecodeError) as e:
         return None, f"read: {path}: {e}"
 
@@ -76,7 +80,7 @@ def case_rows(entries: list[dict]) -> list[dict]:
             "radar_link": entry["radar_link"],
             "complaint_link": source.get(COMPLAINT_LINK_COLUMN),
             "sheet_row": source.get("row_index"),
-            "pilot_kind": entry["kind"],
+            "sample_kind": entry["kind"],
             "primary_specialty": primary.get("specialty"),
             "primary_experience": primary.get("relevant_experience"),
             "primary_question": primary.get("question_to_evaluate"),
@@ -149,7 +153,7 @@ def shortlist_rows(entries: list[dict], groups: list[dict]) -> list[dict]:
         examples = [f"{result['case_name']}: {result['radar_link']}" for result in cases[:MAX_EXAMPLES]]
         rows.append({
             "specialty": found["name"],
-            "pilot_priority_cases": len(cases),
+            "priority_cases": len(cases),
             "pattern": "recurring" if len(cases) > 1 else "one-off",
             "as_primary": len(found["primary"]),
             "as_secondary": len(found["secondary"]),
@@ -158,5 +162,5 @@ def shortlist_rows(entries: list[dict], groups: list[dict]) -> list[dict]:
             "example_cases": "\n".join(examples),
             "names_used": "; ".join(found["names"]),
         })
-    rows.sort(key=lambda row: (-row["pilot_priority_cases"], row["specialty"]))
+    rows.sort(key=lambda row: (-row["priority_cases"], row["specialty"]))
     return rows

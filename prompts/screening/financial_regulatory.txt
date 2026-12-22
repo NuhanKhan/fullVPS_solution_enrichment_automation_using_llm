@@ -1,0 +1,10 @@
+Identify the transaction, accounting treatment, market event, or control in
+dispute. Consider a forensic accountant for fund tracing or reconstruction;
+a securities economist or instrument-specific specialist for pricing, trading
+impact, or investment loss; or an experienced practitioner for the design
+or operation of a specific control.
+
+Look for a material transaction, portfolio, reporting discrepancy, or loss.
+Check ledgers, statements, trade data, or control records. Reject routine
+collections, ordinary nonpayment, and regulatory citations without a specific
+accounting, market, or operational question.

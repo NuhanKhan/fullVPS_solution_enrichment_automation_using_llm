@@ -1,6 +1,12 @@
 import unittest
 
-from enrichment.screening_sample import KINDS, kind_counts, pick_sample, row_kind
+from enrichment.screening_sample import (
+    KINDS,
+    all_rows,
+    kind_counts,
+    pick_sample,
+    row_kind,
+)
 
 
 def row(number: int = 1, **values) -> dict:
@@ -100,3 +106,19 @@ class TestPickSample(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestAllRows(unittest.TestCase):
+
+    def test_every_row_with_a_link_is_taken_once_in_sheet_order_without_a_kind(self):
+        same = "One employer's overtime suit, filed again under another link by the same firm."
+        rows = [row(3, Summary=same), row(1, Summary=same), row(2), row(3, Summary="later copy"),
+                row(4, **{"Radar Link": "  "}), row(5, Summary="")]
+
+        taken = all_rows(rows)
+
+        self.assertEqual([(item["Radar Link"], item["kind"]) for item in taken],
+                         [("https://radar.example.com/3", None), ("https://radar.example.com/1", None),
+                          ("https://radar.example.com/2", None), ("https://radar.example.com/5", None)])
+        self.assertEqual(taken[0]["Summary"], same)
+        self.assertNotIn("kind", rows[0])

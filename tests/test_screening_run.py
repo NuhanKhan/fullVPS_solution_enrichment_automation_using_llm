@@ -8,13 +8,16 @@ from psycopg_pool import ConnectionPool
 
 from enrichment.config import (
     ESTIMATED_COST_PER_SCREENING,
+    ESTIMATED_COST_PER_THIN_SCREENING,
     EXTRACT_PROVIDER,
     EXTRACT_PROVIDER_NAMES,
+    SCREENING_CATEGORIES,
     SCREENING_MAX_TOKENS,
     SCREENING_MODEL,
 )
 from enrichment.db import apply_schema
 from enrichment.screening_run import (
+    category_for_title,
     load_screening_prompts,
     plan_screening,
     run_screening,
@@ -56,12 +59,22 @@ class TestLoadPrompts(unittest.TestCase):
 
     def test_every_shipped_category_has_its_own_version(self):
         versions = set()
-        for category in ("employment_wages", "construction_property"):
+        for category in SCREENING_CATEGORIES.values():
             prompts, error = load_screening_prompts(category)
-            self.assertIsNone(error)
+            self.assertIsNone(error, category)
             versions.add(prompts["version"])
 
-        self.assertEqual(len(versions), 2)
+        self.assertEqual(len(versions), 9)
+
+    def test_each_category_of_the_job_board_names_its_own_prompt(self):
+        self.assertEqual(category_for_title("EWG - IP and Digital Evidence - Combined - 2025-12-19 to 2026-12-18"),
+                         ("ip_digital_evidence", None))
+        self.assertEqual(category_for_title("EWG - Commercial and Professional Liability"),
+                         ("commercial_professional_liability", None))
+        self.assertEqual(category_for_title("EWG - Employment and Wages - Combined"), ("employment_wages", None))
+        category, error = category_for_title("EWG - Gardening")
+        self.assertIsNone(category)
+        self.assertIn("Gardening", error)
 
     def test_unknown_category_is_an_error_that_names_it(self):
         for category in ("nothing", "system", "../reader"):
@@ -251,6 +264,17 @@ class TestRunScreening(unittest.TestCase):
         self.assertEqual(len(self.stored()), 30)
         self.assertFalse(stats["stopped_early"])
 
+    def test_progress_is_logged_every_so_many_rows(self):
+        rows = [row(number) for number in range(2, 7)]
+        with patch("enrichment.screening_run.SCREENING_PROGRESS_EVERY", 2), self.assertLogs(level="INFO") as logs:
+            self.run_rows(rows)
+
+        progress = [line for line in logs.output if "screened" in line]
+        self.assertEqual(len(progress), 2)
+        self.assertIn("screened 2 of 5", progress[0])
+        self.assertIn("screened 4 of 5", progress[1])
+        self.assertIn("$0.0080", progress[1])
+
     def test_plan_counts_without_calling_or_writing(self):
         self.run_rows([row(2)])
         before = self.sql("SELECT count(*) FROM tool_costs")
@@ -262,6 +286,15 @@ class TestRunScreening(unittest.TestCase):
         self.assertAlmostEqual(plan["estimate"], 2 * ESTIMATED_COST_PER_SCREENING)
         self.assertEqual(self.sql("SELECT count(*) FROM tool_costs"), before)
         self.assertEqual(plan_screening(self.pool, "employment_wages", "v2", [row(2)])[0]["to_ask"], 1)
+
+    def test_plan_prices_a_row_without_a_summary_lower(self):
+        thin = {**row(3), "Summary": "  "}
+
+        plan, error = plan_screening(self.pool, "employment_wages", "v1", [row(2), thin])
+
+        self.assertIsNone(error)
+        self.assertAlmostEqual(plan["estimate"], ESTIMATED_COST_PER_SCREENING + ESTIMATED_COST_PER_THIN_SCREENING)
+        self.assertLess(ESTIMATED_COST_PER_THIN_SCREENING, ESTIMATED_COST_PER_SCREENING)
 
 
 if __name__ == "__main__":

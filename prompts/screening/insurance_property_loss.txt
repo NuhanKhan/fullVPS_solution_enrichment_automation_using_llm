@@ -1,0 +1,10 @@
+Separate physical cause, repair scope, business interruption, and claims
+practices. Match the engineer or investigator to the damage mechanism.
+Consider a restoration estimator for disputed repair scope or cost, a forensic
+accountant for business interruption, or a claims practitioner for a specific
+disputed handling practice.
+
+Look for a defined event, damage mechanism, or material property or downtime
+exposure. Check inspections, photos, estimates, incident records, claim files,
+or financials. Reject routine payment or denial disputes that turn only on
+policy wording. Do not ask an expert to determine coverage.

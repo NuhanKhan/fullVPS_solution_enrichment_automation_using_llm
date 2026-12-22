@@ -73,3 +73,21 @@ def kind_counts(rows: list[dict]) -> dict:
     for row in rows:
         counts[row["kind"]] += 1
     return counts
+
+
+def all_rows(rows: list[dict]) -> list[dict]:
+    """Every row with a radar link, once per link, in sheet order, with no kind.
+
+    Unlike the sample, copies of one summary under several links are all kept: each link gets its
+    own result.
+    """
+
+    taken = []
+    links = set()
+    for row in rows:
+        link = str(row.get("Radar Link") or "").strip()
+        if not link or link in links:
+            continue
+        links.add(link)
+        taken.append({**row, "kind": None})
+    return taken

@@ -14,11 +14,14 @@ from enrichment.budget import MonthBudget
 from enrichment.config import (
     COMPLAINT_LINK_COLUMN,
     ESTIMATED_COST_PER_SCREENING,
+    ESTIMATED_COST_PER_THIN_SCREENING,
     EXTRACT_PROVIDER,
     EXTRACT_PROVIDER_NAMES,
+    SCREENING_CATEGORIES,
     SCREENING_DIR,
     SCREENING_MAX_TOKENS,
     SCREENING_MODEL,
+    SCREENING_PROGRESS_EVERY,
 )
 from enrichment.llm import chat, parse_json_response
 from enrichment.prompt_template import load_prompt
@@ -54,6 +57,23 @@ def load_screening_prompts(category: str) -> tuple[dict | None, str | None]:
     return {"system": system, "category": guidance, "version": version}, None
 
 
+def category_for_title(title: str) -> tuple[str | None, str | None]:
+    """The screening category a sheet or board label names, such as 'EWG - Consumer Claims - Combined'."""
+
+    for name, category in SCREENING_CATEGORIES.items():
+        if name.lower() in title.lower():
+            return category, None
+    return None, f"prompt: no screening category in {title!r}"
+
+
+def row_estimate(row: dict) -> float:
+    """A row without a summary is judged on its labels alone and costs far less."""
+
+    if str(row.get("Summary") or "").strip():
+        return ESTIMATED_COST_PER_SCREENING
+    return ESTIMATED_COST_PER_THIN_SCREENING
+
+
 def row_link(row: dict) -> str:
     return str(row["Radar Link"]).strip()
 
@@ -74,10 +94,9 @@ def plan_screening(pool: ConnectionPool, category: str, version: str,
     done, error = load_screened_links(pool, category, version)
     if error:
         return None, error
-    stored = sum(1 for row in rows if row_link(row) in done)
-    to_ask = len(rows) - stored
-    return {"rows": len(rows), "stored": stored, "to_ask": to_ask,
-            "estimate": to_ask * ESTIMATED_COST_PER_SCREENING}, None
+    waiting = [row for row in rows if row_link(row) not in done]
+    return {"rows": len(rows), "stored": len(rows) - len(waiting), "to_ask": len(waiting),
+            "estimate": sum(row_estimate(row) for row in waiting)}, None
 
 
 def screen_row(client: OpenAI, prompts: dict, row: dict) -> tuple[dict | None, float, str | None]:
@@ -190,6 +209,12 @@ def run_screening(pool: ConnectionPool, client: OpenAI, prompts: dict, category:
                     state["held"] += entry["status"] == "held"
                 else:
                     state["failures"] += 1
+                progress = None
+                if state["finished"] % SCREENING_PROGRESS_EVERY == 0:
+                    progress = (f"screened {state['finished']} of {len(waiting)}, {state['held']} held, "
+                                f"{state['failures']} failed, ${gate.total():.4f} so far")
+            if progress:
+                logging.info(progress)
             for text in problems:
                 logging.warning(f"row {row['row_index']}: {text}")
 

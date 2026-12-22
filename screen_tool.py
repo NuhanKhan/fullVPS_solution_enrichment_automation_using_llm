@@ -33,7 +33,7 @@ from enrichment.screening_run import (
     plan_screening,
     run_screening,
 )
-from enrichment.screening_sample import KINDS, kind_counts, pick_sample
+from enrichment.screening_sample import KINDS, all_rows, kind_counts, pick_sample
 from enrichment.screening_store import load_screenings
 from enrichment.sheet_link import parse_sheet_link, pick_input_tab
 from enrichment.sheets import (
@@ -47,6 +47,8 @@ from enrichment.sheets import (
     rows_to_dicts,
     write_table,
 )
+
+PER_KIND = 16
 
 
 def dollars(text: str) -> float:
@@ -68,9 +70,10 @@ def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Screen sheet rows for kinds of experts worth looking for.")
     commands = parser.add_subparsers(dest="command", required=True)
 
-    run = commands.add_parser("run", help="screen a mixed pilot of rows")
-    run.add_argument("--per-kind", type=int, default=16, help="rows of each kind")
-    run.add_argument("--kinds", type=kind_list, default=KINDS, help="only these kinds, comma separated")
+    run = commands.add_parser("run", help="screen a mixed pilot of rows, or every row with --all")
+    run.add_argument("--all", action="store_true", help="every row of the tab, not a sample")
+    run.add_argument("--per-kind", type=int, default=None, help=f"rows of each kind (default {PER_KIND})")
+    run.add_argument("--kinds", type=kind_list, default=None, help="only these kinds, comma separated")
     run.add_argument("--seed", type=int, default=1)
     run.add_argument("--max-cost", type=dollars, default=None)
     run.add_argument("--workers", type=int, default=5)
@@ -89,6 +92,11 @@ def parse_args() -> argparse.Namespace:
     args = parser.parse_args()
     if args.command == "run" and not args.dry_run and args.max_cost is None:
         parser.error("run makes paid calls: give --max-cost, or --dry-run")
+    if args.command == "run":
+        if args.all and (args.per_kind is not None or args.kinds is not None):
+            parser.error("--all screens every row: it takes no --per-kind or --kinds")
+        args.per_kind = PER_KIND if args.per_kind is None else args.per_kind
+        args.kinds = KINDS if args.kinds is None else args.kinds
     return args
 
 
@@ -131,8 +139,12 @@ def run_command(args: argparse.Namespace) -> int:
     if error:
         return failed(error)
 
-    sample = pick_sample(rows, args.per_kind, args.seed, args.kinds)
-    logging.info(f"{len(rows)} rows in the tab, {len(sample)} in the pilot: {kind_counts(sample)}")
+    if args.all:
+        sample = all_rows(rows)
+        logging.info(f"{len(rows)} rows in the tab, {len(sample)} with a radar link to screen")
+    else:
+        sample = pick_sample(rows, args.per_kind, args.seed, args.kinds)
+        logging.info(f"{len(rows)} rows in the tab, {len(sample)} in the pilot: {kind_counts(sample)}")
 
     pool = get_db_pool()
     try:
@@ -167,7 +179,7 @@ def export_command(args: argparse.Namespace) -> int:
     prompts, error = load_screening_prompts(args.category)
     if error:
         return failed(error)
-    groups, error = load_groups(SPECIALTY_GROUPS_PATH)
+    groups, error = load_groups(SPECIALTY_GROUPS_PATH, args.category)
     if error:
         return failed(error)
 

@@ -93,8 +93,23 @@ SCREENING_DIR = "prompts/screening"
 SPECIALTY_GROUPS_PATH = "prompts/screening/specialty_groups.json"
 SCREENING_MODEL = EXTRACT_MODEL
 SCREENING_MAX_TOKENS = 16000  # reasoning counts; a limit of 8,000 cut off a third of the matchmaker's calls
-ESTIMATED_COST_PER_SCREENING = 0.003  # not measured yet
-SCREENING_CASE_TAB = "Screening pilot"
+# Measured on 1,097 employment rows (2026-12-21): $0.0016 a row with a summary, $0.0003 without one
+ESTIMATED_COST_PER_SCREENING = 0.002
+ESTIMATED_COST_PER_THIN_SCREENING = 0.0005
+SCREENING_PROGRESS_EVERY = 500
+SCREENING_CASE_TAB = "Screening results"
+# The job board names each sheet by its category; each name has a guidance file in SCREENING_DIR
+SCREENING_CATEGORIES = {
+    "Employment and Wages": "employment_wages",
+    "IP and Digital Evidence": "ip_digital_evidence",
+    "Financial and Regulatory": "financial_regulatory",
+    "Commercial and Professional Liability": "commercial_professional_liability",
+    "Estates and Family": "estates_family",
+    "Environmental and Contamination": "environmental_contamination",
+    "Consumer Claims": "consumer_claims",
+    "Insurance and Property Loss": "insurance_property_loss",
+    "Construction and Property": "construction_property",
+}
 SCREENING_SHORTLIST_TAB = "Specialty shortlist"
 EMAIL_LOOKUP_MODEL = "perplexity/sonar"
 # The matchmaker reads one summary and ranks the experts. It uses the same allowed providers as

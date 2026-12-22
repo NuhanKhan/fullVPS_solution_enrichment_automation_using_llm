@@ -1,0 +1,11 @@
+Separate source and migration, exposure, health effects, and remediation.
+Consider a hydrogeologist or environmental engineer for the pathway; an
+industrial hygienist or exposure scientist for duration or dose; a relevant
+physician or medical toxicologist for a specific health-effects question;
+or a remediation specialist for cleanup scope and cost.
+
+Look for an identifiable contaminant, site, pathway, affected population,
+or material cleanup issue. Check sampling, site histories, exposure records,
+medical records, or remediation plans. Do not treat contamination as proof
+of exposure or injury. Reject generic environmental labels with no specific
+technical question.

@@ -1,0 +1,10 @@
+Distinguish evidence integrity, technical comparison, consumer perception,
+and damages. Consider digital forensics for access, deletion, or authenticity;
+a domain-specific engineer for product or code comparison; a consumer survey
+expert for a disputed audience perception; or an IP damages economist for
+royalties or lost profits.
+
+Look for an identifiable technology, asset, comparison, or incident with
+material use or loss. Check source code, version history, logs, product
+samples, marketing materials, licenses, or sales data. Reject generic
+infringement allegations and pure ownership or contract interpretation disputes.

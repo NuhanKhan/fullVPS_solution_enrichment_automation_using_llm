@@ -1,0 +1,11 @@
+Distinguish capacity at a specific time, asset valuation, and fund tracing.
+Consider a clinician with retrospective capacity experience when there is
+a basis for reviewing contemporaneous evidence; a valuation expert or
+asset-specific appraiser for an identified asset and date; or a forensic
+accountant for disputed transfers or commingling.
+
+Look for a specific decision date, asset, account, or transfer with material
+consequences. Check medical records, entity financials, appraisals, account
+statements, or transaction histories. Reject routine administration, ordinary
+family conflict, and document interpretation alone. Do not infer incapacity
+from age or diagnosis.

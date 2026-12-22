@@ -31,6 +31,13 @@ class TestArgs(unittest.TestCase):
                 args("run", "--link", LINK, "--category", "employment_wages", "--max-cost", value)
 
 
+    def test_all_cannot_be_mixed_with_a_sample_size_or_kinds(self):
+        for extra in (("--per-kind", "4"), ("--kinds", "other")):
+            with self.subTest(extra=extra), patch("sys.stderr"), self.assertRaises(SystemExit):
+                args("run", "--link", LINK, "--category", "employment_wages", "--dry-run", "--all", *extra)
+
+        self.assertTrue(args("run", "--link", LINK, "--category", "employment_wages", "--dry-run", "--all").all)
+
     def test_unknown_or_empty_kind_is_refused(self):
         for value in ("termination,nothing", "", ","):
             with self.subTest(value=value), patch("sys.stderr"), self.assertRaises(SystemExit):
@@ -39,8 +46,8 @@ class TestArgs(unittest.TestCase):
 
 class TestRunCommand(unittest.TestCase):
 
-    def run_command(self, *extra, values=VALUES, month_error=None):
-        parsed = args("run", "--link", LINK, "--category", "employment_wages", "--per-kind", "2", *extra)
+    def run_command(self, *extra, values=VALUES, month_error=None, sample=("--per-kind", "2")):
+        parsed = args("run", "--link", LINK, "--category", "employment_wages", *sample, *extra)
         stats = {"rows": 1, "asked": 1, "stored": 0, "held": 0, "failures": 0, "cost": 0.002,
                  "stopped_early": False, "stopped_by": None, "errors": []}
         plan = {"rows": 1, "stored": 0, "to_ask": 1, "estimate": 0.002}
@@ -84,6 +91,17 @@ class TestRunCommand(unittest.TestCase):
 
         self.assertEqual(pick.call_args.args[3], ("termination", "other"))
 
+    def test_all_screens_every_row_of_the_tab_and_takes_no_sample(self):
+        values = [HEADER] + [[f"https://radar.example.com/{n}", "", f"Case {n}", "Employment", "", "Wage", "", "", ""]
+                             for n in (3, 1, 2)]
+        with patch.object(screen_tool, "pick_sample") as pick:
+            self.assertEqual(self.run_command("--max-cost", "0.5", "--all", values=values, sample=()), 0)
+
+        pick.assert_not_called()
+        rows = self.run.call_args.args[4]
+        self.assertEqual([(row["Case Name"], row["kind"], row["row_index"]) for row in rows],
+                         [("Case 3", None, 2), ("Case 1", None, 3), ("Case 2", None, 4)])
+
     def test_month_stop_prevents_a_paid_run(self):
         self.assertEqual(self.run_command("--max-cost", "0.5", month_error="budget: stop"), 1)
         self.run.assert_not_called()
@@ -95,8 +113,8 @@ class TestRunCommand(unittest.TestCase):
 
 class TestExportCommand(unittest.TestCase):
 
-    def export(self, old_values, *extra, entries=None):
-        parsed = args("export", "--link", LINK, "--category", "employment_wages", *extra)
+    def export(self, old_values, *extra, entries=None, category="employment_wages"):
+        parsed = args("export", "--link", LINK, "--category", category, *extra)
         if entries is None:
             entries = [{"radar_link": "r", "status": "held", "version": "v1", "error": "parse: x", "flags": [],
                         "kind": "thin", "row": {"Case Name": "Case 1", "row_index": 2}, "result": None}]
@@ -105,7 +123,7 @@ class TestExportCommand(unittest.TestCase):
         self.csv = MagicMock(return_value=("path", None))
         titles = [{"title": "Final", "sheetId": 5}]
         if old_values is not None:
-            titles += [{"title": "Screening pilot", "sheetId": 6}, {"title": "Specialty shortlist", "sheetId": 7}]
+            titles += [{"title": "Screening results", "sheetId": 6}, {"title": "Specialty shortlist", "sheetId": 7}]
         with patch.multiple(
             screen_tool, get_db_pool=MagicMock(), get_service=MagicMock(return_value="service"),
             get_tabs=MagicMock(return_value=(titles, None)),
@@ -120,10 +138,16 @@ class TestExportCommand(unittest.TestCase):
         self.assertEqual(self.export(None), 0)
 
         self.assertEqual([call.args[2] for call in self.write.call_args_list],
-                         ["Screening pilot", "Specialty shortlist"])
+                         ["Screening results", "Specialty shortlist"])
         self.assertEqual({call.args[1] for call in self.write.call_args_list}, {"sheet-1"})
         self.assertEqual(self.csv.call_count, 2)
         self.clear.assert_not_called()
+
+    def test_specialties_are_grouped_by_the_category_being_exported(self):
+        with patch.object(screen_tool, "load_groups", return_value=([], None)) as groups:
+            self.assertEqual(self.export(None, category="consumer_claims"), 0)
+
+        self.assertEqual(groups.call_args.args, (screen_tool.SPECIALTY_GROUPS_PATH, "consumer_claims"))
 
     def test_tab_with_data_is_left_alone_unless_replace_is_given(self):
         old = [["a"] * 40] * 9
