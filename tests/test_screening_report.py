@@ -6,6 +6,7 @@ import unittest
 from enrichment.config import SCREENING_CATEGORIES, SPECIALTY_GROUPS_PATH
 from enrichment.screening_report import (
     CASE_COLUMNS,
+    MAX_NAMES,
     SHORTLIST_COLUMNS,
     case_rows,
     decision_counts,
@@ -231,6 +232,18 @@ class TestShortlist(unittest.TestCase):
 
         self.assertEqual(row["names_used"], "Payroll analyst; Wage and hour expert")
         self.assertEqual(row["questions"], "Q1")
+
+    def test_names_used_shows_the_most_used_names_and_counts_the_rest(self):
+        items = [entry(number, primary=expert(f"Payroll analyst {number}", "Q")) for number in range(1, 13)]
+        items += [entry(20, primary=expert("Payroll analyst 12", "Q")), entry(21, primary=expert("payroll analyst 12", "Q"))]
+
+        row = shortlist_rows(items, GROUPS)[0]
+
+        names = row["names_used"].split("; ")
+        self.assertEqual(names[0], "Payroll analyst 12")
+        self.assertEqual(names[1:3], ["Payroll analyst 1", "Payroll analyst 2"])
+        self.assertEqual(len(names), MAX_NAMES + 1)
+        self.assertEqual(names[-1], f"and {12 - MAX_NAMES} more")
 
 
 if __name__ == "__main__":

@@ -8,6 +8,7 @@ from enrichment.config import COMPLAINT_LINK_COLUMN
 HELD = "HELD FOR REVIEW"
 DECISION_ORDER = ("PRIORITY", "REVIEW", HELD, "SKIP")
 MAX_EXAMPLES = 3
+MAX_NAMES = 10
 
 CASE_COLUMNS = [
     "decision", "case_name", "radar_link", "complaint_link", "sheet_row", "sample_kind",
@@ -118,6 +119,16 @@ def stakes_text(result: dict) -> str:
     return "; ".join(parts)
 
 
+def names_text(names: list[list]) -> str:
+    """The names the model used, most used first, at most MAX_NAMES: a sheet cell holds 50,000 characters."""
+
+    ordered = sorted(names, key=lambda name: -name[1])
+    shown = [name for name, _count in ordered[:MAX_NAMES]]
+    if len(ordered) > MAX_NAMES:
+        shown.append(f"and {len(ordered) - MAX_NAMES} more")
+    return "; ".join(shown)
+
+
 def shortlist_rows(entries: list[dict], groups: list[dict]) -> list[dict]:
     """PRIORITY cases by specialty, the most supported first.
 
@@ -135,12 +146,14 @@ def shortlist_rows(entries: list[dict], groups: list[dict]) -> list[dict]:
                 continue
             group = specialty_group(expert["specialty"], groups)
             found = specialties.setdefault(plain(group), {
-                "name": group, "cases": {}, "primary": set(), "secondary": set(), "questions": [], "names": [],
+                "name": group, "cases": {}, "primary": set(), "secondary": set(), "questions": [], "names": {},
             })
             found["cases"][entry["radar_link"]] = entry["result"]
             found[role].add(entry["radar_link"])
             add_once(found["questions"], expert["question_to_evaluate"])
-            add_once(found["names"], expert["specialty"])
+            name = " ".join(expert["specialty"].split())
+            known = found["names"].setdefault(plain(name), [name, 0])
+            known[1] += 1
 
     rows = []
     for found in specialties.values():
@@ -160,7 +173,7 @@ def shortlist_rows(entries: list[dict], groups: list[dict]) -> list[dict]:
             "questions": "\n".join(found["questions"][:MAX_EXAMPLES]),
             "strongest_stakes": "\n".join(stakes[:MAX_EXAMPLES]),
             "example_cases": "\n".join(examples),
-            "names_used": "; ".join(found["names"]),
+            "names_used": names_text(list(found["names"].values())),
         })
     rows.sort(key=lambda row: (-row["priority_cases"], row["specialty"]))
     return rows
