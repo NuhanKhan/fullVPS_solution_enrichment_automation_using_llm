@@ -78,6 +78,7 @@ def parse_args() -> argparse.Namespace:
     run.add_argument("--max-cost", type=dollars, default=None)
     run.add_argument("--workers", type=int, default=5)
     run.add_argument("--dry-run", action="store_true")
+    run.add_argument("--retry-held", action="store_true", help="ask again the rows whose answer was held as malformed")
 
     export = commands.add_parser("export", help="write the stored results to the sheet")
     export.add_argument("--case-tab", default=SCREENING_CASE_TAB)
@@ -154,7 +155,7 @@ def run_command(args: argparse.Namespace) -> int:
                 return failed(error)
             logging.warning(f"a real run would stop here: {error}")
 
-        plan, error = plan_screening(pool, args.category, prompts["version"], sample)
+        plan, error = plan_screening(pool, args.category, prompts["version"], sample, retry_held=args.retry_held)
         if error:
             return failed(error)
         logging.info(f"plan for prompt {prompts['version']}: {plan['rows']} rows, {plan['stored']} already "
@@ -163,7 +164,7 @@ def run_command(args: argparse.Namespace) -> int:
             return 0
 
         stats, error = run_screening(pool, get_openrouter_client(), prompts, args.category, sample,
-                                     args.workers, args.max_cost)
+                                     args.workers, args.max_cost, retry_held=args.retry_held)
     finally:
         pool.close()
     if error:

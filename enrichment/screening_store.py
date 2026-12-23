@@ -24,6 +24,7 @@ LOAD_SQL = (
     "FROM screenings WHERE category = %s ORDER BY (input_row->>'row_index')::int, radar_link"
 )
 LINKS_SQL = "SELECT radar_link FROM screenings WHERE category = %s AND version = %s"
+OK_LINKS_SQL = LINKS_SQL + " AND status = 'ok'"
 
 
 def save_screening(pool: ConnectionPool, entry: dict) -> tuple[bool | None, str | None]:
@@ -54,12 +55,14 @@ def load_screenings(pool: ConnectionPool, category: str) -> tuple[list[dict] | N
     return [dict(zip(keys, row, strict=True)) for row in rows], None
 
 
-def load_screened_links(pool: ConnectionPool, category: str, version: str) -> tuple[set | None, str | None]:
-    """The links this version has already answered, held answers included: they were paid for."""
+def load_screened_links(pool: ConnectionPool, category: str, version: str,
+                        held: bool = True) -> tuple[set | None, str | None]:
+    """The links this version has already answered. Held answers count unless held is False: they
+    were paid for, and are asked again only on purpose."""
 
     try:
         with pool.connection() as conn:
-            rows = conn.execute(LINKS_SQL, (category, version)).fetchall()
+            rows = conn.execute(LINKS_SQL if held else OK_LINKS_SQL, (category, version)).fetchall()
     except (psycopg.Error, PoolTimeout) as exc:
         return None, f"db: load screened links: {type(exc).__name__}"
     return {row[0] for row in rows}, None

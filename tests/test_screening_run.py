@@ -98,7 +98,7 @@ class TestRunScreening(unittest.TestCase):
         self.calls = []
         self.lock = threading.Lock()
 
-    def run_rows(self, rows, replies=None, prompts=PROMPTS, max_cost=1.0, workers=1, cost=0.002):
+    def run_rows(self, rows, replies=None, prompts=PROMPTS, max_cost=1.0, workers=1, cost=0.002, retry_held=False):
         def chat(client, model, messages, **kwargs):
             with self.lock:
                 self.calls.append((client, model, messages, kwargs))
@@ -109,7 +109,8 @@ class TestRunScreening(unittest.TestCase):
             return reply, cost, dict(META), None
 
         with patch("enrichment.screening_run.chat", chat):
-            return run_screening(self.pool, "client", prompts, "employment_wages", rows, workers, max_cost)
+            return run_screening(self.pool, "client", prompts, "employment_wages", rows, workers, max_cost,
+                                 retry_held=retry_held)
 
     def sql(self, text):
         with self.pool.connection() as conn:
@@ -163,6 +164,25 @@ class TestRunScreening(unittest.TestCase):
 
         stats, _ = self.run_rows([row(2), row(3)])
         self.assertEqual((stats["asked"], stats["stored"]), (0, 2))
+
+    def test_retry_held_asks_only_the_held_answers_again_and_replaces_them(self):
+        self.run_rows([row(2), row(3)], replies=[skip_reply(), '{"type": "json_object"}'])
+
+        stats, error = self.run_rows([row(2), row(3)], replies=[None, None, skip_reply("Fixed.")], retry_held=True)
+
+        self.assertIsNone(error)
+        self.assertEqual((stats["asked"], stats["stored"], stats["held"]), (1, 1, 0))
+        self.assertEqual(len(self.calls), 3)
+        self.assertIn("Case 3", self.calls[2][2][1]["content"])
+        self.assertEqual([(entry["status"], entry["result"]["reason"]) for entry in self.stored()],
+                         [("ok", "Routine."), ("ok", "Fixed.")])
+
+    def test_held_answer_of_an_older_prompt_is_asked_once_like_any_older_answer(self):
+        self.run_rows([row(2)], replies=["not json"])
+
+        stats, _ = self.run_rows([row(2)], prompts=dict(PROMPTS, version="v2"), retry_held=True)
+
+        self.assertEqual((stats["asked"], stats["stored"]), (1, 0))
 
     def test_answer_with_characters_the_database_refuses_is_still_saved(self):
         bad = json.dumps({"decision": "SKIP", "reason": "Rou\x00tine \ud83d."})
@@ -286,6 +306,16 @@ class TestRunScreening(unittest.TestCase):
         self.assertAlmostEqual(plan["estimate"], 2 * ESTIMATED_COST_PER_SCREENING)
         self.assertEqual(self.sql("SELECT count(*) FROM tool_costs"), before)
         self.assertEqual(plan_screening(self.pool, "employment_wages", "v2", [row(2)])[0]["to_ask"], 1)
+
+    def test_plan_with_retry_held_counts_held_answers_as_to_ask(self):
+        self.run_rows([row(2), row(3)], replies=[skip_reply(), "not json"])
+
+        plan, error = plan_screening(self.pool, "employment_wages", "v1", [row(2), row(3)], retry_held=True)
+
+        self.assertIsNone(error)
+        self.assertEqual((plan["stored"], plan["to_ask"]), (1, 1))
+        self.assertAlmostEqual(plan["estimate"], ESTIMATED_COST_PER_SCREENING)
+        self.assertEqual(plan_screening(self.pool, "employment_wages", "v1", [row(2), row(3)])[0]["to_ask"], 0)
 
     def test_plan_prices_a_row_without_a_summary_lower(self):
         thin = {**row(3), "Summary": "  "}

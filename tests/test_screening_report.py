@@ -3,13 +3,14 @@ import os
 import tempfile
 import unittest
 
-from enrichment.config import SPECIALTY_GROUPS_PATH
+from enrichment.config import SCREENING_CATEGORIES, SPECIALTY_GROUPS_PATH
 from enrichment.screening_report import (
     CASE_COLUMNS,
     SHORTLIST_COLUMNS,
     case_rows,
     decision_counts,
     load_groups,
+    plain,
     shortlist_rows,
     specialty_group,
 )
@@ -78,6 +79,47 @@ class TestSpecialtyGroup(unittest.TestCase):
 
         self.assertIsNone(error)
         self.assertEqual(specialty_group("IP damages economist", groups), "IP damages economist")
+
+    def test_every_category_has_groups_whose_words_can_match(self):
+        with open(SPECIALTY_GROUPS_PATH, encoding="utf-8") as f:
+            shipped = json.load(f)
+
+        for category in SCREENING_CATEGORIES.values():
+            self.assertTrue(shipped.get(category), category)
+            for group in shipped[category]:
+                self.assertTrue(group["group"].strip(), category)
+                self.assertTrue(group["words"], group["group"])
+                for word in group["words"]:
+                    self.assertEqual(word, plain(word), f"{category}: {word!r}")
+
+    def test_shipped_groups_merge_spellings_and_keep_lookalikes_apart(self):
+        cases = {
+            "insurance_property_loss": [
+                ("Fire origin and cause investigator", "fire cause and origin investigator (CFI)", True),
+                ("Firearms examiner", "fire origin and cause investigator", False),
+                ("Accident reconstruction engineer", "Dental expert", False),
+            ],
+            "financial_regulatory": [
+                ("Securities economist / financial economist", "securities economist (event study)", True),
+                ("Forensic accountant", "forensic accounting (fund tracing)", True),
+                ("Antitrust economist", "Securities economist", False),
+            ],
+            "ip_digital_evidence": [
+                ("Patent damages economist or forensic accountant", "IP damages economist", True),
+                ("Digital forensics / computer forensics examiner", "forensic computer examiner", True),
+                ("Consumer survey expert", "Licensed land surveyor", False),
+            ],
+            "commercial_professional_liability": [
+                ("Forensic accountant / damages economist", "forensic accounting", True),
+                ("Legal malpractice / attorney standard of care", "Patent prosecution attorney", False),
+            ],
+        }
+        for category, pairs in cases.items():
+            groups, error = load_groups(SPECIALTY_GROUPS_PATH, category)
+            self.assertIsNone(error)
+            for first, second, same in pairs:
+                self.assertEqual(specialty_group(first, groups) == specialty_group(second, groups), same,
+                                 f"{category}: {first} / {second}")
 
     def test_category_without_groups_has_none(self):
         path = os.path.join(self.enterContext(tempfile.TemporaryDirectory()), "groups.json")

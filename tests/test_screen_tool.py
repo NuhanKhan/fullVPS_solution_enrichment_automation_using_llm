@@ -52,6 +52,7 @@ class TestRunCommand(unittest.TestCase):
                  "stopped_early": False, "stopped_by": None, "errors": []}
         plan = {"rows": 1, "stored": 0, "to_ask": 1, "estimate": 0.002}
         self.run = MagicMock(return_value=(stats, None))
+        self.plan = MagicMock(return_value=(plan, None))
         self.client = MagicMock(return_value="client")
         self.check = MagicMock(return_value=({} if month_error is None else None, month_error))
         with patch.multiple(
@@ -59,7 +60,7 @@ class TestRunCommand(unittest.TestCase):
             get_tabs=MagicMock(return_value=([{"title": "Final", "sheetId": 5}], None)),
             get_sheet_values=MagicMock(return_value=(values, None)),
             load_screening_prompts=MagicMock(return_value=(PROMPTS, None)),
-            check_month=self.check, plan_screening=MagicMock(return_value=(plan, None)),
+            check_month=self.check, plan_screening=self.plan,
             run_screening=self.run, get_openrouter_client=self.client,
         ):
             return screen_tool.run_command(parsed)
@@ -78,6 +79,18 @@ class TestRunCommand(unittest.TestCase):
         self.assertEqual((client, prompts, category, workers, max_cost),
                          ("client", PROMPTS, "employment_wages", 3, 0.5))
         self.assertEqual([(row["Case Name"], row["kind"], row["row_index"]) for row in rows], [("Case 1", "thin", 2)])
+
+    def test_retry_held_reaches_the_plan_and_the_run(self):
+        self.assertEqual(self.run_command("--max-cost", "0.5", "--retry-held"), 0)
+
+        self.assertIs(self.plan.call_args.kwargs["retry_held"], True)
+        self.assertIs(self.run.call_args.kwargs["retry_held"], True)
+
+    def test_held_answers_stay_stored_unless_retry_held_is_given(self):
+        self.run_command("--max-cost", "0.5")
+
+        self.assertIs(self.plan.call_args.kwargs["retry_held"], False)
+        self.assertIs(self.run.call_args.kwargs["retry_held"], False)
 
     def test_sample_size_and_seed_reach_the_sample(self):
         with patch.object(screen_tool, "pick_sample", return_value=[]) as pick:

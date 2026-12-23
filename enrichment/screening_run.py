@@ -87,11 +87,11 @@ def kept_row(row: dict) -> dict:
     return kept
 
 
-def plan_screening(pool: ConnectionPool, category: str, version: str,
-                   rows: list[dict]) -> tuple[dict | None, str | None]:
+def plan_screening(pool: ConnectionPool, category: str, version: str, rows: list[dict],
+                   retry_held: bool = False) -> tuple[dict | None, str | None]:
     """What a run would ask and roughly cost. Nothing is called and nothing is stored."""
 
-    done, error = load_screened_links(pool, category, version)
+    done, error = load_screened_links(pool, category, version, held=not retry_held)
     if error:
         return None, error
     waiting = [row for row in rows if row_link(row) not in done]
@@ -142,14 +142,17 @@ def screen_row(client: OpenAI, prompts: dict, row: dict) -> tuple[dict | None, f
 
 
 def run_screening(pool: ConnectionPool, client: OpenAI, prompts: dict, category: str, rows: list[dict],
-                  workers: int, max_cost: float) -> tuple[dict | None, str | None]:
+                  workers: int, max_cost: float, retry_held: bool = False) -> tuple[dict | None, str | None]:
     """Screen every row this prompt version has not answered yet. Each result is saved at once.
+
+    With retry_held, rows whose answer was held as malformed are asked again; a new answer
+    replaces the held one.
 
     The limit counts the calls in flight, at the estimate until a real average is higher, so the
     workers together stay near max_cost.
     """
 
-    done, error = load_screened_links(pool, category, prompts["version"])
+    done, error = load_screened_links(pool, category, prompts["version"], held=not retry_held)
     if error:
         return None, error
     waiting = [row for row in rows if row_link(row) not in done]
