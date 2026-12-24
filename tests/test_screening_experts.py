@@ -87,6 +87,13 @@ class TestFindExperts(unittest.TestCase):
         self.assertEqual(find_experts("Medical toxicologist", RULES, people), ["Ann"])
         self.assertEqual(find_experts("Toxicologist (wildlife)", RULES, people), [])
 
+    def test_a_title_with_a_word_of_not_titles_is_passed_over(self):
+        rules = [{"needs": ["structural"], "not": [], "titles": ["forensic engineer"],
+                  "not_titles": ["medical device"]}]
+        people = [person("Ann", "Forensic Engineer"), person("Bob", "Forensic Engineer, Medical Device Failure")]
+
+        self.assertEqual(find_experts("Structural engineer", rules, people), ["Ann"])
+
     def test_either_specialty_of_a_case_that_takes_two_is_enough(self):
         people = [person("Tox", "Toxicology"), person("Hyd", "Hydrologist")]
 
@@ -144,9 +151,9 @@ class TestRulesFile(unittest.TestCase):
 
         self.assertIsNone(error)
         for rule in rules:
-            self.assertEqual(set(rule), {"needs", "not", "titles"})
+            self.assertEqual(set(rule) - {"not_titles"}, {"needs", "not", "titles"})
             self.assertTrue(rule["needs"] and rule["titles"], rule)
-            for word in rule["needs"] + rule["not"] + rule["titles"]:
+            for word in rule["needs"] + rule["not"] + rule["titles"] + rule.get("not_titles", []):
                 self.assertRegex(word, r"^[a-z0-9]+( [a-z0-9]+)*$")
 
     def test_shipped_rules_on_specialties_the_screening_asked_for(self):
@@ -178,6 +185,228 @@ class TestRulesFile(unittest.TestCase):
         for specialty, expected in cases.items():
             with self.subTest(specialty=specialty):
                 self.assertEqual(find_experts(specialty, rules, people), expected)
+
+    def test_shipped_rules_on_property_consumer_insurance_and_estate_specialties(self):
+        rules, _error = load_title_rules(EXPERT_TITLES_PATH)
+        people = [person("Struct", "Forensic Engineer"), person("Device", "Principal Forensic Engineer, Medical Device"),
+                  person("Water", "Water & Wastewater Expert Civil Engineer"), person("Civil", "Civil Engineer"),
+                  person("Build", "Construction | a_b_construction_defects"),
+                  person("Arch", "Architecture and Construction Defects"), person("Land", "Landscape architecture"),
+                  person("Mech", "Mechanical Engineer"), person("Metal", "Metallurgy and engineer"),
+                  person("Bone", "President- Materials Science | c_d_metallurgy"),
+                  person("Chem", "Corporate Scientist/Consultant"), person("Brand", "Trademark | e_f_trademark"),
+                  person("Econ", "Economist"), person("IpEcon", "Economics IP Damages"),
+                  person("Soft", "AI + Software"), person("Ins", "Insurance and Risk Management"),
+                  person("Law", "Legal Malpractice"), person("Mind", "Forensic Psychiatry"),
+                  person("Test", "Neuropsychology and Forensic Psychology"), person("Survey", "Land Surveyor"),
+                  person("Safe", "OSHA Compliance, Workplace Safety"), person("Appr", "Certified General Real Estate Appraiser"),
+                  person("Auto", "Auto Appraisal (mechanical, fire, cause and origin)"),
+                  person("Blaze", "Fire Investigations"), person("Onco", "Hematology Oncology"),
+                  person("Manage", "Property Management"), person("Data", "Digital Forensics"),
+                  person("Work", "LCP + Vocational"), person("Skin", "Wound Care"), person("Knee", "Orthopedic Surgery"), person("Heart", "Cardiologist"), person("Drug", "Pharmacology"),
+                  person("Crash", "Accident Reconstruction"), person("Teeth", "Dentist"), person("Lift", "Crane operations")]
+        cases = {
+            "Forensic structural engineer": ["Struct"],
+            "Forensic geotechnical engineering": ["Civil", "Struct"],
+            "Forensic building envelope engineer": ["Struct", "Arch", "Build"],
+            "Forensic roofing/water-intrusion engineer": ["Struct", "Arch", "Build"],
+            "Construction cost estimator / quantity surveyor": ["Build"],
+            "Construction scheduling/delay analyst": ["Build"],
+            "Environmental remediation cost estimator / remediation engineer": [],
+            "Forensic plumbing engineer / plumbing failure investigator": ["Mech"],
+            "Forensic appliance failure analyst with corrosion/materials expertise": ["Mech", "Metal"],
+            "Forensic metallurgist": ["Metal"],
+            "Polymer/materials scientist with expertise in compostability of consumer products": ["Chem", "Metal"],
+            "Consumer survey / advertising perception expert": ["Brand"],
+            "Trademark likelihood-of-confusion survey expert": ["Brand"],
+            "Digital advertising click fraud forensics": [],
+            "Forensic economist / trademark damages expert": ["Econ", "IpEcon"],
+            "Economic damages / reasonable royalty expert": ["IpEcon", "Econ"],
+            "Antitrust economist (industrial organization and econometrics)": [],
+            "Software forensics and code comparison": ["Soft"],
+            "Insurance claims handling / bad faith claims practices": ["Ins"],
+            "Legal malpractice / estate planning attorney": ["Law"],
+            "Geriatric psychiatrist or neuropsychologist with retrospective capacity assessment experience":
+                ["Mind", "Test"],
+            "Land surveyor (boundary/easement surveyor)": ["Survey"],
+            "Construction site safety / OSHA compliance expert": ["Safe"],
+            "Real estate appraisal (eminent domain/condemnation valuation)": ["Appr"],
+            "Personal property appraiser specializing in firearms": [],
+            "Dental equipment damage/valuation specialist": [],
+            "Veterinary cardiology": [],
+            "Pharmacologist / toxicologist with opioid pharmacology expertise": ["Drug"],
+            "Aviation accident reconstruction engineer": [],
+            "Periodontist or oral medicine specialist": ["Teeth"],
+            "Forensic crane and rigging engineer": ["Lift"],
+            "Forensic accountant": [],
+            "Industrial hygienist / mold assessment specialist": [],
+            "Naval architecture / marine engineering": [],
+            "Forensic electrical engineer": [],
+            "Telecommunications network engineer / broadband network architecture expert": [],
+            "Display hardware engineer with experience in LED backlight architectures": [],
+            "Antitrust economist with health care/dental provider market experience": [],
+            "Textile testing / woven fabric construction expert": [],
+            "Automotive forensic engineering - sunroof/water intrusion": [],
+            "Welding/hot-work fire safety expert": ["Safe", "Blaze"],
+            "Forensic fire cause and origin investigator": ["Blaze"],
+            "Vehicle fire cause and origin investigator": ["Auto", "Blaze"],
+            "Fire and explosion origin and cause investigation": ["Blaze"],
+            "Fire sprinkler systems engineer": ["Blaze"],
+            "Oncology clinical trial biostatistician": [],
+            "Industrial hygienist / mold and habitability assessor": [],
+            "Recycling systems / multi-material packaging specialist": [],
+            "Forensic engineer specializing in building water-loss causation": ["Struct"],
+            "Fine art conservator specializing in water damage to original artworks": [],
+            "Water damage restoration estimator": [],
+            "Certified industrial hygienist / water-damage microbial growth": [],
+            "Mechanical / plumbing (MEP) engineer": ["Mech"],
+            "Vinyl plank flooring installation expert": ["Build"],
+            "Residential kitchen cabinetry/casework installation expert": ["Build"],
+            "Insurance agency/producer standard of care": ["Ins"],
+            "Email forensics / email authentication specialist": ["Data"],
+            "Wildfire origin and cause investigation": ["Blaze"],
+            "Vocational rehabilitation / occupational analysis": ["Work"],
+            "Wound care / pressure injury specialist (physician)": ["Skin"],
+            "Orthopedic surgeon": ["Knee"],
+        }
+        for specialty, expected in cases.items():
+            with self.subTest(specialty=specialty):
+                self.assertEqual(sorted(find_experts(specialty, rules, people)), sorted(expected))
+
+    def test_shipped_rules_on_business_employment_and_ip_specialties(self):
+        rules, _error = load_title_rules(EXPERT_TITLES_PATH)
+        people = [person("Econ", "Economist"), person("IpEcon", "Economics IP Damages"),
+                  person("Law", "Legal Malpractice"), person("Condo", "Real Estate, Condominium and Sports Law Attorney"),
+                  person("Broker", "Real Estate / law, brokerage"), person("Loans", "Real Estate - Lending, Mortgages"),
+                  person("Data", "Digital Forensics"), person("Soft", "AI + Software"), person("Brand", "Trademark"),
+                  person("Home", "Nursing Home and Post Acute-Care Services"),
+                  person("Clinic", "Skilled Nursing Facility - Medical Director"),
+                  person("Old", "Geriatrician, Internal Medicine"), person("Nurse", "Legal Nurse Consulting and Nurse"),
+                  person("Np", "Family Nurse Practitioner, Urgent Care"), person("Hosp", "Hospitalist"),
+                  person("Er", "Emergency medicine"), person("Kids", "Emergency Med + Ped EM"),
+                  person("Gut", "Gastroenterology"), person("Foot", "Podiatric Foot Surgeon"),
+                  person("Vein", "Vascular"), person("Stroke", "Vascular Neurology"), person("Uro", "Urology"),
+                  person("Chest", "Cardiothoracic Surgery"), person("Cut", "General Surgery"),
+                  person("Lung", "Pulmonary & Critical Care Medicine"), person("Kidney", "Nephrology"),
+                  person("Sleep", "Anesthesiology"), person("Scan", "Diagnostic Radiology"), person("Rn", "RN - Home Health, ER, Int Radiology"),
+                  person("Ray", "Interventional Radiologist"), person("Beam", "Radiation Oncology"),
+                  person("Pt", "Physical Therapy"), person("Chiro", "Chiropractor"),
+                  person("Ent", "ENT | laura_van_de_laar_ent"), person("Child", "Pediatric Neurology"),
+                  person("Bills", "Medical Billing, Coding, UCR Fees"), person("Truck", "Trucking / CDL /"),
+                  person("Cop", "Police Procedures & Use of Force"), person("Jail", "Prison Medicine"),
+                  person("Mine", "Mining and Accident Reconstruction"), person("School", "Education & Schools and School Safety"),
+                  person("Knee", "Orthopedic Surgery"), person("Skin", "Dermatology"), person("Teeth", "Dentist"),
+                  person("Wound", "Wound Care"), person("Onco", "Medical Oncology"), person("Heart", "Cardiologist"),
+                  person("Mech", "Mechanical Engineer"), person("Metal", "Metallurgy and engineer"),
+                  person("Chem", "Corporate Scientist/Consultant"), person("Arch", "Architect"),
+                  person("Build", "Construction | a_b_construction_defects"), person("Lift", "Crane operations"),
+                  person("Hotel", "Hotels Expert"), person("Ins", "Insurance and Risk Management"),
+                  person("Manage", "Property Management"), person("Fly", "President | kit_darby_aviation"),
+                  person("Dog", "Animal Behavior / Dog Bites"), person("Guard", "Campus Safety and Security"),
+                  person("Plastic", "Plastic Surgeon"), person("Tox", "Toxicology"), person("Factor", "Human Factors"),
+                  person("Drug", "Pharmacology"), person("Bug", "Entomologist, Pest"), person("Work", "LCP + Vocational")]
+        cases = {
+            "Wage-and-hour payroll reconstruction analyst": ["Econ", "IpEcon"],
+            "Payroll/wage-and-hour damages analyst": ["Econ", "IpEcon"],
+            "Labor economist (lost earnings and benefits valuation)": ["Econ", "IpEcon"],
+            "Labor economist specializing in monopsony power and wage suppression": [],
+            "Labor statistician / employment discrimination statistician": [],
+            "Payroll/wage-and-hour damages analyst with hospitality tip-pool experience": ["Econ", "IpEcon"],
+            "Patent damages economist": ["Econ", "IpEcon"],
+            "Accident and health insurance actuarial expert (ancillary benefits pricing)": [],
+            "Airline revenue management and pricing systems specialist": [],
+            "Cybersecurity and data breach forensics": ["Data"],
+            "Cybersecurity incident response and data-breach forensics": ["Data"],
+            "Web tracking and privacy forensics": ["Data"],
+            "Cybersecurity and information security expert": [],
+            "Blockchain forensics / cryptocurrency tracing": [],
+            "Digital forensics and cloud security expert": ["Data"],
+            "Data privacy and security expert": [],
+            "Forensic document examiner (questioned documents)": [],
+            "Family law attorney": ["Law"],
+            "Estate planning and probate attorney": ["Law"],
+            "Patent prosecution attorney": [],
+            "New York condominium and real estate development attorney": ["Condo", "Law"],
+            "Title examiner / title abstractor": ["Broker"],
+            "Antitrust economist with experience in real estate brokerage": [],
+            "Forensic accounting - real estate brokerage commission reconstruction": [],
+            "Forensic accountant with restaurant/hospitality industry experience": [],
+            "Forensic accountant with SaaS/software revenue experience": [],
+            "Forensic accountant with mortgage loan originator compensation experience": [],
+            "Forensic accountant specializing in construction fraud and bid-rigging": [],
+            "Forensic accounting - real estate/property management funds tracing": [],
+            "Forensic accounting - healthcare/dental practice revenue": [],
+            "Securities/insurance agent supervision compliance": [],
+            "Corporate valuation expert (aerospace and satellite industry)": [],
+            "Business valuation expert experienced in closely held construction contracting companies": [],
+            "Commercial loan workout / credit underwriting": ["Loans"],
+            "Long-term care nursing / nursing home standard of care": ["Clinic", "Home", "Nurse", "Rn"],
+            "Nursing home administration / long-term care operations": ["Clinic", "Home"],
+            "Long-term care / geriatric nursing": ["Clinic", "Home", "Nurse", "Old", "Rn"],
+            "Geriatric medicine": ["Old"],
+            "Geriatric psychiatrist": [],
+            "Skilled nursing facility therapy billing and Medicare reimbursement compliance": ["Bills"],
+            "Registered nurse standard of care": ["Nurse", "Rn"],
+            "Nurse practitioner standard-of-care expert": ["Np"],
+            "Hospitalist / internal medicine": ["Hosp", "Old"],
+            "Emergency medicine physician": ["Er", "Kids"],
+            "Gastroenterology": ["Gut"],
+            "Podiatric surgery / foot and ankle surgery": ["Foot"],
+            "Vascular surgery": ["Vein"],
+            "Vascular neurology / stroke neurology": ["Stroke"],
+            "Urologist": ["Uro"],
+            "Pediatric urology": [],
+            "Cardiothoracic surgeon": ["Chest"],
+            "General surgery / acute care surgery": ["Cut"],
+            "Pediatric general surgeon": [],
+            "Pulmonary / critical care medicine": ["Lung"],
+            "Nephrologist": ["Kidney"],
+            "Anesthesiologist": ["Sleep"],
+            "Diagnostic radiology": ["Scan"],
+            "Interventional radiology": ["Ray"],
+            "Physical therapist": ["Pt"],
+            "Chiropractic standard of care": ["Chiro"],
+            "Otolaryngologist": ["Ent"],
+            "Pediatric neurology": ["Child"],
+            "Healthcare reimbursement / usual, customary, and reasonable (UCR) rate expert": ["Bills"],
+            "Plastic surgery billing and coding expert": ["Bills"],
+            "FMCSA motor carrier safety compliance expert": ["Truck"],
+            "Freight brokerage and motor carrier vetting": [],
+            "Police practices and procedures": ["Cop"],
+            "Correctional medicine": ["Jail"],
+            "Coal reserve geology / mining engineering": ["Mine"],
+            "Cryptocurrency mining operations": [],
+            "K-12 school administration and child abuse reporting": ["School"],
+            "Orthopedic/spinal implant device engineering": [],
+            "Biomedical engineer specializing in dermatological devices": [],
+            "Dental radiography alignment systems engineer": [],
+            "Wound-care biomedical engineering": [],
+            "Pharmaceutical formulation scientist with oncology drug experience": [],
+            "Oncology clinical trial design": [],
+            "Clinical trial expert in ophthalmology drug development": [],
+            "Veterinary surgical oncologist": [],
+            "Veterinary pharmacology / pharmacovigilance for canine arthritis": [],
+            "Mechanical engineer specializing in firearm trigger mechanisms": [],
+            "Mechanical engineering with consumer product design": ["Mech"],
+            "Geriatric medicine (post-fall fracture causation)": ["Old"],
+            "MRAM/semiconductor device physics, magnetic tunnel junction architecture": [],
+            "Franchise data architecture analyst": [],
+            "Residential architect / architectural plan comparison": ["Arch"],
+            "Power electronics engineer specializing in converter packaging": [],
+            "Stage rigging and chain hoist automation engineer": [],
+            "Gene therapy safety / AAV vector toxicology": [],
+            "FDA regulatory consultant with human factors engineering experience": [],
+            "Digital forensics examiner (mobile devices and audio data flows)": ["Data"],
+            "Construction cost estimator / construction damages consultant": ["Build"],
+            "Interventional radiologist with implantable vascular access device experience": ["Ray"],
+            "Business valuation expert (closely held assisted-living entities)": [],
+            "Managed long-term care health plan operations": [],
+            "Healthcare practice management valuation, with physical therapy practice experience": [],
+            "Legal malpractice standard-of-care expert (attorney) with nursing board defense experience": ["Law"],
+        }
+        for specialty, expected in cases.items():
+            with self.subTest(specialty=specialty):
+                self.assertEqual(sorted(find_experts(specialty, rules, people)), sorted(expected))
 
 
 class TestEnvironmentalGroups(unittest.TestCase):
@@ -216,6 +445,72 @@ class TestEnvironmentalGroups(unittest.TestCase):
         for specialty, expected in cases.items():
             with self.subTest(specialty=specialty):
                 self.assertEqual(specialty_group(specialty, groups), expected)
+
+
+
+
+class TestPropertyConsumerInsuranceAndEstateGroups(unittest.TestCase):
+
+    def test_a_recruit_flag_names_the_specialty_the_case_needs(self):
+        cases = {
+            "Food science / nutrition labeling expert": "Food scientist",
+            "Food analytical chemist / edible oil authentication specialist": "Chemist or chemical engineer",
+            "Forensic engineer specializing in building water-loss causation": "Mechanical or plumbing engineer",
+            "Financial economist (loss causation and damages)": "Securities and financial economist",
+            "Personal property appraiser specializing in firearms": "Personal property appraiser",
+            "Fine art conservator specializing in water damage to original artworks": "Personal property appraiser",
+            "Forensic electrical engineer with utility wildfire ignition experience": "Electrical engineer",
+            "Fire cause and origin investigator": "Fire origin and cause investigator",
+            "Gas distribution/pipeline safety engineer": "Underground utility and pipeline safety expert",
+            "Pediatric Allergist/Immunologist": "Allergist or immunologist",
+            "Neonatology with expertise in necrotizing enterocolitis": "Neonatologist",
+            "Forensic meteorology": "Forensic meteorologist",
+            "Projector photometry / optical metrology": "Display and photometry engineer",
+            "User experience / human-computer interaction expert": "User experience expert",
+            "Recycling systems / materials recovery engineering": "Recycling systems expert",
+            "Water damage restoration estimator": "Construction cost and restoration estimator",
+        }
+        for category in ("consumer_claims", "construction_property", "estates_family", "insurance_property_loss"):
+            groups, _error = load_groups(SPECIALTY_GROUPS_PATH, category)
+            for specialty, expected in cases.items():
+                with self.subTest(category=category, specialty=specialty):
+                    self.assertEqual(specialty_group(specialty, groups), expected)
+
+
+class TestBusinessAndIpGroups(unittest.TestCase):
+
+    def test_a_recruit_flag_names_the_specialty_the_case_needs(self):
+        cases = {
+            "Semiconductor memory design engineer specializing in 3D-stacked DRAM": "Electronics and semiconductor engineer",
+            "Power electronics engineer (DC/DC converter design)": "Electronics and semiconductor engineer",
+            "Wireless communications/RF systems engineer": "Wireless and telecommunications engineer",
+            "Telecommunications/telephony systems engineering": "Wireless and telecommunications engineer",
+            "Video codec engineer with AV1 expertise": "Audio and video systems engineer",
+            "Audio signal processing / spatial audio engineer": "Audio and video systems engineer",
+            "Forensic video/audio examiner": "Audio, video and image forensics examiner",
+            "Digital image / multimedia forensics analyst": "Audio, video and image forensics examiner",
+            "Forensic musicologist": "Music, film and media expert",
+            "Blockchain forensics / cryptocurrency tracing": "Blockchain forensics analyst",
+            "Apparel brand authentication / counterfeit detection": "Product authentication and counterfeit expert",
+            "AI/ML training data provenance and forensics": "AI training data expert",
+            "Freight brokerage / logistics industry expert": "Freight and logistics expert",
+            "Airline revenue management and pricing systems specialist": "Airline industry expert",
+            "Clinical trial biostatistician": "Clinical trial expert",
+            "FDA regulatory affairs / biopharmaceutical manufacturing": "FDA regulatory expert",
+            "Veterinary neurologist": "Veterinarian",
+            "Art appraiser specializing in contemporary art": "Art and collectibles appraiser",
+            "Investment banking / M&A advisory process expert": "Investment banking expert",
+            "Antitrust economist with airline market experience": "Antitrust economist",
+            "Forensic accountant with cryptocurrency and blockchain tracing experience": "Forensic accountant",
+            "Forensic accountant": "Forensic accountant",
+            "Securities economist / financial economist": "Securities and financial economist",
+            "Mechanical engineer specializing in firearm trigger mechanisms": "Firearms expert",
+        }
+        for category in ("financial_regulatory", "commercial_professional_liability", "ip_digital_evidence"):
+            groups, _error = load_groups(SPECIALTY_GROUPS_PATH, category)
+            for specialty, expected in cases.items():
+                with self.subTest(category=category, specialty=specialty):
+                    self.assertEqual(specialty_group(specialty, groups), expected)
 
 
 if __name__ == "__main__":

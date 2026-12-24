@@ -13,7 +13,8 @@ MAX_EXPERTS_SHOWN = 3
 
 def load_title_rules(path: str) -> tuple[list[dict] | None, str | None]:
     """[{"needs": [...], "not": [...], "titles": [...]}]: a specialty that holds a word of needs and
-    none of not is covered by an expert whose title holds a word of titles, the closest word first."""
+    none of not is covered by an expert whose title holds a word of titles, the closest word first.
+    A rule may also have "not_titles": an expert whose title holds one of those is passed over."""
 
     try:
         with open(path, encoding="utf-8") as f:
@@ -66,7 +67,7 @@ def find_experts(specialty: str, rules: list[dict], experts: list[dict]) -> list
             continue
         for expert in experts:
             position = title_position(rule["titles"], expert["title"])
-            if position is None:
+            if position is None or title_position(rule.get("not_titles", []), expert["title"]) is not None:
                 continue
             order = (not expert["retainer"], rule_number, position)
             name = expert["name"]
