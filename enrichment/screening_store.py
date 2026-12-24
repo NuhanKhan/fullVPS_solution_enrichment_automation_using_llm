@@ -1,9 +1,10 @@
-"""Screening results in PostgreSQL: one row per category and radar link."""
+"""Screening results in PostgreSQL: one row per category and radar link, and the experts to name for them."""
 
 import psycopg
 from psycopg.types.json import Jsonb
 from psycopg_pool import ConnectionPool, PoolTimeout
 
+from enrichment.screening_experts import expert_name, searchable_title
 from enrichment.storable_text import storable_json
 
 SAVE_SQL = """
@@ -25,6 +26,15 @@ LOAD_SQL = (
 )
 LINKS_SQL = "SELECT radar_link FROM screenings WHERE category = %s AND version = %s"
 OK_LINKS_SQL = LINKS_SQL + " AND status = 'ok'"
+# The client's rule (2026-12-24): any expert with a referral fee may be used. Active retainers are
+# taken too, because several of them have no fee entered.
+USABLE_EXPERTS_SQL = (
+    "SELECT h.first_name, h.last_name, h.email, h.job_title, h.expert_specialty, h.active_retainer, h.expert_bio, "
+    "(SELECT coalesce(array_agg(e.expert ORDER BY e.expert), '{}') FROM expert_contacts e "
+    " WHERE e.contact_id = h.contact_id) "
+    "FROM hubspot_experts h "
+    "WHERE h.gone_at IS NULL AND (h.referral_fee > 0 OR h.active_retainer) ORDER BY h.contact_id"
+)
 
 
 def save_screening(pool: ConnectionPool, entry: dict) -> tuple[bool | None, str | None]:
@@ -66,3 +76,24 @@ def load_screened_links(pool: ConnectionPool, category: str, version: str,
     except (psycopg.Error, PoolTimeout) as exc:
         return None, f"db: load screened links: {type(exc).__name__}"
     return {row[0] for row in rows}, None
+
+
+def load_usable_experts(pool: ConnectionPool) -> tuple[list[dict] | None, str | None]:
+    """The HubSpot experts we may name: name, title (all the text to search), retainer,
+    about (the bio) and prompts (the linked prompt keys)."""
+
+    try:
+        with pool.connection() as conn:
+            rows = conn.execute(USABLE_EXPERTS_SQL).fetchall()
+    except (psycopg.Error, PoolTimeout) as exc:
+        return None, f"db: load experts: {type(exc).__name__}"
+    experts = []
+    for first, last, email, job_title, specialty, retainer, bio, prompt_keys in rows:
+        experts.append({
+            "name": expert_name(first, last, email),
+            "title": searchable_title(job_title, specialty, prompt_keys),
+            "retainer": retainer,
+            "about": bio or "",
+            "prompts": prompt_keys,
+        })
+    return experts, None

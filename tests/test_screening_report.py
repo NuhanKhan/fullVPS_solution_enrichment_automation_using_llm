@@ -4,13 +4,19 @@ import tempfile
 import unittest
 
 from enrichment.config import SCREENING_CATEGORIES, SPECIALTY_GROUPS_PATH
+from enrichment.screening_experts import find_experts
 from enrichment.screening_report import (
     CASE_COLUMNS,
+    EXPERT_CASE_COLUMNS,
+    EXPERT_SHORTLIST_COLUMNS,
     MAX_NAMES,
+    MISSING_COLUMNS,
     SHORTLIST_COLUMNS,
     case_rows,
+    covered_experts,
     decision_counts,
     load_groups,
+    missing_rows,
     plain,
     shortlist_rows,
     specialty_group,
@@ -244,6 +250,119 @@ class TestShortlist(unittest.TestCase):
         self.assertEqual(names[1:3], ["Payroll analyst 1", "Payroll analyst 2"])
         self.assertEqual(len(names), MAX_NAMES + 1)
         self.assertEqual(names[-1], f"and {12 - MAX_NAMES} more")
+
+
+STAFF = {
+    "groups": GROUPS,
+    "rules": [{"needs": ["economist"], "not": [], "titles": ["economist"]},
+              {"needs": ["timekeeping"], "not": [], "titles": ["timekeeping"]}],
+    "experts": [{"name": "Ann Lee", "title": "Economist", "retainer": False},
+                {"name": "Bob Ray", "title": "Timekeeping", "retainer": False}],
+}
+
+
+class TestExpertColumns(unittest.TestCase):
+
+    def test_each_specialty_of_a_priority_case_gets_its_expert_or_a_recruit_flag(self):
+        rows = case_rows([entry(1, primary=expert("Labor economist", "q"), secondary=expert("Payroll analyst", "q"))],
+                         STAFF)
+
+        self.assertEqual((rows[0]["expert"], rows[0]["second_expert"]),
+                         ("Ann Lee", "RECRUIT: WAGE-AND-HOUR DAMAGES ANALYST"))
+        self.assertEqual(list(rows[0]), EXPERT_CASE_COLUMNS)
+
+    def test_case_with_one_specialty_has_no_second_expert(self):
+        rows = case_rows([entry(1, primary=expert("Labor economist", "q"))], STAFF)
+
+        self.assertEqual(rows[0]["second_expert"], "")
+
+    def test_only_priority_cases_get_an_expert(self):
+        rows = case_rows([entry(1, "REVIEW", primary=expert("Labor economist", "q")), entry(2, "SKIP"), held(3)],
+                         STAFF)
+
+        self.assertEqual([(row["expert"], row["second_expert"]) for row in rows], [("", "")] * 3)
+
+    def test_without_staff_the_tables_are_as_before(self):
+        entries = [entry(1, primary=expert("Labor economist", "q"))]
+
+        self.assertEqual(list(case_rows(entries)[0]), CASE_COLUMNS)
+        self.assertEqual(list(shortlist_rows(entries, GROUPS)[0]), SHORTLIST_COLUMNS)
+
+    def test_shortlist_names_the_experts_and_counts_the_cases_nobody_covers(self):
+        rows = shortlist_rows([
+            entry(1, primary=expert("Payroll timekeeping analyst", "q")),
+            entry(2, primary=expert("Payroll analyst", "q")),
+            entry(3, primary=expert("Payroll analyst", "q")),
+            entry(4, primary=expert("Labor economist", "q")),
+        ], GROUPS, STAFF)
+
+        self.assertEqual([(row["specialty"], row["expert"], row["cases_to_recruit_for"]) for row in rows], [
+            ("Wage-and-hour damages analyst", "Bob Ray; RECRUIT: WAGE-AND-HOUR DAMAGES ANALYST", 2),
+            ("Labor economist", "Ann Lee", 0),
+        ])
+        self.assertEqual(list(rows[0]), EXPERT_SHORTLIST_COLUMNS)
+
+    def test_shortlist_shows_the_three_experts_with_the_most_cases(self):
+        people = [{"name": name, "title": title, "retainer": False} for name, title in (
+            ("A", "one"), ("B", "two"), ("C", "two"), ("D", "two"))]
+        rules = [{"needs": ["one"], "not": [], "titles": ["one"]}, {"needs": ["two"], "not": [], "titles": ["two"]}]
+        staff = {"groups": GROUPS, "rules": rules, "experts": people}
+        rows = shortlist_rows([
+            entry(1, primary=expert("Payroll one", "q")),
+            entry(2, primary=expert("Payroll two", "q")),
+            entry(3, primary=expert("Payroll two", "q")),
+        ], GROUPS, staff)
+
+        self.assertEqual(rows[0]["expert"], "B; C; D")
+
+    def test_case_that_names_one_specialty_twice_is_covered_when_either_name_is(self):
+        rows = shortlist_rows([entry(1, primary=expert("Payroll analyst", "q"),
+                                     secondary=expert("Payroll timekeeping analyst", "q"))], GROUPS, STAFF)
+
+        self.assertEqual((rows[0]["expert"], rows[0]["cases_to_recruit_for"]), ("Bob Ray", 0))
+
+    def test_covered_experts_are_named_per_priority_case(self):
+        entries = [
+            entry(1, primary=expert("Labor economist", "q")),
+            entry(2, primary=expert("Payroll analyst", "q")),
+            entry(3, primary=expert("Payroll analyst", "q"), secondary=expert("Labor economist", "q")),
+            entry(4, "REVIEW", primary=expert("Labor economist", "q")),
+            entry(5, "SKIP"), held(6),
+            entry(7, primary=expert("Labor economist", "q"), secondary=expert("Labor economist", "q")),
+        ]
+        names = find_experts("Labor economist", STAFF["rules"], STAFF["experts"])
+        self.assertTrue(names)
+
+        self.assertEqual(covered_experts(entries, STAFF), {
+            "https://radar.example.com/1": names,
+            "https://radar.example.com/3": names,
+            "https://radar.example.com/7": names,
+        })
+
+    def test_missing_rows_are_the_priority_cases_nobody_covers(self):
+        entries = [
+            entry(1, primary=expert("Labor economist", "q")),
+            entry(2, primary=expert("Payroll analyst", "why paid"), secondary=expert("Archaeologist", "q")),
+            entry(3, primary=expert("Payroll analyst", "q"), secondary=expert("Labor economist", "q")),
+            entry(4, "REVIEW", primary=expert("Archaeologist", "q")),
+            entry(5, "SKIP"), held(6),
+        ]
+
+        rows = missing_rows(entries, STAFF)
+
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(list(rows[0]), MISSING_COLUMNS)
+        self.assertEqual(rows[0]["radar_link"], "https://radar.example.com/2")
+        self.assertEqual(rows[0]["recruit_for"], "Wage-and-hour damages analyst; Archaeologist")
+        self.assertEqual(rows[0]["question"], "why paid")
+        self.assertIn("Payroll analyst", rows[0]["why_nobody"])
+        self.assertIn("Archaeologist", rows[0]["why_nobody"])
+
+    def test_missing_rows_name_a_shared_specialty_once(self):
+        rows = missing_rows([entry(1, primary=expert("Payroll analyst", "q"),
+                                   secondary=expert("Wage and hour expert", "q"))], STAFF)
+
+        self.assertEqual(rows[0]["recruit_for"], "Wage-and-hour damages analyst")
 
 
 if __name__ == "__main__":

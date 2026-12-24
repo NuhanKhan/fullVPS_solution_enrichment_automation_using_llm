@@ -7,6 +7,7 @@ from enrichment.config import (
     COMPLAINT_LINK_COLUMN,
     ESTIMATED_COST_PER_READING,
     MATCH_FROM_READING,
+    SCREENED_EXPERTS_KEY,
 )
 from enrichment.email_lookup import fill_missing_emails, known_from_saved, name_key
 from enrichment.format_output import build_output_rows, format_value
@@ -279,7 +280,7 @@ def read_complaint(pool, openrouter_client, reader: dict, row_index: int, url: s
 
 
 def match_complaint(pool, engine, url: str, reader_summary: str, row_index: int, steps,
-                    month: MonthBudget | None = None) -> dict:
+                    month: MonthBudget | None = None, named: list[str] | tuple = ()) -> dict:
     """A stored match, or the engine's answer then the store. Never raises for a failed call.
 
     Returns the entry, its cost, the error, and the raw scores the engine kept.
@@ -332,7 +333,7 @@ def match_complaint(pool, engine, url: str, reader_summary: str, row_index: int,
     if save_error:
         logging.warning(f"row {row_index}: match not kept: {save_error}")
 
-    predictions = engine.predictions(entry)
+    predictions = engine.predictions(entry, named)
     steps.record("match", "ok", started_at, duration, cost, match_detail(predictions, raw.get("unknown") or []),
                  meta=meta, reservation=reservation)
     if reservation and steps.last_failed and month is not None:
@@ -405,6 +406,12 @@ def from_reading_rows(pool, openrouter_client, expert: str, prompts: dict | None
     return add_attorney_side(rows, reading.get("attorneys") or []), cost
 
 
+def written_from_reading(expert: str, prompts: dict | None) -> bool:
+    """An expert whose rows come from the neutral reading: MEDILEX, and a HubSpot expert without a prompt."""
+
+    return expert in MATCH_FROM_READING or bool((prompts or {}).get("from_reading"))
+
+
 def ask_expert(pool, mistral_client, openrouter_client, prompts_by_expert: dict, expert: str,
                row: dict, reading: dict | None, source: str | None, lookup_enabled: bool,
                redo_changed: bool, known: dict, text_source, steps,
@@ -416,7 +423,7 @@ def ask_expert(pool, mistral_client, openrouter_client, prompts_by_expert: dict,
     """
 
     prompts = prompts_by_expert.get(expert)
-    if expert in MATCH_FROM_READING and reading is not None:
+    if written_from_reading(expert, prompts) and reading is not None:
         return from_reading_rows(
             pool, openrouter_client, expert, prompts, row, reading, source, lookup_enabled,
             known, steps, month=month,
@@ -476,8 +483,9 @@ def process_match_row(pool, mistral_client, openrouter_client, engine, reader, p
 
     reading = read["reading"]
     source = read["source"]
+    named = row.get(SCREENED_EXPERTS_KEY) or []
     match = match_complaint(pool, engine, url, reading.get("summary") or "", row_index, steps,
-                            month=month)
+                            month=month, named=named)
     cost += match["cost"]
 
     if match["error"]:
@@ -494,7 +502,7 @@ def process_match_row(pool, mistral_client, openrouter_client, engine, reader, p
                                                  reading.get("summary")))
         return output_rows, cost
 
-    predictions = engine.predictions(match["entry"])
+    predictions = engine.predictions(match["entry"], named)
     if not predictions:
         top = top_score(match["raw"])
         percent = top[1] if top else ""

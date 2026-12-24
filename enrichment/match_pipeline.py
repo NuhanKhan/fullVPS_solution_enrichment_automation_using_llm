@@ -17,25 +17,29 @@ from enrichment.ask_experts import experts_to_ask
 from enrichment.budget import check_month
 from enrichment.config import (
     COMPLAINT_LINK_COLUMN,
+    ESTIMATED_COST_PER_HUBSPOT_MATCH,
+    ESTIMATED_COST_PER_JEV_MATCH,
     ESTIMATED_COST_PER_MATCH_ROW,
     ESTIMATED_COST_PER_READING,
     ESTIMATED_LLM_COST_PER_ROW,
+    HUBSPOT_FIT_THRESHOLD,
     JEV_FIT_THRESHOLD,
     JEV_MAX_MATCHES,
     JEV_MODEL,
     JEV_STRONG_THRESHOLD,
-    MATCH_FROM_READING,
     MATCH_LEFT_OUT,
     MATCH_RUN_EXPERT,
     NON_PDF_HOSTS,
     OPENROUTER_API_KEY,
+    SCREENED_EXPERTS_KEY,
 )
 from enrichment.decisions import get_decisions_session
 from enrichment.expert_profiles import DEFAULT_PROFILES_PATH, load_profiles
 from enrichment.fit_field import fit_is_missing
+from enrichment.hubspot_profiles import pool_profiles
 from enrichment.jev_match import JevEngine, jev_version, load_jev_question
 from enrichment.job_queue import add_jobs, create_run, queued_jobs, requeue_working
-from enrichment.match_row import process_match_row
+from enrichment.match_row import process_match_row, written_from_reading
 from enrichment.pipeline import (
     cleared_run_error,
     load_prompts,
@@ -45,6 +49,8 @@ from enrichment.pipeline import (
 from enrichment.reader import load_reader_prompt, reader_version
 from enrichment.run_lock import acquire_run_lock, release_run_lock
 from enrichment.run_plan import is_non_pdf_link, lookup_still_owed
+from enrichment.screening_staff import load_covered_experts
+from enrichment.screening_store import load_usable_experts
 from enrichment.store import (
     load_extracts_of_urls,
     load_matches_of_urls,
@@ -116,6 +122,75 @@ def load_match_setup(profiles_path: str = DEFAULT_PROFILES_PATH,
     return (setup, None)
 
 
+def load_hubspot_setup(pool: ConnectionPool,
+                       profiles_path: str = DEFAULT_PROFILES_PATH) -> tuple[dict | None, str | None]:
+    """The setup of a screened sheet: the experts are the HubSpot experts we may use, nobody else.
+
+    An expert with a prompt is matched by the written profile and then asked with that prompt. The
+    others are matched by title and bio, and their rows are written from the neutral reading. No prompt
+    checks them, so only a strong match counts, or a possible one that the screening named too: on 220
+    judged not-fits that named 2% instead of 32% (2026-12-24).
+    """
+
+    setup, error = load_match_setup(profiles_path)
+    if error:
+        return (None, error)
+    experts, error = load_usable_experts(pool)
+    if error:
+        return (None, error)
+    if not experts:
+        return (None, "hubspot: no experts in the HubSpot copy, run hubspot_tool.py copy first")
+
+    profiles, from_reading = pool_profiles(experts, setup["profiles"])
+    prompts_by_expert = dict(setup["prompts_by_expert"])
+    shared = next(iter(prompts_by_expert.values()))
+    for name in from_reading:
+        prompts_by_expert[name] = {
+            "from_reading": True,
+            "lookup_system": shared["lookup_system"],
+            "lookup_user": shared["lookup_user"],
+            "lookup_rule": {"all_named": True},
+        }
+    logging.info(f"{len(profiles)} HubSpot experts in the matchmaker, {len(from_reading)} by title and bio")
+    return ({
+        **setup,
+        "profiles": profiles,
+        "prompts_by_expert": prompts_by_expert,
+        "jev_version": jev_version(profiles, setup["question"], JEV_MODEL, setup["reader"]["version"]),
+        "fit_threshold": HUBSPOT_FIT_THRESHOLD,
+        "estimated_match_cost": ESTIMATED_COST_PER_HUBSPOT_MATCH,
+        "strong_only": frozenset(from_reading),
+    }, None)
+
+
+def load_setup_for(pool: ConnectionPool, screened: str | None,
+                   profiles_path: str) -> tuple[dict | None, str | None]:
+    if screened:
+        return load_hubspot_setup(pool, profiles_path)
+    return load_match_setup(profiles_path)
+
+
+def keep_screened(pool: ConnectionPool, category: str,
+                  selected: list[dict]) -> tuple[list[dict] | None, str | None]:
+    """Only the rows whose case the screening put in PRIORITY and one of our experts covers.
+
+    Each row kept carries those experts, so the matchmaker knows them whenever the row is worked on.
+    """
+
+    covered, error = load_covered_experts(pool, category)
+    if error:
+        return (None, error)
+    kept = []
+    for row in selected:
+        experts = covered.get(str(row.get("Radar Link", "")).strip())
+        if experts:
+            kept.append({**row, SCREENED_EXPERTS_KEY: experts})
+    if not kept:
+        return (None, f"match: no screened case of {category} in this tab is covered by an expert")
+    logging.info(f"screened {category}: {len(kept)} of {len(selected)} rows are PRIORITY and covered")
+    return (kept, None)
+
+
 def home_expert_error(setup: dict, home_expert: str | None) -> str | None:
     """A home expert must be an expert whose prompts are loaded."""
 
@@ -133,8 +208,10 @@ def make_engine(setup: dict, session) -> JevEngine:
 
     return JevEngine(
         session, OPENROUTER_API_KEY, JEV_MODEL, setup["question"], setup["profiles"],
-        JEV_FIT_THRESHOLD, JEV_STRONG_THRESHOLD, JEV_MAX_MATCHES,
+        setup.get("fit_threshold", JEV_FIT_THRESHOLD), JEV_STRONG_THRESHOLD, JEV_MAX_MATCHES,
         summary_mode="reader", reader_version=setup["reader"]["version"],
+        estimated_cost=setup.get("estimated_match_cost", ESTIMATED_COST_PER_JEV_MATCH),
+        strong_only=setup.get("strong_only", frozenset()),
     )
 
 
@@ -211,20 +288,24 @@ def match_plan(pool: ConnectionPool, selected: list[dict], setup: dict, prompt_c
     to_read = complaints - readings_saved - no_pdf
     to_match = complaints - matches_saved - no_pdf
 
+    named = {}
+    for row in selected:
+        named[row[COMPLAINT_LINK_COLUMN].strip()] = row.get(SCREENED_EXPERTS_KEY) or []
+
     answers_saved = 0
     answers_to_buy = 0
     lookups_owed = 0
     for url in urls:
         if url not in readings or url not in matches:
             continue
-        predictions = engine.predictions(matches[url])
+        predictions = engine.predictions(matches[url], named.get(url, []))
         saved = {}
         for entry in extracts.get(url, []):
             saved[entry["expert"]] = entry
         for expert in experts_to_ask(predictions, home=home_expert):
-            if expert in MATCH_FROM_READING:
-                continue
             prompts = setup["prompts_by_expert"][expert]
+            if written_from_reading(expert, prompts):
+                continue
             entry = saved.get(expert)
             if entry is None or fit_is_missing(entry.get("extract") or {}, prompts["fit_field"]):
                 answers_to_buy += 1
@@ -239,10 +320,8 @@ def match_plan(pool: ConnectionPool, selected: list[dict], setup: dict, prompt_c
     older_prompts = 0
     for entries in extracts.values():
         for entry in entries:
-            if entry["expert"] in MATCH_FROM_READING:
-                continue
             prompts = setup["prompts_by_expert"].get(entry["expert"])
-            if prompts is None:
+            if prompts is None or written_from_reading(entry["expert"], prompts):
                 continue
             if entry.get("prompt_version") != prompts["expert_version"]:
                 older_prompts += 1
@@ -335,7 +414,8 @@ def run_match_pipeline(pool: ConnectionPool, service, mistral_client, openrouter
                        max_cost: float | None, workers: int,
                        profiles_path: str = DEFAULT_PROFILES_PATH,
                        make_session: Callable[[], object] = get_decisions_session,
-                       home_expert: str | None = None
+                       home_expert: str | None = None,
+                       screened: str | None = None
                        ) -> tuple[dict | None, str | None]:
     """Read a whole tab, plan it, queue the first row of each link, and run every complaint.
 
@@ -343,22 +423,34 @@ def run_match_pipeline(pool: ConnectionPool, service, mistral_client, openrouter
     before a client or a session is built. prompt_change is "stop", "redo" or "keep", as in an
     expert run. Rows with a link an earlier row already had are left out and counted in the run's
     settings. home_expert, the expert whose file this is, is always asked and is stored on the run.
+    screened, a screening category, keeps the PRIORITY cases one of our experts covers and matches them
+    with the HubSpot experts; it is stored on the run too.
     Returns (summary, None) or (None, error).
     """
 
-    setup, error = load_match_setup(profiles_path)
+    setup, error = load_setup_for(pool, screened, profiles_path)
     if error:
         return (None, error)
     error = home_expert_error(setup, home_expert)
     if error:
         return (None, error)
 
-    prepared, error = prepare_sheet(service, link, input_tab, output_tab, start_row, limit)
+    if screened:
+        limit_rows = None
+    else:
+        limit_rows = limit
+    prepared, error = prepare_sheet(service, link, input_tab, output_tab, start_row, limit_rows)
     if error:
         return (None, error)
     sheet_id = prepared["sheet_id"]
     input_tab = prepared["input_tab"]
     selected = prepared["selected"]
+    if screened:
+        selected, error = keep_screened(pool, screened, selected)
+        if error:
+            return (None, error)
+        if limit is not None:
+            selected = selected[:limit]
 
     first_rows, repeats = split_repeats(selected)
     lookup_state = "on"
@@ -406,6 +498,7 @@ def run_match_pipeline(pool: ConnectionPool, service, mistral_client, openrouter
         "reader_version": setup["reader"]["version"],
         "match_version": setup["jev_version"],
         "home_expert": home_expert,
+        "screened": screened,
     }
     run_id, error = create_run(pool, sheet_id, input_tab, output_tab, MATCH_RUN_EXPERT, settings)
     if error:
@@ -454,7 +547,7 @@ def resume_match_run(pool: ConnectionPool, mistral_client, openrouter_client, ru
 
     home_expert = settings.get("home_expert")
 
-    setup, error = load_match_setup(profiles_path)
+    setup, error = load_setup_for(pool, settings.get("screened"), profiles_path)
     if error:
         return (None, error)
     error = home_expert_error(setup, home_expert)

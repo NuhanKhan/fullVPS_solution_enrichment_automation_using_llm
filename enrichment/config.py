@@ -91,6 +91,7 @@ ESTIMATED_COST_PER_READING = 0.0035
 # One shared prompt, one guidance file per category beside it, one result per category and radar link.
 SCREENING_DIR = "prompts/screening"
 SPECIALTY_GROUPS_PATH = "prompts/screening/specialty_groups.json"
+EXPERT_TITLES_PATH = "prompts/screening/expert_titles.json"
 SCREENING_MODEL = EXTRACT_MODEL
 SCREENING_MAX_TOKENS = 16000  # reasoning counts; a limit of 8,000 cut off a third of the matchmaker's calls
 # Measured on 1,097 employment rows (2026-12-21): $0.0016 a row with a summary, $0.0003 without one
@@ -111,6 +112,7 @@ SCREENING_CATEGORIES = {
     "Construction and Property": "construction_property",
 }
 SCREENING_SHORTLIST_TAB = "Specialty shortlist"
+SCREENING_MISSING_TAB = "No Experts Found"
 EMAIL_LOOKUP_MODEL = "perplexity/sonar"
 # The matchmaker reads one summary and ranks the experts. It uses the same allowed providers as
 # the expert prompts, one attempt, and a small output limit because it returns a short list.
@@ -188,6 +190,13 @@ DECISIONS_PRICE_PER_MILLION = 0.042
 # Not measured: about 14,000 input tokens (41 questions) at the list price. The two engines keep
 # separate estimates.
 ESTIMATED_COST_PER_JEV_MATCH = 0.0006
+# A screened sheet is matched with every HubSpot expert we may use (about 300 questions a complaint).
+# A title says less than a written profile, so the cut-off is higher: at 0.5 it found 97% of the
+# strong fits with a bio and 79% without one (2026-12-24, 419 judged complaints).
+HUBSPOT_FIT_THRESHOLD = 0.5
+# The key under which a queued row carries the experts its screening named.
+SCREENED_EXPERTS_KEY = "screened_experts"
+ESTIMATED_COST_PER_HUBSPOT_MATCH = 0.004
 
 # The user chooses which providers may answer, and a change needs a look at their location and
 # data policy first. A request is only sent to these endpoints, in the US, that keep nothing
@@ -251,6 +260,7 @@ FIRM_NAME_STOPWORDS = (
 # Sheet defaults. The sheet itself comes from --link, the input tab from the link's gid or --input-tab.
 # Each run gets its own tab unless --output-tab names one.
 OUTPUT_TAB_PATTERN = "Output run {run_id}"
+NOT_FIT_TAB_PATTERN = "Not a fit run {run_id}"
 RETRY_OUTPUT_TAB_PATTERN = "Output run {run_id} retry {attempt}"
 COMPLAINT_LINK_COLUMN = "Complaint Link"
 WRITE_EVERY_ROWS = 10

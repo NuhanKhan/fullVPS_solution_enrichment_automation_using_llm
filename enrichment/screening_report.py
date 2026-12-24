@@ -1,9 +1,15 @@
 """Screening results -> the case table and the shortlist of specialties. Pure, but for load_groups."""
 
 import json
-import re
 
 from enrichment.config import COMPLAINT_LINK_COLUMN
+from enrichment.screening_experts import (
+    MAX_EXPERTS_SHOWN,
+    expert_cell,
+    find_experts,
+    recruit_text,
+)
+from enrichment.screening_text import plain, specialty_group
 
 HELD = "HELD FOR REVIEW"
 DECISION_ORDER = ("PRIORITY", "REVIEW", HELD, "SKIP")
@@ -22,6 +28,13 @@ SHORTLIST_COLUMNS = [
     "specialty", "priority_cases", "pattern", "as_primary", "as_secondary",
     "questions", "strongest_stakes", "example_cases", "names_used",
 ]
+MISSING_COLUMNS = [
+    "case_name", "recruit_for", "why_nobody", "question", "summary", "claims", "radar_link", "complaint_link",
+    "sheet_row",
+]
+# With --experts: the expert next to the case name, and next to the number of cases
+EXPERT_CASE_COLUMNS = [*CASE_COLUMNS[:2], "expert", "second_expert", *CASE_COLUMNS[2:]]
+EXPERT_SHORTLIST_COLUMNS = [*SHORTLIST_COLUMNS[:2], "expert", "cases_to_recruit_for", *SHORTLIST_COLUMNS[2:]]
 
 
 def load_groups(path: str, category: str) -> tuple[list[dict] | None, str | None]:
@@ -38,21 +51,6 @@ def load_groups(path: str, category: str) -> tuple[list[dict] | None, str | None
         return None, f"read: {path}: {e}"
 
 
-def plain(text: str) -> str:
-    return " ".join(re.sub(r"[^a-z0-9]+", " ", text.lower()).split())
-
-
-def specialty_group(specialty: str, groups: list[dict]) -> str:
-    """The shared name of a specialty, or its own name when no group knows it."""
-
-    name = plain(specialty)
-    for group in groups:
-        for word in group["words"]:
-            if word in name:
-                return group["group"]
-    return " ".join(specialty.split())
-
-
 def entry_decision(entry: dict) -> str:
     if entry["status"] == "held":
         return HELD
@@ -66,9 +64,14 @@ def decision_counts(entries: list[dict]) -> dict:
     return counts
 
 
-def case_rows(entries: list[dict]) -> list[dict]:
-    """One row per case, PRIORITY first, in sheet order within a decision."""
+def case_rows(entries: list[dict], staff: dict | None = None) -> list[dict]:
+    """One row per case, PRIORITY first, in sheet order within a decision.
 
+    With staff (rules, groups and experts) a PRIORITY case also names our expert for each
+    specialty, or the specialty to recruit for.
+    """
+
+    columns = CASE_COLUMNS if staff is None else EXPERT_CASE_COLUMNS
     rows = []
     for entry in sorted(entries, key=lambda item: DECISION_ORDER.index(entry_decision(item))):
         source = entry["row"]
@@ -93,12 +96,65 @@ def case_rows(entries: list[dict]) -> list[dict]:
             "claims": source.get("Claims"),
             "industry": source.get("Industry"),
             "summary": source.get("Summary"),
+            "expert": None,
+            "second_expert": None,
         }
+        if staff is not None and entry_decision(entry) == "PRIORITY":
+            if primary:
+                values["expert"] = expert_cell(primary["specialty"], staff)
+            if secondary:
+                values["second_expert"] = expert_cell(secondary["specialty"], staff)
         row = {}
-        for column in CASE_COLUMNS:
+        for column in columns:
             value = values[column] if column in values else result.get(column)
             row[column] = "" if value is None else value
         rows.append(row)
+    return rows
+
+
+def covered_experts(entries: list[dict], staff: dict) -> dict:
+    """{radar link: names} of the PRIORITY cases our experts cover, for either specialty."""
+
+    covered = {}
+    for entry in entries:
+        if entry_decision(entry) != "PRIORITY":
+            continue
+        for role in ("primary_expert", "secondary_expert"):
+            needed = entry["result"][role]
+            if not needed:
+                continue
+            for name in find_experts(needed["specialty"], staff["rules"], staff["experts"]):
+                names = covered.setdefault(entry["radar_link"], [])
+                if name not in names:
+                    names.append(name)
+    return covered
+
+
+def missing_rows(entries: list[dict], staff: dict) -> list[dict]:
+    """The PRIORITY cases none of our experts covers, in sheet order, with who to recruit and why."""
+
+    covered = covered_experts(entries, staff)
+    rows = []
+    for entry in entries:
+        if entry_decision(entry) != "PRIORITY" or entry["radar_link"] in covered:
+            continue
+        source = entry["row"]
+        needed = [entry["result"][role] for role in ("primary_expert", "secondary_expert") if entry["result"][role]]
+        groups = []
+        for expert in needed:
+            add_once(groups, specialty_group(expert["specialty"], staff["groups"]))
+        specialties = " or ".join(expert["specialty"] for expert in needed)
+        rows.append({
+            "case_name": source.get("Case Name") or "",
+            "recruit_for": "; ".join(groups),
+            "why_nobody": f"No expert in HubSpot has a job title for: {specialties}",
+            "question": needed[0]["question_to_evaluate"] if needed else "",
+            "summary": source.get("Summary") or "",
+            "claims": source.get("Claims") or "",
+            "radar_link": entry["radar_link"],
+            "complaint_link": source.get(COMPLAINT_LINK_COLUMN) or "",
+            "sheet_row": source.get("row_index") or "",
+        })
     return rows
 
 
@@ -129,11 +185,26 @@ def names_text(names: list[list]) -> str:
     return "; ".join(shown)
 
 
-def shortlist_rows(entries: list[dict], groups: list[dict]) -> list[dict]:
+def shortlist_expert(found: dict) -> tuple[str, int]:
+    """The experts with the most cases of a specialty, and how many cases none of ours covers."""
+
+    names = sorted(found["experts"], key=lambda name: -len(found["experts"][name]))
+    parts = names[:MAX_EXPERTS_SHOWN]
+    covered = set()
+    for links in found["experts"].values():
+        covered.update(links)
+    to_recruit_for = len(found["cases"]) - len(covered)
+    if to_recruit_for:
+        parts.append(recruit_text(found["name"]))
+    return "; ".join(parts), to_recruit_for
+
+
+def shortlist_rows(entries: list[dict], groups: list[dict], staff: dict | None = None) -> list[dict]:
     """PRIORITY cases by specialty, the most supported first.
 
     A case counts once for a specialty however often it names it, and the cases with the largest
-    documented amounts are the examples. REVIEW, SKIP and held results are never counted.
+    documented amounts are the examples. REVIEW, SKIP and held results are never counted. With
+    staff, each specialty also names our experts and counts the cases to recruit for.
     """
 
     specialties = {}
@@ -147,6 +218,7 @@ def shortlist_rows(entries: list[dict], groups: list[dict]) -> list[dict]:
             group = specialty_group(expert["specialty"], groups)
             found = specialties.setdefault(plain(group), {
                 "name": group, "cases": {}, "primary": set(), "secondary": set(), "questions": [], "names": {},
+                "experts": {},
             })
             found["cases"][entry["radar_link"]] = entry["result"]
             found[role].add(entry["radar_link"])
@@ -154,6 +226,9 @@ def shortlist_rows(entries: list[dict], groups: list[dict]) -> list[dict]:
             name = " ".join(expert["specialty"].split())
             known = found["names"].setdefault(plain(name), [name, 0])
             known[1] += 1
+            if staff is not None:
+                for person in find_experts(name, staff["rules"], staff["experts"]):
+                    found["experts"].setdefault(person, set()).add(entry["radar_link"])
 
     rows = []
     for found in specialties.values():
@@ -164,7 +239,7 @@ def shortlist_rows(entries: list[dict], groups: list[dict]) -> list[dict]:
             if text:
                 add_once(stakes, text)
         examples = [f"{result['case_name']}: {result['radar_link']}" for result in cases[:MAX_EXAMPLES]]
-        rows.append({
+        values = {
             "specialty": found["name"],
             "priority_cases": len(cases),
             "pattern": "recurring" if len(cases) > 1 else "one-off",
@@ -174,6 +249,10 @@ def shortlist_rows(entries: list[dict], groups: list[dict]) -> list[dict]:
             "strongest_stakes": "\n".join(stakes[:MAX_EXAMPLES]),
             "example_cases": "\n".join(examples),
             "names_used": names_text(list(found["names"].values())),
-        })
+        }
+        if staff is not None:
+            values["expert"], values["cases_to_recruit_for"] = shortlist_expert(found)
+        columns = SHORTLIST_COLUMNS if staff is None else EXPERT_SHORTLIST_COLUMNS
+        rows.append({column: values[column] for column in columns})
     rows.sort(key=lambda row: (-row["priority_cases"], row["specialty"]))
     return rows

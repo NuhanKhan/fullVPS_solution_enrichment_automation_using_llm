@@ -32,6 +32,7 @@ from enrichment.job_queue import (
     start_retry,
 )
 from enrichment.match_pipeline import (
+    load_hubspot_setup,
     load_match_setup,
     make_engine,
     match_estimate,
@@ -43,6 +44,8 @@ from enrichment.match_pipeline import (
     split_repeats,
 )
 from enrichment.pipeline import retry_plan
+from enrichment.screening_run import load_screening_prompts
+from enrichment.screening_store import save_screening
 from enrichment.store import save_extract, save_match, save_reading
 from match_tool import build_engine
 from tests.test_board_runner import FakeService
@@ -825,6 +828,218 @@ class TestHomeExpertRun(MatchPipelineTestCase):
 
         self.assertIsNone(summary)
         self.assertIn("nobody_at_all", error)
+
+
+class TestScreenedRun(MatchPipelineTestCase):
+    """A screened sheet: only the cases one of our experts covers, matched with the HubSpot experts."""
+
+    CATEGORY = "consumer_claims"
+
+    def setUp(self):
+        super().setUp()
+        with self.pool.connection() as conn:
+            conn.execute("DELETE FROM expert_contacts")
+            conn.execute("DELETE FROM hubspot_experts")
+            conn.execute("DELETE FROM screenings")
+            conn.execute("INSERT INTO hubspot_experts (contact_id, first_name, last_name, job_title, expert_bio, "
+                         "referral_fee) VALUES (1, 'Tox', 'One', 'Toxicology', 'Studies poisons.', 1000), "
+                         "(2, 'Ari', 'Doc', 'Emergency', NULL, 500)")
+            conn.execute("INSERT INTO expert_contacts (expert, contact_id) VALUES (%s, 2)", (EXPERT_A,))
+        prompts, error = load_screening_prompts(self.CATEGORY)
+        self.assertIsNone(error)
+        self.save_screening("r1", "Medical toxicologist", prompts["version"])
+        self.save_screening("r2", "Archaeologist", prompts["version"])
+        self.save_screening("r3", "Medical toxicologist", "an older prompt")
+        self.high_for = {URL_A: ["Tox One", EXPERT_A], URL_B: ["Tox One"], URL_C: ["Tox One"]}
+
+    def save_screening(self, radar: str, specialty: str, version: str) -> None:
+        needed = {"specialty": specialty, "relevant_experience": "e", "question_to_evaluate": "q"}
+        saved, error = save_screening(self.pool, {
+            "category": self.CATEGORY, "radar_link": radar, "version": version, "status": "ok", "kind": None,
+            "row": {"row_index": 2}, "result": {"decision": "PRIORITY", "primary_expert": needed, "secondary_expert": None},
+            "flags": [], "raw_reply": "{}", "error": None, "cost": 0.0, "provider": "", "tokens_in": 0,
+            "tokens_out": 0, "tokens_reasoning": 0, "seconds": 0.0,
+        })
+        self.assertIsNone(error)
+        self.assertTrue(saved)
+
+    def tab(self) -> list[list]:
+        return [["Radar Link", "Complaint Link"], [" r1 ", URL_A], ["r2", URL_B], ["r3", URL_C], ["r4", URL_C]]
+
+    def run_screened(self, **kwargs):
+        return run_match_pipeline(
+            self.pool, self.service(self.tab()), None, kwargs.pop("openrouter", None) or FakeOpenRouter(), SHEET_LINK,
+            None, None, 2, kwargs.pop("limit", None), kwargs.pop("lookup_enabled", False), "stop",
+            kwargs.pop("dry_run", False), None, 1, make_session=lambda: None, screened=kwargs.pop("screened", self.CATEGORY),
+        )
+
+    def test_only_covered_cases_run_and_both_kinds_of_expert_write_rows(self):
+        openrouter = FakeOpenRouter()
+
+        summary, error = self.run_screened(openrouter=openrouter)
+
+        self.assertIsNone(error)
+        rows = self.job_rows(summary["run_id"])
+        self.assertEqual({row["pdf_url"] for row in rows}, {URL_A})
+        self.assertEqual({row["expert"] for row in rows}, {EXPERT_A, "Tox One"})
+        self.assertEqual(len(openrouter.completions.extract_prompts), 1)
+        by_title = next(row for row in rows if row["expert"] == "Tox One")
+        self.assertEqual((by_title["attorney_last_name"], by_title["match_fit"]), ("Ruiz", "strong_fit"))
+        run, _error = get_run(self.pool, summary["run_id"])
+        self.assertEqual(run["settings"]["screened"], self.CATEGORY)
+
+    def test_only_hubspot_experts_are_asked_about(self):
+        asked = []
+
+        def fake_ask(session, api_key, model, state, questions, *args, **kwargs):
+            asked.append(set(questions))
+            return self.fake_ask_factory(self.high_for)(session, api_key, model, state, questions)
+
+        with patch("enrichment.jev_match.ask_decisions", side_effect=fake_ask):
+            _summary, error = self.run_screened()
+
+        self.assertIsNone(error)
+        self.assertEqual(asked, [{"Tox One", EXPERT_A}])
+
+    def scores(self, probabilities: dict):
+        """Answer the matchmaker's questions with these probabilities per expert."""
+
+        def fake_ask(session, api_key, model, state, questions, *args, **kwargs):
+            answers = {}
+            for key in questions:
+                none, possible, strong = probabilities.get(key, [0.98, 0.01, 0.01])
+                answers[key] = {"type": "score", "probabilities": {"0": none, "1": possible, "2": strong}}
+            return answers, MATCH_COST, {"provider": "TypeSafe", "tokens_in": 40, "tokens_out": 7}, None
+
+        return patch("enrichment.jev_match.ask_decisions", side_effect=fake_ask)
+
+    def add_person(self, contact_id: int, first: str, last: str, title: str) -> None:
+        with self.pool.connection() as conn:
+            conn.execute("INSERT INTO hubspot_experts (contact_id, first_name, last_name, job_title, referral_fee) "
+                         "VALUES (%s, %s, %s, %s, 100)", (contact_id, first, last, title))
+
+    def test_a_possible_match_counts_only_for_the_expert_the_screening_named(self):
+        self.add_person(3, "Bo", "Ray", "Appraiser")
+        possible = [0.1, 0.7, 0.2]
+
+        with self.scores({"Tox One": possible, "Bo Ray": possible}):
+            summary, error = self.run_screened()
+
+        self.assertIsNone(error)
+        rows = self.job_rows(summary["run_id"])
+        self.assertEqual({(row["expert"], row["match_fit"]) for row in rows}, {("Tox One", "possible_fit")})
+        self.assertNotIn("screened_experts", rows[0])
+        self.assertEqual(self.rows("SELECT detail FROM job_steps WHERE step = 'match'"), [("1 experts: Tox One 90",)])
+
+    def test_plan_counts_the_answer_of_a_named_expert_beyond_the_best_five(self):
+        with self.pool.connection() as conn:
+            conn.execute("UPDATE hubspot_experts SET job_title = 'Medical toxicology' WHERE contact_id = 2")
+        for number in range(10, 16):
+            self.add_person(number, "Pal", f"N{number}", "Appraiser")
+        self.setup, error = load_hubspot_setup(self.pool)
+        self.assertIsNone(error)
+        self.profiles = self.setup["profiles"]
+        self.save_reading(URL_A)
+        scores = {key: [0.02, 0.08, 0.9] for key in self.profiles}
+        scores[EXPERT_A] = [0.3, 0.6, 0.1]
+        self.save_match_scores(URL_A, scores)
+
+        plan, error = self.run_screened(dry_run=True)
+
+        self.assertIsNone(error)
+        self.assertEqual((plan["to match"], plan["answers to buy"]), (0, 1))
+
+    def test_the_cut_off_for_hubspot_experts_is_higher(self):
+        setup, error = load_hubspot_setup(self.pool)
+        self.assertIsNone(error)
+        engine = make_engine(setup, None)
+        weekly = make_engine(self.setup, None)
+        entry = {"raw": {"scores": {"Tox One": [0.6, 0.1, 0.3]}}}
+
+        self.assertEqual(engine.predictions(entry), [])
+        self.assertEqual(len(weekly.predictions(entry)), 1)
+        self.assertGreater(engine.estimated_cost, weekly.estimated_cost)
+        self.assertNotEqual(setup["jev_version"], self.setup["jev_version"])
+        self.assertEqual(engine.version, setup["jev_version"])
+
+    def test_missing_emails_of_a_title_expert_are_looked_up(self):
+        openrouter = FakeOpenRouter()
+        with patch.dict(READING["attorneys"][0], {"email": None}):
+            summary, error = self.run_screened(openrouter=openrouter, lookup_enabled=True)
+
+        self.assertIsNone(error)
+        rows = [row for row in self.job_rows(summary["run_id"]) if row["expert"] == "Tox One"]
+        self.assertEqual(rows[0]["attorney_email"], "bo@ruizlaw.com")
+
+    def test_dry_run_plans_the_covered_cases_only(self):
+        plan, error = self.run_screened(dry_run=True)
+
+        self.assertIsNone(error)
+        self.assertEqual((plan["complaints"], plan["to read"]), (1, 1))
+
+    def test_the_limit_counts_covered_cases_not_rows_of_the_tab(self):
+        prompts, _error = load_screening_prompts(self.CATEGORY)
+        self.save_screening("r3", "Medical toxicologist", prompts["version"])
+
+        two, error = self.run_screened(dry_run=True, limit=2)
+        self.assertIsNone(error)
+        one, error = self.run_screened(dry_run=True, limit=1)
+        self.assertIsNone(error)
+
+        self.assertEqual((two["complaints"], one["complaints"]), (2, 1))
+
+    def test_the_setup_refuses_an_empty_hubspot_copy(self):
+        with self.pool.connection() as conn:
+            conn.execute("DELETE FROM hubspot_experts")
+
+        setup, error = load_hubspot_setup(self.pool)
+
+        self.assertIsNone(setup)
+        self.assertIn("no experts in the HubSpot copy", error)
+
+    def test_plan_of_a_saved_case_buys_only_the_answer_of_the_expert_with_a_prompt(self):
+        self.setup, error = load_hubspot_setup(self.pool)
+        self.assertIsNone(error)
+        self.profiles = self.setup["profiles"]
+        self.save_reading(URL_A)
+        self.save_match(URL_A, ["Tox One", EXPERT_A])
+
+        plan, error = self.run_screened(dry_run=True)
+
+        self.assertIsNone(error)
+        self.assertEqual((plan["to read"], plan["to match"], plan["answers to buy"]), (0, 0, 1))
+
+    def test_resume_matches_with_the_hubspot_experts_again(self):
+        settings = {"lookup_enabled": False, "prompt_change": "stop", "workers": 1, "screened": self.CATEGORY}
+        run_id, error = create_run(self.pool, SHEET_ID, INPUT_TAB, None, MATCH_RUN_EXPERT, settings)
+        self.assertIsNone(error)
+        add_jobs(self.pool, run_id, [row(URL_A)])
+
+        _summary, error = resume_match_run(self.pool, None, FakeOpenRouter(), run_id, None, 1, None,
+                                           make_session=lambda: None)
+
+        self.assertIsNone(error)
+        self.assertEqual({row["expert"] for row in self.job_rows(run_id)}, {EXPERT_A, "Tox One"})
+
+    def test_a_wrong_category_or_an_empty_hubspot_copy_stops_before_a_run(self):
+        summary, error = self.run_screened(screened="nothing_like_this")
+        self.assertIsNone(summary)
+        self.assertIn("nothing_like_this", error)
+        with self.pool.connection() as conn:
+            conn.execute("DELETE FROM hubspot_experts")
+        summary, error = self.run_screened()
+        self.assertIsNone(summary)
+        self.assertIn("no experts in the HubSpot copy", error)
+        self.assertEqual(self.rows("SELECT count(*) FROM runs"), [(0,)])
+
+    def test_a_category_where_nobody_is_covered_stops(self):
+        with self.pool.connection() as conn:
+            conn.execute("DELETE FROM screenings WHERE radar_link = 'r1'")
+
+        summary, error = self.run_screened()
+
+        self.assertIsNone(summary)
+        self.assertIn("no screened case", error)
 
 
 class TestResume(MatchPipelineTestCase):

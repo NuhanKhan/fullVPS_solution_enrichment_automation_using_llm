@@ -67,14 +67,33 @@ def instruction_text(profile: dict, template: str) -> str:
     return filled
 
 
+def short_instruction_text(profile: dict, template: str) -> str:
+    """The question for an expert known only by a title and maybe a bio. Without a bio that line is gone."""
+
+    values = {"specialty": profile["specialty"]}
+    if profile["about"]:
+        values["about"] = profile["about"]
+    else:
+        template = "\n".join(line for line in template.split("\n") if "{{about}}" not in line)
+    filled, error = fill_template(template, values)
+    if error:
+        raise ValueError(error)
+    return filled
+
+
 def build_questions(profiles: dict, question: dict) -> dict:
     """One score question per expert, sorted by key, so the same input gives the same bytes."""
 
     questions = {}
     for key in sorted(profiles):
+        profile = profiles[key]
+        if "about" in profile:
+            instructions = short_instruction_text(profile, question["short_instructions"])
+        else:
+            instructions = instruction_text(profile, question["instructions"])
         questions[key] = {
             "type": "score",
-            "instructions": instruction_text(profiles[key], question["instructions"]),
+            "instructions": instructions,
             "criteria": list(question["levels"]),
         }
     return questions
@@ -142,7 +161,8 @@ def reaches_cutoff(found: float, cutoff: float) -> bool:
 
 
 def predictions_from_scores(scores: dict, fit_threshold: float, strong_threshold: float,
-                            max_matches: int, apart: dict) -> list[dict]:
+                            max_matches: int, apart: dict, strong_only: frozenset = frozenset(),
+                            named: list[str] | tuple = ()) -> list[dict]:
     """Turn stored probabilities into a ranked match list at the chosen thresholds.
 
     An expert in apart is predicted when p1 + p2 reaches ITS cut-off, whatever fit_threshold says;
@@ -150,6 +170,9 @@ def predictions_from_scores(scores: dict, fit_threshold: float, strong_threshold
     fit_threshold. Strong when p2 reaches strong_threshold. Best first by p1 + 2 * p2, the same
     value by key, then cut at max_matches. Apart experts take no place and do not count in
     max_matches; those predicted are added after the ranked list, sorted by key, with "apart": True.
+
+    strong_only holds the experts no prompt judges afterwards: a possible match does not name them,
+    unless the screening of this case did (named). Named experts come first in the ranking.
     """
 
     ranked = []
@@ -164,6 +187,8 @@ def predictions_from_scores(scores: dict, fit_threshold: float, strong_threshold
             continue
 
         fit = "strong_fit" if probabilities[2] >= strong_threshold else "possible_fit"
+        if expert in strong_only and fit != "strong_fit" and expert not in named:
+            continue
         entry = {
             "expert": expert,
             "fit": fit,
@@ -173,12 +198,12 @@ def predictions_from_scores(scores: dict, fit_threshold: float, strong_threshold
         if cutoff is not None:
             added_apart.append({**entry, "apart": True})
             continue
-        ranked.append((probabilities[1] + 2 * probabilities[2], expert, fit, found))
+        ranked.append((expert not in named, -probabilities[1] - 2 * probabilities[2], expert, fit, found))
 
-    ranked.sort(key=lambda item: (-item[0], item[1]))
+    ranked.sort()
 
     predictions = []
-    for _rank, expert, fit, found in ranked[:max_matches]:
+    for _not_named, _rank, expert, fit, found in ranked[:max_matches]:
         predictions.append({
             "expert": expert,
             "fit": fit,
@@ -213,7 +238,9 @@ class JevEngine:
     def __init__(self, session, api_key: str, model: str, question: dict, profiles: dict,
                  fit_threshold: float, strong_threshold: float, max_matches: int,
                  apart: dict = MATCH_APART, summary_mode: str = "expert",
-                 reader_version: str | None = None):
+                 reader_version: str | None = None,
+                 estimated_cost: float = ESTIMATED_COST_PER_JEV_MATCH,
+                 strong_only: frozenset = frozenset()):
         self.session = session
         self.api_key = api_key
         self.model = model
@@ -225,7 +252,8 @@ class JevEngine:
         self.apart = apart
         self.summary_mode = summary_mode
         self.name = "jev"
-        self.estimated_cost = ESTIMATED_COST_PER_JEV_MATCH
+        self.estimated_cost = estimated_cost
+        self.strong_only = strong_only
         self.version = jev_version(profiles, question, model, reader_version)
 
     def case_summary(self, case: dict) -> str:
@@ -253,18 +281,20 @@ class JevEngine:
 
         matches = predictions_from_scores(
             scores, self.fit_threshold, self.strong_threshold, self.max_matches, self.apart,
+            self.strong_only,
         )
         meta["raw"] = {"scores": scores, "unknown": unknown}
         meta["dropped"] = {"unknown_expert": len(unknown), "bad_fit": 0, "repeated": 0}
         return matches, cost, meta, None
 
-    def predictions(self, entry: dict) -> list[dict]:
-        """Predictions for an evaluation, always made from the stored probabilities."""
+    def predictions(self, entry: dict, named: list[str] | tuple = ()) -> list[dict]:
+        """Predictions made from the stored probabilities. named: the experts the case's screening named."""
 
         raw = entry.get("raw") or {}
         scores = raw.get("scores") or {}
         return predictions_from_scores(
             scores, self.fit_threshold, self.strong_threshold, self.max_matches, self.apart,
+            self.strong_only, named,
         )
 
     def unknown(self, entry: dict) -> list[str]:

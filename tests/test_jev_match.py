@@ -485,5 +485,31 @@ class TestVersion(unittest.TestCase):
                          "eeaa8b5aac93")
 
 
+class TestExpertsWithoutAPrompt(unittest.TestCase):
+    """No prompt judges them after the match, so a possible match alone does not name them."""
+
+    NO_PROMPT = frozenset({"Bo", "Cy", "Di"})
+
+    def names(self, **kwargs) -> list[str]:
+        scores = {"Bo": [0.1, 0.6, 0.3], "Cy": [0.1, 0.2, 0.7], EXPERT_A: [0.1, 0.6, 0.3], "Di": [0.6, 0.2, 0.2]}
+        found = predictions_from_scores(scores, 0.5, 0.5, kwargs.pop("limit", 8), {}, **kwargs)
+        return [entry["expert"] for entry in found]
+
+    def test_only_a_strong_match_names_them(self):
+        self.assertEqual(self.names(strong_only=self.NO_PROMPT), ["Cy", EXPERT_A])
+
+    def test_a_possible_match_is_enough_when_the_screening_named_them(self):
+        self.assertEqual(set(self.names(strong_only=self.NO_PROMPT, named=["Bo"])), {"Bo", "Cy", EXPERT_A})
+
+    def test_being_named_does_not_help_below_the_cut_off(self):
+        self.assertNotIn("Di", self.names(strong_only=self.NO_PROMPT, named=["Di"]))
+
+    def test_named_experts_come_first_so_the_limit_cannot_drop_them(self):
+        self.assertEqual(self.names(strong_only=self.NO_PROMPT, named=["Bo"], limit=1), ["Bo"])
+
+    def test_without_the_rule_nothing_changes(self):
+        self.assertEqual(self.names(), ["Cy", "Bo", EXPERT_A] if "Bo" < EXPERT_A else ["Cy", EXPERT_A, "Bo"])
+
+
 if __name__ == "__main__":
     unittest.main()

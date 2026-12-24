@@ -13,6 +13,7 @@ from enrichment.config import (
     COMPLAINT_LINK_COLUMN,
     EMAIL_LOOKUP_RULES_PATH,
     MATCH_RUN_EXPERT,
+    NOT_FIT_TAB_PATTERN,
     OUTPUT_TAB_PATTERN,
     RETRY_NO_PDF_STEPS,
     RETRY_OUTPUT_TAB_PATTERN,
@@ -34,7 +35,9 @@ from enrichment.lookup_rules import (
     load_lookup_rules,
     rule_for_expert,
 )
+from enrichment.not_fit import not_fit_table, split_not_fit
 from enrichment.run_lock import acquire_run_lock, release_run_lock
+from enrichment.screening_store import load_usable_experts
 from enrichment.sheets import (
     clear_range,
     get_sheet_values,
@@ -255,12 +258,19 @@ def home_expert_rows(output_rows: list[dict], home_expert: str, rule: dict) -> l
 
 def run_output_rows(run: dict, jobs: list[dict]) -> tuple[list[dict] | None, str | None]:
     """The rows a run exports. A match run never shows a link without a PDF (user, 2026-12-13), and
-    one with a home expert shows only that expert's fits."""
+    one with a home expert shows only that expert's fits. A run over a screened sheet shows no expert
+    that was ruled out: those go to a tab of their own (user, 2026-12-24)."""
 
     output_rows = output_rows_from_jobs(run["expert"], jobs)
     if run["expert"] != MATCH_RUN_EXPERT:
         return (output_rows, None)
-    home_expert = (run.get("settings") or {}).get("home_expert")
+    settings = run.get("settings") or {}
+    if settings.get("screened"):
+        rules, error = load_lookup_rules(EMAIL_LOOKUP_RULES_PATH)
+        if error:
+            return (None, f"export: {error}")
+        return (split_not_fit(output_rows, rules)[0], None)
+    home_expert = settings.get("home_expert")
     if not home_expert:
         with_pdf = []
         for output_row in output_rows:
@@ -271,6 +281,52 @@ def run_output_rows(run: dict, jobs: list[dict]) -> tuple[list[dict] | None, str
     if error:
         return (None, f"export: {error}")
     return (home_expert_rows(output_rows, home_expert, rule_for_expert(rules, home_expert)), None)
+
+
+def export_not_fits(service: Resource, pool: ConnectionPool, run: dict, jobs: list[dict],
+                    output_dir: str) -> tuple[dict | None, str | None]:
+    """Write what a screened run ruled out, and why, to a new tab and a CSV. An earlier tab is kept.
+
+    Returns ({"not_fit_rows", "not_fit_tab"}, None), the tab None when nothing was ruled out.
+    """
+
+    run_id = run["id"]
+    rules, error = load_lookup_rules(EMAIL_LOOKUP_RULES_PATH)
+    if error:
+        return (None, f"export: {error}")
+    experts, error = load_usable_experts(pool)
+    if error:
+        return (None, error)
+    names = {}
+    for expert in experts:
+        for key in expert["prompts"]:
+            names[key] = expert["name"]
+    case_names = {}
+    for job in jobs:
+        case_names[job["input_row"]["row_index"]] = job["input_row"].get("Case Name")
+
+    header, rows = not_fit_table(output_rows_from_jobs(run["expert"], jobs), rules, names, case_names)
+    if not rows:
+        return ({"not_fit_rows": 0, "not_fit_tab": None}, None)
+    _, error = save_csv(os.path.join(output_dir, f"run_{run_id}_not_fit.csv"), table_to_csv(header, rows))
+    if error:
+        return (None, error)
+
+    tabs, error = get_tabs(service, run["sheet_id"])
+    if error:
+        return (None, f"export: {error}")
+    titles = [entry["title"] for entry in tabs]
+    first = NOT_FIT_TAB_PATTERN.format(run_id=run_id)
+    tab = first
+    number = 1
+    while tab in titles:
+        number += 1
+        tab = f"{first} ({number})"
+    _, error = write_table(service, run["sheet_id"], tab, header, rows)
+    if error:
+        return (None, error)
+    logging.info(f"run {run_id}: {len(rows)} ruled out in tab {tab!r}")
+    return ({"not_fit_rows": len(rows), "not_fit_tab": tab}, None)
 
 
 def export_run(service: Resource, pool: ConnectionPool, run_id: int, output_dir: str,
@@ -361,7 +417,13 @@ def _export_run_locked(service: Resource, pool: ConnectionPool, run_id: int,
         if clear_error:
             logging.warning(f"run {run_id}: retry guard not cleared: {clear_error}")
 
-    return ({"rows": len(rows), "csv_path": saved_path, "tab": tab, "cells": cells}, None)
+    result = {"rows": len(rows), "csv_path": saved_path, "tab": tab, "cells": cells}
+    if (run["settings"] or {}).get("screened"):
+        ruled_out, error = export_not_fits(service, pool, run, jobs, output_dir)
+        if error:
+            return (None, error)
+        result.update(ruled_out)
+    return (result, None)
 
 
 def _guard_retry_tab(service: Resource, pool: ConnectionPool, run_id: int, sheet_id: str, tab: str,

@@ -493,7 +493,7 @@ class TestRunAiEval(unittest.TestCase):
                     {"expert": EXPERT_A, "fit": "strong_fit"},
                 ], 0.0, {}, None)
 
-            def predictions(self, entry):
+            def predictions(self, entry, named=()):
                 return entry["matches"]
 
             def unknown(self, entry):
@@ -516,7 +516,7 @@ class TestRunAiEval(unittest.TestCase):
             def ask(self, case):
                 raise AssertionError("ask must not be called here")
 
-            def predictions(self, entry):
+            def predictions(self, entry, named=()):
                 return []
 
             def unknown(self, entry):

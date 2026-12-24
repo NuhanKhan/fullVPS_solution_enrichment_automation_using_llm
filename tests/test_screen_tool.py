@@ -126,7 +126,8 @@ class TestRunCommand(unittest.TestCase):
 
 class TestExportCommand(unittest.TestCase):
 
-    def export(self, old_values, *extra, entries=None, category="employment_wages"):
+    def export(self, old_values, *extra, entries=None, category="employment_wages",
+               experts=([{"name": "Ann Lee", "title": "Toxicology", "retainer": False}], None)):
         parsed = args("export", "--link", LINK, "--category", category, *extra)
         if entries is None:
             entries = [{"radar_link": "r", "status": "held", "version": "v1", "error": "parse: x", "flags": [],
@@ -134,6 +135,7 @@ class TestExportCommand(unittest.TestCase):
         self.write = MagicMock(return_value=(10, None))
         self.clear = MagicMock(return_value=(True, None))
         self.csv = MagicMock(return_value=("path", None))
+        self.experts = MagicMock(return_value=experts)
         titles = [{"title": "Final", "sheetId": 5}]
         if old_values is not None:
             titles += [{"title": "Screening results", "sheetId": 6}, {"title": "Specialty shortlist", "sheetId": 7}]
@@ -144,7 +146,7 @@ class TestExportCommand(unittest.TestCase):
             load_screening_prompts=MagicMock(return_value=(PROMPTS, None)),
             load_screenings=MagicMock(return_value=(entries, None)),
             write_table=self.write, clear_range=self.clear, save_csv=self.csv,
-        ):
+        ), patch("enrichment.screening_staff.load_usable_experts", self.experts):
             return screen_tool.export_command(parsed)
 
     def test_new_tabs_are_written_and_the_input_tab_never_is(self):
@@ -182,6 +184,50 @@ class TestExportCommand(unittest.TestCase):
 
         self.assertEqual(self.export(None, entries=entries), 1)
         self.write.assert_not_called()
+
+    def priority_case(self):
+        needed = {"specialty": "Medical toxicologist", "relevant_experience": "e", "question_to_evaluate": "q"}
+        other = {"specialty": "Archaeologist", "relevant_experience": "e", "question_to_evaluate": "q"}
+        result = {"decision": "PRIORITY", "case_name": "Case 1", "radar_link": "r", "primary_expert": needed,
+                  "secondary_expert": other, "documented_amount_usd": None, "amount_basis": None,
+                  "other_stakes_signal": None}
+        return [{"radar_link": "r", "status": "ok", "version": "v1", "error": None, "flags": [], "kind": None,
+                 "row": {"Case Name": "Case 1", "row_index": 2}, "result": result}]
+
+    def test_experts_are_added_to_both_tabs_only_when_asked(self):
+        self.assertEqual(self.export(None, entries=self.priority_case()), 0)
+        self.experts.assert_not_called()
+        for call in self.write.call_args_list:
+            self.assertNotIn("expert", call.args[3])
+
+        self.assertEqual(self.export(None, "--experts", entries=self.priority_case()), 0)
+        cases, shortlist, missing = [call.args for call in self.write.call_args_list]
+        self.assertEqual((missing[2], missing[4]), ("No Experts Found", []))
+        case = dict(zip(cases[3], cases[4][0], strict=True))
+        self.assertEqual((case["expert"], case["second_expert"]), ("Ann Lee", "RECRUIT: ARCHAEOLOGIST"))
+        found = {row[0]: dict(zip(shortlist[3], row, strict=True))["expert"] for row in shortlist[4]}
+        self.assertEqual(found["Archaeologist"], "RECRUIT: ARCHAEOLOGIST")
+
+    def test_cases_nobody_covers_get_a_tab_of_their_own(self):
+        nobody = ([{"name": "Bo Ray", "title": "Appraiser", "retainer": False}], None)
+
+        self.assertEqual(self.export(None, "--experts", entries=self.priority_case(), experts=nobody), 0)
+
+        _service, _sheet, tab, header, rows = self.write.call_args_list[2].args
+        self.assertEqual(tab, "No Experts Found")
+        self.assertEqual(dict(zip(header, rows[0], strict=True))["case_name"], "Case 1")
+        self.assertEqual(self.csv.call_count, 3)
+
+    def test_the_three_tabs_must_differ(self):
+        self.assertEqual(self.export(None, "--experts", "--missing-tab", "Screening results",
+                                     entries=self.priority_case()), 1)
+        self.write.assert_not_called()
+
+    def test_unreadable_or_empty_expert_list_stops_before_writing(self):
+        for experts in ((None, "db: load experts: X"), ([], None)):
+            with self.subTest(experts=experts):
+                self.assertEqual(self.export(None, "--experts", entries=self.priority_case(), experts=experts), 1)
+                self.write.assert_not_called()
 
 
 class TestMain(unittest.TestCase):

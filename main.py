@@ -75,6 +75,9 @@ def parse_args() -> argparse.Namespace:
                              "and run their prompts on every complaint")
     parser.add_argument("--home-expert", default=None,
                         help="with --match: the expert whose file this is, always asked on every complaint")
+    parser.add_argument("--screened", default=None, metavar="CATEGORY",
+                        help="with --match: only the PRIORITY cases of this screened category that one of our "
+                             "HubSpot experts covers, matched with those experts")
     parser.add_argument("--files", type=positive_int, default=BOARD_FILES,
                         help="files processed at the same time on the board")
     parser.add_argument("--rows", default=None,
@@ -92,6 +95,8 @@ def parse_args() -> argparse.Namespace:
                      "do not pass --board, --match, --resume, --retry-failed or --export")
     if args.home_expert is not None and not args.match:
         parser.error("--home-expert only works with --match")
+    if args.screened is not None and (not args.match or args.home_expert is not None):
+        parser.error("--screened only works with --match, and without --home-expert")
     if args.match:
         if not args.link:
             parser.error("--match needs --link")
@@ -331,7 +336,7 @@ def main():
                     pool, service, mistral_client, openrouter_client, args.link, args.input_tab,
                     args.output_tab, args.start_row, args.limit, not args.no_email_lookup,
                     prompt_change_mode(args), args.dry_run, args.max_cost, args.workers,
-                    home_expert=args.home_expert,
+                    home_expert=args.home_expert, screened=args.screened,
                 )
                 if not error:
                     export_after_run(service, pool, summary)

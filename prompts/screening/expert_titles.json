@@ -1,0 +1,18 @@
+[
+  {"needs": ["hydrogeolog", "hydrolog", "groundwater"], "not": [], "titles": ["hydrogeolog", "hydrolog"]},
+  {"needs": ["stormwater", "wastewater", "water treatment", "drinking water", "npdes", "sewer", "sanitary sewer", "water distribution", "cross connection"], "not": ["ecolog", "ecologist", "biologist"], "titles": ["wastewater"]},
+  {"needs": ["civil engineer", "drainage", "hydraulic engineer"], "not": ["acid mine"], "titles": ["civil engineer", "engineer in civil"]},
+  {"needs": ["toxicolog", "toxicologist"], "not": ["wildlife", "aquatic", "ecological"], "titles": ["toxicolog"]},
+  {"needs": ["occupational medicine", "occupational environmental medicine", "occupational and environmental medicine", "environmental occupational medicine"], "not": [], "titles": ["occupational medicine", "preventive medicine and occupational"]},
+  {"needs": ["fire cause", "fire investigat", "fire origin", "origin and cause investigator", "cause and origin investigator", "fire protection engineer"], "not": ["traffic"], "titles": ["fire investig", "fire"]},
+  {"needs": ["traffic engineer", "traffic transportation engineer", "transportation engineer", "transportation planner"], "not": [], "titles": ["traffic engineer"]},
+  {"needs": ["hvac", "refrigeration"], "not": [], "titles": ["hvac"]},
+  {"needs": ["mechanical engineer"], "not": [], "titles": ["mechanical engineer"]},
+  {"needs": ["real estate appraiser", "property appraiser", "real estate valuation"], "not": [], "titles": ["real estate appraiser", "certified general real estate appraiser"]},
+  {"needs": ["economic damages", "damages economist", "forensic economist", "lost profits"], "not": ["securities", "antitrust", "patent"], "titles": ["economist", "economics"]},
+  {"needs": ["building envelope", "architectural engineer"], "not": [], "titles": ["architecture and construction", "architect engineer"]},
+  {"needs": ["digital forensic", "computer forensic", "forensic image"], "not": [], "titles": ["digital forensic"]},
+  {"needs": ["infectious disease"], "not": [], "titles": ["infectious disease"]},
+  {"needs": ["billing coding", "medical billing", "billing and coding"], "not": [], "titles": ["medical billing"]},
+  {"needs": ["marine navigation", "vessel operation"], "not": [], "titles": ["boat captain"]}
+]

@@ -584,7 +584,7 @@ class TestExportOfAMatchRun(unittest.TestCase):
         run_id, error = create_run(self.pool, "sheet-id", "Input", "Output", MATCH_RUN_EXPERT, settings)
         self.assertIsNone(error)
         add_jobs(self.pool, run_id, [{"row_index": 2, LINK: "https://example.com/2.pdf"},
-                                     {"row_index": 3, LINK: "https://example.com/3.pdf"},
+                                     {"row_index": 3, LINK: "https://example.com/3.pdf", "Case Name": "Ray v Lee"},
                                      {"row_index": 4, LINK: "https://example.com/4.pdf"},
                                      {"row_index": 5, LINK: "https://example.com/5.pdf"}])
         for output_rows in ([match_row(2, OTHER, "possible_fit", rank=1), match_row(2, HOME, "possible_fit", rank="home")],
@@ -626,6 +626,61 @@ class TestExportOfAMatchRun(unittest.TestCase):
         written = service.calls[0]["values"]
         self.assertIn("match_rank", written[0])
         self.assertNotIn(3, [row[written[0].index("row_index")] for row in written[1:]])
+
+    def tabs_written(self, service: FakeService) -> dict:
+        written = {}
+        for call in service.calls:
+            written.setdefault(call["range"].split("!")[0].strip("'"), []).extend(call["values"])
+        return written
+
+    def test_a_screened_run_puts_the_not_fits_in_a_tab_of_their_own(self):
+        run_id = self.finished_match_run({"screened": "consumer_claims"})
+        with self.pool.connection() as conn:
+            conn.execute("DELETE FROM expert_contacts")
+            conn.execute("DELETE FROM hubspot_experts")
+            conn.execute("INSERT INTO hubspot_experts (contact_id, first_name, last_name, job_title, referral_fee) "
+                         "VALUES (1, 'Ann', 'Lee', 'T', 10)")
+            conn.execute("INSERT INTO expert_contacts (expert, contact_id) VALUES (%s, 1)", (HOME,))
+        service = FakeService(tabs=["Output"])
+
+        result, error = export_run(service, self.pool, run_id, self.tmp_dir.name)
+
+        self.assertIsNone(error)
+        self.assertEqual((result["rows"], result["not_fit_rows"]), (3, 3))
+        tabs = self.tabs_written(service)
+        tab = f"Not a fit run {run_id}"
+        self.assertEqual(set(tabs), {"Output", tab})
+        self.assertEqual(result["not_fit_tab"], tab)
+        moved = [dict(zip(tabs[tab][0], values, strict=True)) for values in tabs[tab][1:]]
+        self.assertEqual([(item["row_index"], item["expert"]) for item in moved], [(3, ""), (5, ""), (4, "Ann Lee")])
+        self.assertEqual(moved[2]["experts_who_fit"], f"{OTHER} (strong)")
+        self.assertEqual(moved[0]["case_name"], "Ray v Lee")
+        header, rows, error = table_of_run(self.pool, run_id)
+        self.assertEqual(tabs["Output"], [header, *rows])
+        self.assertEqual(len(read_csv(os.path.join(self.tmp_dir.name, f"run_{run_id}_not_fit.csv"))), 4)
+
+    def test_an_earlier_not_fit_tab_is_never_written_over(self):
+        run_id = self.finished_match_run({"screened": "consumer_claims"})
+        tab = f"Not a fit run {run_id}"
+
+        for taken, expected in (([tab], f"{tab} (2)"), ([tab, f"{tab} (2)"], f"{tab} (3)")):
+            with self.subTest(taken=taken):
+                result, error = export_run(FakeService(tabs=["Output", *taken]), self.pool, run_id, self.tmp_dir.name)
+
+                self.assertIsNone(error)
+                self.assertEqual(result["not_fit_tab"], expected)
+
+    def test_other_match_runs_get_no_not_fit_tab(self):
+        for settings in ({}, {"home_expert": HOME}):
+            with self.subTest(settings=settings):
+                run_id = self.finished_match_run(settings)
+                service = FakeService(tabs=["Output"])
+
+                result, error = export_run(service, self.pool, run_id, self.tmp_dir.name)
+
+                self.assertIsNone(error)
+                self.assertNotIn("not_fit_tab", result)
+                self.assertEqual(set(self.tabs_written(service)), {"Output"})
 
     def test_the_table_a_retry_compares_with_is_the_filtered_one(self):
         run_id = self.finished_match_run({"home_expert": HOME})

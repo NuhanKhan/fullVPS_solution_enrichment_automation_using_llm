@@ -278,7 +278,7 @@ class FakeEngine:
             return None, self.cost, meta, self.error
         return list(self.predictions_list), self.cost, meta, None
 
-    def predictions(self, entry: dict) -> list[dict]:
+    def predictions(self, entry: dict, named: list[str] | tuple = ()) -> list[dict]:
         return list(self.predictions_list)
 
 

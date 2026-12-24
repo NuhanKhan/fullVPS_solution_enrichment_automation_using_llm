@@ -312,6 +312,16 @@ Three broad experts stand apart from the ranking, each with its own fit cut-off 
 
 Who gets the full prompt: the first five ranked experts, then every later ranked expert whose `match_percent` is at least `MATCH_SURE_CONFIDENCE` (95, since 2026-12-02), then every apart expert. A later expert keeps its own rank in `match_rank` (6, 7 or 8).
 
+`--screened <category>` is for a sheet that `screen_tool.py` has screened. Only the PRIORITY cases that one of our experts covers by job title are run, and they are matched with the HubSpot experts we may use instead of the experts with a prompt:
+
+```
+uv run python main.py --match --link "<sheet link>" --screened environmental_contamination --dry-run
+```
+
+An expert linked to a prompt (`hubspot_tool.py link`) still gets that prompt. Everybody else is matched by title and bio, and their rows come from the neutral reading: attorneys, firm, summary and claims, without a fit label or an outreach line. Because no prompt checks them, they are named only on a strong match, or on a possible match when the screening named them too. It cannot be combined with `--home-expert`, and `--resume` and `--retry-failed` keep it.
+
+The tab of such a run shows only usable matches, possible ones included. Every expert whose own prompt said no, and every complaint that could not be read, goes to `Not a fit run <id>`: one row per case and expert, with the reason and who does fit the case.
+
 `--home-expert <prompt key>` is for a tab that was searched for one expert, such as a file on the job board: that expert is asked on every complaint whose text could be read, even when the matchmaker did not choose it, so the run finds everything an expert run of that file would. It keeps its own rank when the matchmaker ranked it, otherwise its rows carry `match_rank` `home`. When nobody fits, its rows take the place of the reading's; when the reading or the match fails, its rows are written beside the error rows. It is stored on the run, so `--resume` and `--retry-failed` keep it. The tab and the CSV of such a run show only the home expert's fits, because the client reads a file searched for one expert as that expert's results: the home expert's rows that its email lookup rule calls a fit (`strong_fit` or `possible_fit`, the expert's own fit words such as `qualified`, or every row for an expert without a fit label), its failed rows, and the one error row of a scanned complaint that could not be read; never a not fit, another expert's row, or the match columns below. Everything left out stays in the database. A match run without `--home-expert` exports every expert with the match columns. No match run's tab shows a link whose PDF never came back (`download:` or `strip:` in `download_error`, the steps of `RETRY_NO_PDF_STEPS`): there is nothing to extract or enrich there.
 
 The experts in `MATCH_LEFT_OUT` (in `enrichment/config.py`) have no place in the ranking: today `kenneth_solomon_slip_and_fall`, whose prompt is `anthony_andre_slip_and_fall`'s word for word. Their prompts still load, so one can be the home expert of its own file.
@@ -600,13 +610,14 @@ Age counts from when an entry was last written or used by a run, so a complaint 
 
 ## Finding out which experts to look for
 
-`screen_tool.py` screens a category sheet before any expert is chosen: which kinds of experts are worth looking for, what they would be asked, and which cases support that. It reads the sheet's own columns only. No PDF is opened, no expert is matched, nothing is looked up or sent.
+`screen_tool.py` screens a category sheet before any expert is chosen: which kinds of experts are worth looking for, what they would be asked, and which cases support that. It reads the sheet's own columns only. No PDF is opened, nothing is looked up or sent.
 
 ```
 uv run python screen_tool.py run --link "<sheet link>" --category employment_wages --dry-run
 uv run python screen_tool.py run --link "<sheet link>" --category employment_wages --max-cost 1.00 --workers 5
 uv run python screen_tool.py run --link "<sheet link>" --category consumer_claims --all --max-cost 5.00 --workers 30
 uv run python screen_tool.py export --link "<sheet link>" --category employment_wages
+uv run python screen_tool.py export --link "<sheet link>" --category environmental_contamination --experts --replace
 ```
 
 - **Prompts:** `prompts/screening/system.txt` is shared by every category, and `prompts/screening/<category>.txt` is added after it. A new category is a new file. `SCREENING_CATEGORIES` in `config.py` maps the category in a sheet's name (such as "Consumer Claims") to its file.
@@ -615,6 +626,7 @@ uv run python screen_tool.py export --link "<sheet link>" --category employment_
 - **Results** are stored in `screenings`, one per category and Radar Link. A row that this prompt already answered costs nothing; after a prompt change the same result is updated. An answer that is malformed is stored as held, with its raw text, and is not paid for again. `--retry-held` asks those rows again on purpose, and a new answer replaces the held one. A call that failed is not stored, so the next run asks it again.
 - **Checks:** the case name and link always come from the sheet. A PRIORITY without an expert, a disputed question, a supporting fact, a record or any stakes is held. `flags` marks what a person should look at, such as an amount that is not in the summary.
 - **Export** writes `Screening results` (every case, PRIORITY first) and `Specialty shortlist` (PRIORITY cases only, each counted once per specialty) to the same sheet, and both as CSV files in `output/`. The input tab is never written. A tab that already holds data is refused unless `--replace` is given.
+- **`export --experts`** (free, no AI call) names our own experts: each PRIORITY case gets `expert` and `second_expert`, up to three names from the HubSpot copy with active retainers first, or `RECRUIT: <SPECIALTY>` when nobody fits. The shortlist gets `expert` and `cases_to_recruit_for`. An expert may be named with a referral fee above 0 or as an active retainer. `prompts/screening/expert_titles.json` says which words in a job title cover which words in a specialty; a specialty with no rule there always says RECRUIT, so add rules before using it on a new category. The names are suggestions: a title shows the field, not whether the expert would take the case. A third tab, `No Experts Found` (`--missing-tab`), lists the PRIORITY cases nobody covers and who to recruit.
 - `prompts/screening/specialty_groups.json` lists, per category, the names that mean one specialty, because one word can mean different specialties in two categories. Every category has a list; a category without one would keep the names the model used. The first group with a matching word wins, and a name no group knows stays as it is.
 
 The monthly spending stop applies. `--max-cost` counts the calls in flight too.
@@ -731,6 +743,11 @@ enrichment/              the pipeline code, one job per file
   screening_run.py       worker threads and cost limits for screening
   screening_store.py     screening results in PostgreSQL
   screening_report.py    the case table and the shortlist of specialties
+  screening_experts.py   which of our experts covers a specialty, by job title
+  screening_text.py      specialty names in plain form and under their shared name
+  screening_staff.py     the experts a screened category's cases are covered by
+  hubspot_profiles.py    the HubSpot experts as matchmaker profiles
+  not_fit.py             the tab of experts ruled out, with the reason
   steps.py               one job_steps row per finished step, never fails a row
   grafana_reader.py      the read-only grafana_reader role and the three views it may read
   schema.sql             the tables, including job_steps, and the views for Grafana

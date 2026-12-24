@@ -1,7 +1,7 @@
 """Entry point: find out which kinds of experts are worth looking for, from a category sheet's rows.
 
 screen_tool.py run     screens a mixed pilot of rows (paid unless --dry-run) into the database
-screen_tool.py export  writes the stored results to two tabs of the same sheet and to CSV files
+screen_tool.py export  writes the stored results to two tabs of the same sheet (three with --experts) and to CSV files
 """
 
 import argparse
@@ -13,6 +13,7 @@ from enrichment.budget import check_month
 from enrichment.config import (
     OUTPUT_DIR,
     SCREENING_CASE_TAB,
+    SCREENING_MISSING_TAB,
     SCREENING_SHORTLIST_TAB,
     SPECIALTY_GROUPS_PATH,
 )
@@ -22,10 +23,14 @@ from enrichment.llm import get_openrouter_client
 from enrichment.screening import row_error
 from enrichment.screening_report import (
     CASE_COLUMNS,
+    EXPERT_CASE_COLUMNS,
+    EXPERT_SHORTLIST_COLUMNS,
+    MISSING_COLUMNS,
     SHORTLIST_COLUMNS,
     case_rows,
     decision_counts,
     load_groups,
+    missing_rows,
     shortlist_rows,
 )
 from enrichment.screening_run import (
@@ -34,6 +39,7 @@ from enrichment.screening_run import (
     run_screening,
 )
 from enrichment.screening_sample import KINDS, all_rows, kind_counts, pick_sample
+from enrichment.screening_staff import load_staff
 from enrichment.screening_store import load_screenings
 from enrichment.sheet_link import parse_sheet_link, pick_input_tab
 from enrichment.sheets import (
@@ -83,7 +89,11 @@ def parse_args() -> argparse.Namespace:
     export = commands.add_parser("export", help="write the stored results to the sheet")
     export.add_argument("--case-tab", default=SCREENING_CASE_TAB)
     export.add_argument("--shortlist-tab", default=SCREENING_SHORTLIST_TAB)
+    export.add_argument("--missing-tab", default=SCREENING_MISSING_TAB,
+                        help="with --experts: the tab for PRIORITY cases none of our experts covers")
     export.add_argument("--replace", action="store_true", help="write over tabs that already hold data")
+    export.add_argument("--experts", action="store_true",
+                        help="name our experts for PRIORITY cases, or the specialty to recruit for")
 
     for command in (run, export):
         command.add_argument("--link", required=True, help="the Google Sheets link")
@@ -184,9 +194,12 @@ def export_command(args: argparse.Namespace) -> int:
     if error:
         return failed(error)
 
+    staff = None
     pool = get_db_pool()
     try:
         entries, error = load_screenings(pool, args.category)
+        if not error and args.experts:
+            staff, error = load_staff(pool, groups)
     finally:
         pool.close()
     if error:
@@ -197,19 +210,24 @@ def export_command(args: argparse.Namespace) -> int:
     if not current:
         return failed("export: no results for this category and prompt")
 
-    tables = (
-        (args.case_tab, "cases", CASE_COLUMNS, case_rows(current)),
-        (args.shortlist_tab, "shortlist", SHORTLIST_COLUMNS, shortlist_rows(current, groups)),
-    )
+    tables = [
+        (args.case_tab, "cases", CASE_COLUMNS if staff is None else EXPERT_CASE_COLUMNS,
+         case_rows(current, staff)),
+        (args.shortlist_tab, "shortlist", SHORTLIST_COLUMNS if staff is None else EXPERT_SHORTLIST_COLUMNS,
+         shortlist_rows(current, groups, staff)),
+    ]
+    if staff is not None:
+        tables.append((args.missing_tab, "missing", MISSING_COLUMNS, missing_rows(current, staff)))
+    tabs = [table[0] for table in tables]
 
     service = get_service()
     sheet_id, titles, input_tab, error = open_tab(service, args)
     if error:
         return failed(error)
-    if args.case_tab == args.shortlist_tab or input_tab in (args.case_tab, args.shortlist_tab):
-        return failed("export: the input tab and the two result tabs must all differ")
+    if len(set(tabs)) < len(tabs) or input_tab in tabs:
+        return failed("export: the input tab and the result tabs must all differ")
 
-    # Look at both tabs before writing either, so a refusal leaves the sheet as it was
+    # Look at every tab before writing either, so a refusal leaves the sheet as it was
     old_tables = {}
     for tab, _name, _columns, _rows in tables:
         if tab not in titles:

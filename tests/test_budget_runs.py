@@ -865,7 +865,7 @@ class AskEngine:
         self.asked += 1
         return ([], 0.01, {}, None)
 
-    def predictions(self, entry):
+    def predictions(self, entry, named=()):
         return []
 
     def unknown(self, entry):

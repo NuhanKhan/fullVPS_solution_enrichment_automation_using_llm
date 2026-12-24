@@ -549,6 +549,25 @@ class TestMatchOption(unittest.TestCase):
 
         self.assertEqual(match.call_args.kwargs["home_expert"], EXPERT)
 
+    def test_screened_only_goes_with_match_and_without_a_home_expert(self):
+        base = ["--link", self.SHEET_LINK, "--max-cost", "5", "--screened", "consumer_claims"]
+        for argv in (base + ["--expert", EXPERT], base + ["--match", "--home-expert", EXPERT]):
+            with self.subTest(argv=argv), self.assertRaises(SystemExit):
+                self.parse(argv)
+        self.assertEqual(self.parse(base + ["--match"]).screened, "consumer_claims")
+
+    def test_screened_reaches_the_match_run(self):
+        argv = ["main.py", "--match", "--link", self.SHEET_LINK, "--dry-run", "--screened", "consumer_claims"]
+        pool = SimpleNamespace(close=lambda: None)
+
+        with patch("sys.argv", argv), \
+                patch("main.get_db_pool", return_value=pool), \
+                patch("main.get_service", return_value="service"), \
+                patch("main.run_match_pipeline", return_value=({"dry_run": True}, None)) as match:
+            run_main()
+
+        self.assertEqual(match.call_args.kwargs["screened"], "consumer_claims")
+
     def test_rows_is_not_a_match_option(self):
         with self.assertRaises(SystemExit):
             self.parse(["--match", "--link", self.SHEET_LINK, "--max-cost", "5", "--rows", "2"])
