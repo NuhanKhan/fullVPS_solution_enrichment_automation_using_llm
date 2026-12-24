@@ -12,6 +12,7 @@ from enrichment.config import (
     BLOCK_CATEGORIES,
     BLOCK_NOT_INTERESTED,
     GENERIC_EMAIL_PREFIXES,
+    HELD_EXPERT_NAMES,
     HELD_EXPERTS,
     MIN_DAYS_BETWEEN_EMAILS,
     NOT_INTERESTED_CATEGORY,
@@ -286,6 +287,7 @@ def _best_key(result: dict, position: int) -> tuple:
     return (
         0 if result.get("retainer") == "yes" else 1,
         result["_fit_rank"],
+        1 if result["_no_prompt"] else 0,
         -confidence,
         -(filed.toordinal() if filed else date.min.toordinal()),
         run,
@@ -312,6 +314,8 @@ def _decide_one(candidate: dict, history: dict, check_time: datetime, rules: dic
         notes.append("bad email")
     elif email.partition("@")[0] in GENERIC_EMAIL_PREFIXES:
         notes.append("generic inbox")
+    if candidate.get("no_prompt") is True:
+        notes.append("no prompt, fit from the match")
 
     rule = rule_for_expert(rules, expert)
     rank = fit_rank(candidate, rule)
@@ -331,6 +335,7 @@ def _decide_one(candidate: dict, history: dict, check_time: datetime, rules: dic
         "last_email": world_last.date().isoformat() if world_last else "",
         "notes": "",
         "_fit_rank": rank,
+        "_no_prompt": candidate.get("no_prompt") is True,
         "_filed": candidate.get("filed"),
         "_groupable": bool(email) and bool(EMAIL_PATTERN.match(email)),
     }
@@ -393,7 +398,7 @@ def evaluate(candidates: list[dict], histories: dict[str, dict], check_time: dat
              rules: dict, campaign_experts: dict,
              min_days: int = MIN_DAYS_BETWEEN_EMAILS,
              block_not_interested: bool = BLOCK_NOT_INTERESTED,
-             held_experts: tuple = HELD_EXPERTS) -> list[dict]:
+             held_experts: tuple = HELD_EXPERTS + HELD_EXPERT_NAMES) -> list[dict]:
     """The report row of every candidate, in the order the candidates came.
 
     A candidate that passes every earlier rule may still lose rule 7: one email per address and

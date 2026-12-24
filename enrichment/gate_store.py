@@ -11,6 +11,7 @@ import psycopg
 from psycopg_pool import ConnectionPool, PoolTimeout
 
 from enrichment.config import GATE_STATEMENT_TIMEOUT, RETENTION_DAYS
+from enrichment.expert_contacts import prompt_keys
 from enrichment.gatekeeper import (
     evaluate,
     normalize_email,
@@ -178,8 +179,15 @@ def case_name_of(output: dict) -> str:
 
 def load_candidates(pool: ConnectionPool, run_id: int, run_expert: str,
                     rules: dict, retainers: dict) -> tuple[list[dict] | None, int, str | None]:
-    """One candidate per attorney output row. Failed and purged rows are left out and counted."""
+    """One candidate per attorney output row. Failed and purged rows are left out and counted.
 
+    A HubSpot expert without a prompt has no verdict of their own, so the match's fit and percentage
+    stand in for it. An expert with a prompt is only ever judged by that prompt.
+    """
+
+    keys = set(prompt_keys())
+    if not keys:
+        return None, 0, "gate: no expert prompts found"
     try:
         with pool.connection() as conn:
             guard(conn)
@@ -206,7 +214,7 @@ def load_candidates(pool: ConnectionPool, run_id: int, run_expert: str,
                 fit_value = ""
             else:
                 fit_value = output.get(rule.get("field"))
-            candidates.append({
+            candidate = {
                 "run": run_id,
                 "row": row_index,
                 "expert": expert,
@@ -217,7 +225,12 @@ def load_candidates(pool: ConnectionPool, run_id: int, run_expert: str,
                 "confidence": output.get("confidence_score"),
                 "filed": (input_row.get("Date Filed")
                           if isinstance(input_row, dict) else None),
-            })
+            }
+            if output.get("expert") and expert not in keys and output.get("match_fit"):
+                candidate["fit_value"] = output["match_fit"]
+                candidate["confidence"] = output.get("match_percent")
+                candidate["no_prompt"] = True
+            candidates.append(candidate)
     return candidates, skipped, None
 
 

@@ -2,7 +2,7 @@ import unittest
 from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
 
-from enrichment.config import HELD_EXPERTS, PROMPTS_DIR
+from enrichment.config import HELD_EXPERT_NAMES, HELD_EXPERTS, PROMPTS_DIR
 from enrichment.gatekeeper import as_datetime, evaluate, retainer_status
 
 CHECK_TIME = datetime(2026, 12, 1, 9, 0, tzinfo=UTC)
@@ -869,6 +869,41 @@ if __name__ == "__main__":
     unittest.main()
 
 
+class TestExpertsWithoutAPrompt(unittest.TestCase):
+
+    def test_the_row_says_that_the_fit_comes_from_the_match(self):
+        rows = run([candidate(expert="Pat Example", no_prompt=True, confidence=71)])
+
+        self.assertEqual(rows[0]["reason"], "may be emailed")
+        self.assertIn("no prompt, fit from the match", rows[0]["notes"])
+
+    def test_an_expert_with_a_prompt_has_no_such_note(self):
+        rows = run([candidate()])
+
+        self.assertNotIn("no prompt", rows[0]["notes"])
+
+    def test_a_prompt_verdict_wins_over_a_surer_match_of_the_same_fit(self):
+        rows = run([candidate(expert="Pat Example", no_prompt=True, confidence=99),
+                      candidate(row=3, confidence="60")])
+
+        self.assertEqual([row["reason"] for row in rows],
+                         ["better case in this list", "may be emailed"])
+
+    def test_a_strong_match_wins_over_a_possible_verdict(self):
+        rows = run([candidate(fit_value="possible_fit", confidence="95"),
+                      candidate(row=3, expert="Pat Example", no_prompt=True, confidence=60)])
+
+        self.assertEqual([row["reason"] for row in rows],
+                         ["better case in this list", "may be emailed"])
+
+    def test_the_surer_match_wins_between_two_experts_without_a_prompt(self):
+        rows = run([candidate(expert="Ada Example", no_prompt=True, confidence=61),
+                      candidate(expert="Pat Example", no_prompt=True, confidence=88)])
+
+        self.assertEqual([row["reason"] for row in rows],
+                         ["better case in this list", "may be emailed"])
+
+
 class TestHeldExperts(unittest.TestCase):
     """Experts the client holds back: their fitting cases are never emailed (client, 2026-12-13)."""
 
@@ -903,3 +938,16 @@ class TestHeldExperts(unittest.TestCase):
     def test_the_default_hold_list_is_used(self):
         result = only(run([candidate(expert="tim_martin_mining_safety")]))
         self.assertEqual(result["reason"], "expert on hold")
+
+    def test_a_held_expert_is_held_under_the_hubspot_name_too(self):
+        for name in HELD_EXPERT_NAMES:
+            with self.subTest(name=name):
+                result = only(run([candidate(expert=name, no_prompt=True)]))
+                self.assertEqual(result["reason"], "expert on hold")
+
+    def test_the_shipped_held_names_belong_to_held_experts(self):
+        self.assertTrue(HELD_EXPERT_NAMES)
+        for name in HELD_EXPERT_NAMES:
+            with self.subTest(name=name):
+                last = name.split()[-1].casefold()
+                self.assertTrue([key for key in HELD_EXPERTS if last in key.split("_")])

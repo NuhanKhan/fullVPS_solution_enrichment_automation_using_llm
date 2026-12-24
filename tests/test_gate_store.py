@@ -32,6 +32,7 @@ DROP_TABLES = (
 )
 
 MAIN_EXPERT = "expert_a"
+PROMPT_EXPERT = "ariel_cohen_emergency_medicine"
 SUB_EXPERT = "medilex_medical"
 CHECK_TIME = datetime(2026, 12, 1, 9, 0, tzinfo=UTC)
 RULES = {
@@ -331,6 +332,52 @@ class TestRunAndCandidates(GateDatabaseTest):
         self.assertIsNone(error)
         self.assertEqual(skipped, 0)
         self.assertEqual([row["expert"] for row in candidates], [MAIN_EXPERT, "expert_b"])
+
+    def test_an_expert_without_a_prompt_is_judged_by_the_match(self):
+        run_id = self.add_run(expert="match")
+        self.add_job(run_id, 2, [output_row(2, expert="Pat Example", fit="", confidence="",
+                                            match_fit="possible_fit", match_percent=71)])
+
+        candidates, _, error = load_candidates(self.pool, run_id, "match", RULES, {})
+
+        self.assertIsNone(error)
+        self.assertEqual(candidates[0]["fit_value"], "possible_fit")
+        self.assertEqual(candidates[0]["confidence"], 71)
+        self.assertIs(candidates[0]["no_prompt"], True)
+
+    def test_an_expert_with_a_prompt_keeps_its_own_verdict_over_the_match(self):
+        run_id = self.add_run(expert="match")
+        self.add_job(run_id, 2, [output_row(2, expert=PROMPT_EXPERT, fit="not_fit", confidence="55",
+                                            match_fit="strong_fit", match_percent=99)])
+        self.add_job(run_id, 3, [output_row(3, expert=PROMPT_EXPERT, fit="",
+                                            match_fit="strong_fit", match_percent=99)])
+
+        candidates, _, error = load_candidates(self.pool, run_id, "match", RULES, {})
+
+        self.assertIsNone(error)
+        self.assertEqual([row["fit_value"] for row in candidates], ["not_fit", ""])
+        self.assertEqual(candidates[0]["confidence"], "55")
+        self.assertNotIn("no_prompt", candidates[0])
+
+    def test_a_row_nobody_fits_is_not_judged_by_the_match(self):
+        run_id = self.add_run(expert="match")
+        self.add_job(run_id, 2, [output_row(2, expert="", fit="", match_fit="strong_fit")])
+
+        candidates, _, error = load_candidates(self.pool, run_id, "match", RULES, {})
+
+        self.assertIsNone(error)
+        self.assertNotIn("no_prompt", candidates[0])
+        self.assertEqual(candidates[0]["fit_value"], "")
+
+    def test_a_missing_prompts_folder_stops_the_check(self):
+        run_id = self.add_run(expert="match")
+        self.add_job(run_id, 2, [output_row(2)])
+
+        with patch("enrichment.gate_store.prompt_keys", return_value=[]):
+            candidates, _, error = load_candidates(self.pool, run_id, "match", RULES, {})
+
+        self.assertIsNone(candidates)
+        self.assertEqual(error, "gate: no expert prompts found")
 
     def test_failed_rows_and_purged_rows_are_left_out(self):
         run_id = self.add_run()

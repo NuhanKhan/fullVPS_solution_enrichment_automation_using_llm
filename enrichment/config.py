@@ -334,6 +334,9 @@ HELD_EXPERTS = (
     "tim_martin_mining_safety",
     "veronica_carullo_pediatric_anesthesiology",
 )
+# The same people under the name they have in HubSpot: a screened sheet's match run names an expert
+# whose contact is not linked to a prompt that way.
+HELD_EXPERT_NAMES = ("Doug Seeman", "Simon Dardashti", "Tim A Martin")
 BLOCK_CATEGORIES = ("do not contact", "wrong person", "pro se")
 NOT_INTERESTED_CATEGORY = "not interested"
 # A reply in one of these categories makes an address warm. The names come from Smartlead and are

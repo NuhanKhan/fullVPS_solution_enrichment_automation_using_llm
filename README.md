@@ -112,7 +112,9 @@ The reasons, in the order they are tested:
 
 1. `no email` or `bad email`: the attorney row has no address, or one the address pattern rejects. Both stop the row before any history rule.
 2. `no fit`: the case does not fit its expert, by the fit rules in `prompts/email_lookup_rules.json`.
-3. `expert on hold`: the case fits, but its expert is in `HELD_EXPERTS` in `config.py` (experts the client holds back until they are confirmed). Such a case is never emailed and never takes the address from another expert's case.
+3. `expert on hold`: the case fits, but its expert is in `HELD_EXPERTS` in `config.py` (experts the client holds back until they are confirmed). Such a case is never emailed and never takes the address from another expert's case. `HELD_EXPERT_NAMES` holds the same people under their HubSpot names.
+
+   An expert without a prompt (named from HubSpot in a screened sheet's match run) has no verdict of their own: the match's fit and percentage are used, the notes say `no prompt, fit from the match`, and at the same fit an expert's own verdict wins the address.
 4. `bounced`, `unsubscribed`, `blocked`, `do not contact`, `wrong person`, `pro se`, `not interested`: a block sign in the address's own world. The sub-account (`medilex_medical`) also honours main-account unsubscribes and `BLOCKED` leads, but not main-account bounces or categories. `not interested` is a sign only when `BLOCK_NOT_INTERESTED` is `True` in `config.py`; it is `False` (the client wants such lawyers emailed again about a new case).
 5. `emailed N days ago`: we last emailed this address in the same world less than `MIN_DAYS_BETWEEN_EMAILS` (14) days before the check time. Exactly 14 days is allowed. An email that bounced on our own side never reached anyone and does not count.
 6. `already emailed about this case`: a lead's custom fields, or an email's subject or body, holds the case's short name. Names shorter than 8 characters are not compared.
