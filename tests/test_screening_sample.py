@@ -5,6 +5,7 @@ from enrichment.screening_sample import (
     all_rows,
     kind_counts,
     pick_sample,
+    results_of_tab,
     row_kind,
 )
 
@@ -104,9 +105,6 @@ class TestPickSample(unittest.TestCase):
         self.assertEqual(pick_sample([row(1, **{"Radar Link": " "})], 5, 1), [])
 
 
-if __name__ == "__main__":
-    unittest.main()
-
 
 class TestAllRows(unittest.TestCase):
 
@@ -122,3 +120,40 @@ class TestAllRows(unittest.TestCase):
                           ("https://radar.example.com/2", None), ("https://radar.example.com/5", None)])
         self.assertEqual(taken[0]["Summary"], same)
         self.assertNotIn("kind", rows[0])
+
+
+class TestResultsOfTab(unittest.TestCase):
+
+    def entry(self, number: int, row_index: int) -> dict:
+        return {"radar_link": f"https://radar.example.com/{number}", "status": "ok",
+                "row": {"Case Name": f"Case {number}", "row_index": row_index, "Complaint Link": "old"}}
+
+    def test_only_results_of_rows_in_the_tab_are_kept_in_tab_order(self):
+        entries = [self.entry(1, 50), self.entry(2, 60), self.entry(3, 70)]
+        rows = [row(3, row_index=2), row(1, row_index=3)]
+
+        found = results_of_tab(entries, rows)
+
+        self.assertEqual([entry["radar_link"][-1] for entry in found], ["3", "1"])
+
+    def test_row_number_is_the_one_in_this_tab_and_the_rest_is_kept(self):
+        entries = [self.entry(1, 50)]
+
+        found = results_of_tab(entries, [row(1, row_index=7)])
+
+        self.assertEqual(found[0]["row"], {"Case Name": "Case 1", "row_index": 7, "Complaint Link": "old"})
+        self.assertEqual(found[0]["status"], "ok")
+        self.assertEqual(entries[0]["row"]["row_index"], 50)
+
+    def test_repeated_blank_and_unscreened_rows_add_nothing(self):
+        rows = [row(1, row_index=2), row(1, row_index=3), row(9, row_index=4),
+                row(5, row_index=5, **{"Radar Link": " "})]
+
+        found = results_of_tab([self.entry(1, 50)], rows)
+
+        self.assertEqual([entry["row"]["row_index"] for entry in found], [2])
+
+    def test_link_with_spaces_around_it_still_matches(self):
+        rows = [row(1, row_index=2, **{"Radar Link": " https://radar.example.com/1 "})]
+
+        self.assertEqual(len(results_of_tab([self.entry(1, 50)], rows)), 1)

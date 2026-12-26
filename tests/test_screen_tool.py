@@ -127,7 +127,7 @@ class TestRunCommand(unittest.TestCase):
 class TestExportCommand(unittest.TestCase):
 
     def export(self, old_values, *extra, entries=None, category="employment_wages",
-               experts=([{"name": "Ann Lee", "title": "Toxicology", "retainer": False}], None)):
+               experts=([{"name": "Ann Lee", "title": "Toxicology", "retainer": False}], None), final=None):
         parsed = args("export", "--link", LINK, "--category", category, *extra)
         if entries is None:
             entries = [{"radar_link": "r", "status": "held", "version": "v1", "error": "parse: x", "flags": [],
@@ -136,13 +136,16 @@ class TestExportCommand(unittest.TestCase):
         self.clear = MagicMock(return_value=(True, None))
         self.csv = MagicMock(return_value=("path", None))
         self.experts = MagicMock(return_value=experts)
+        if final is None:
+            final = ([HEADER, ["r", "", "Case 1", "", "", "", "", "", ""]], None)
+        read = MagicMock(side_effect=lambda _service, _sheet, name: final if "Final" in name else (old_values, None))
         titles = [{"title": "Final", "sheetId": 5}]
         if old_values is not None:
             titles += [{"title": "Screening results", "sheetId": 6}, {"title": "Specialty shortlist", "sheetId": 7}]
         with patch.multiple(
             screen_tool, get_db_pool=MagicMock(), get_service=MagicMock(return_value="service"),
             get_tabs=MagicMock(return_value=(titles, None)),
-            get_sheet_values=MagicMock(return_value=(old_values, None)),
+            get_sheet_values=read,
             load_screening_prompts=MagicMock(return_value=(PROMPTS, None)),
             load_screenings=MagicMock(return_value=(entries, None)),
             write_table=self.write, clear_range=self.clear, save_csv=self.csv,
@@ -217,6 +220,27 @@ class TestExportCommand(unittest.TestCase):
         self.assertEqual(tab, "No Experts Found")
         self.assertEqual(dict(zip(header, rows[0], strict=True))["case_name"], "Case 1")
         self.assertEqual(self.csv.call_count, 3)
+
+    def test_results_of_other_sheets_in_the_category_are_left_out_of_every_tab(self):
+        other = self.priority_case()[0]
+        other = {**other, "radar_link": "other", "row": {"Case Name": "Elsewhere", "row_index": 2},
+                 "result": {**other["result"], "case_name": "Elsewhere", "radar_link": "other"}}
+        nobody = ([{"name": "Bo Ray", "title": "Appraiser", "retainer": False}], None)
+        final = ([HEADER, ["x", "", "Not screened"], ["r", "", "Case 1"]], None)
+
+        self.assertEqual(self.export(None, "--experts", entries=[other, *self.priority_case()], experts=nobody,
+                                     final=final), 0)
+
+        cases, shortlist, missing = [call.args for call in self.write.call_args_list]
+        self.assertEqual([dict(zip(cases[3], item, strict=True))["sheet_row"] for item in cases[4]], [3])
+        self.assertNotIn("Elsewhere", str(cases[4]) + str(shortlist[4]) + str(missing[4]))
+        self.assertEqual(len(missing[4]), 1)
+
+    def test_nothing_is_written_when_the_input_tab_cannot_be_read_or_holds_no_result(self):
+        for final in ((None, "read: 503"), ([], None), ([HEADER, ["x", "", "Not screened"]], None)):
+            with self.subTest(final=final):
+                self.assertEqual(self.export(None, final=final), 1)
+                self.write.assert_not_called()
 
     def test_the_three_tabs_must_differ(self):
         self.assertEqual(self.export(None, "--experts", "--missing-tab", "Screening results",

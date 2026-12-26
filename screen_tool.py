@@ -38,7 +38,13 @@ from enrichment.screening_run import (
     plan_screening,
     run_screening,
 )
-from enrichment.screening_sample import KINDS, all_rows, kind_counts, pick_sample
+from enrichment.screening_sample import (
+    KINDS,
+    all_rows,
+    kind_counts,
+    pick_sample,
+    results_of_tab,
+)
 from enrichment.screening_staff import load_staff
 from enrichment.screening_store import load_screenings
 from enrichment.sheet_link import parse_sheet_link, pick_input_tab
@@ -129,6 +135,16 @@ def open_tab(service: object, args: argparse.Namespace) -> tuple[str | None, lis
     return link["sheet_id"], [item["title"] for item in tabs], tab, error
 
 
+def read_rows(service: object, sheet_id: str, tab: str) -> tuple[list[dict] | None, str | None]:
+    values, error = get_sheet_values(service, sheet_id, quote_tab(tab))
+    if error:
+        return None, f"read: {error}"
+    rows, error = rows_to_dicts(values)
+    if error:
+        return None, f"read: {error}"
+    return rows, None
+
+
 def run_command(args: argparse.Namespace) -> int:
     prompts, error = load_screening_prompts(args.category)
     if error:
@@ -138,12 +154,9 @@ def run_command(args: argparse.Namespace) -> int:
     sheet_id, _titles, tab, error = open_tab(service, args)
     if error:
         return failed(error)
-    values, error = get_sheet_values(service, sheet_id, quote_tab(tab))
+    rows, error = read_rows(service, sheet_id, tab)
     if error:
-        return failed(f"read: {error}")
-    rows, error = rows_to_dicts(values)
-    if error:
-        return failed(f"read: {error}")
+        return failed(error)
     if not rows:
         return failed("read: the tab has no rows")
     error = row_error(rows[0])
@@ -207,8 +220,18 @@ def export_command(args: argparse.Namespace) -> int:
     current = [entry for entry in entries if entry["version"] == prompts["version"]]
     if len(current) < len(entries):
         logging.warning(f"{len(entries) - len(current)} results of an older prompt are left out")
+
+    service = get_service()
+    sheet_id, titles, input_tab, error = open_tab(service, args)
+    if error:
+        return failed(error)
+    rows, error = read_rows(service, sheet_id, input_tab)
+    if error:
+        return failed(error)
+    current = results_of_tab(current, rows)
     if not current:
-        return failed("export: no results for this category and prompt")
+        return failed("export: no results for this tab, category and prompt")
+    logging.info(f"{len(current)} results for the {len(rows)} rows of tab {input_tab!r}")
 
     tables = [
         (args.case_tab, "cases", CASE_COLUMNS if staff is None else EXPERT_CASE_COLUMNS,
@@ -219,11 +242,6 @@ def export_command(args: argparse.Namespace) -> int:
     if staff is not None:
         tables.append((args.missing_tab, "missing", MISSING_COLUMNS, missing_rows(current, staff)))
     tabs = [table[0] for table in tables]
-
-    service = get_service()
-    sheet_id, titles, input_tab, error = open_tab(service, args)
-    if error:
-        return failed(error)
     if len(set(tabs)) < len(tabs) or input_tab in tabs:
         return failed("export: the input tab and the result tabs must all differ")
 

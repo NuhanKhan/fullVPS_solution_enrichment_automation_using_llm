@@ -91,3 +91,18 @@ def all_rows(rows: list[dict]) -> list[dict]:
         links.add(link)
         taken.append({**row, "kind": None})
     return taken
+
+
+def results_of_tab(entries: list[dict], rows: list[dict]) -> list[dict]:
+    """The stored results of the rows in this tab, in tab order, with this tab's row numbers.
+
+    A category's results come from several sheets, and one case can be in more than one of them.
+    """
+
+    by_link = {entry["radar_link"]: entry for entry in entries}
+    found = []
+    for row in all_rows(rows):
+        entry = by_link.get(str(row["Radar Link"]).strip())
+        if entry is not None:
+            found.append({**entry, "row": {**entry["row"], "row_index": row["row_index"]}})
+    return found
