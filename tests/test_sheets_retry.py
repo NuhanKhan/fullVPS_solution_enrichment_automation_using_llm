@@ -13,6 +13,7 @@ from enrichment.sheets_retry import (
     execute,
     is_broken_connection,
     is_rate_limited,
+    is_server_error,
 )
 
 
@@ -89,6 +90,18 @@ class TestIsRateLimited(unittest.TestCase):
         self.assertFalse(is_rate_limited(OSError("connection reset")))
 
 
+class TestIsServerError(unittest.TestCase):
+
+    def test_only_a_failure_on_google_s_side_counts(self):
+        for status in (500, 502, 503, 504):
+            with self.subTest(status=status):
+                self.assertTrue(is_server_error(http_error(status)))
+        for status in (400, 403, 404, 429, 501):
+            with self.subTest(status=status):
+                self.assertFalse(is_server_error(http_error(status)))
+        self.assertFalse(is_server_error(broken_pipe()))
+
+
 class TestIsBrokenConnection(unittest.TestCase):
 
     def test_broken_connection_kinds_are_recognised(self):
@@ -147,7 +160,67 @@ class TestExecute(unittest.TestCase):
         self.assertEqual(request.calls, 5)
         self.assertEqual([call.args[0] for call in sleep.call_args_list], [5, 10, 20, 40])
 
-    def test_server_error_is_not_retried(self):
+    def test_safe_call_waits_out_a_server_error(self):
+        for status in (500, 502, 503, 504):
+            with self.subTest(status=status):
+                request = FakeRequest([http_error(status), http_error(status), {"values": [["a"]]}])
+
+                with patch("enrichment.sheets_retry.time.sleep") as sleep:
+                    result = execute(request, repeat_safe=True)
+
+                self.assertEqual(result, {"values": [["a"]]})
+                self.assertEqual(request.calls, 3)
+                self.assertEqual([call.args[0] for call in sleep.call_args_list], [5, 15])
+
+    def test_safe_call_gives_up_after_all_server_error_waits(self):
+        request = FakeRequest([http_error(503) for _ in range(5)])
+
+        with patch("enrichment.sheets_retry.time.sleep") as sleep, self.assertRaises(HttpError) as raised:
+            execute(request, repeat_safe=True)
+
+        self.assertEqual(raised.exception.resp.status, 503)
+        self.assertEqual(request.calls, 5)
+        self.assertEqual([call.args[0] for call in sleep.call_args_list], [5, 15, 30, 60])
+
+    def test_safe_call_does_not_repeat_a_refusal(self):
+        for status in (400, 403, 404):
+            with self.subTest(status=status):
+                request = FakeRequest([http_error(status), {"values": [["a"]]}])
+
+                with patch("enrichment.sheets_retry.time.sleep") as sleep, self.assertRaises(HttpError):
+                    execute(request, repeat_safe=True)
+
+                self.assertEqual(request.calls, 1)
+                sleep.assert_not_called()
+
+    def test_all_three_kinds_of_failure_are_counted_apart(self):
+        request = FakeRequest([
+            http_error(503), rate_limit_error(), broken_pipe(),
+            http_error(503), rate_limit_error(), broken_pipe(), {"values": [["a"]]},
+        ], FakePooledHttp())
+
+        with patch("enrichment.sheets_retry.time.sleep") as sleep:
+            execute(request, repeat_safe=True)
+
+        self.assertEqual([call.args[0] for call in sleep.call_args_list], [5, 5, 1, 15, 10, 5])
+
+    def test_server_error_warning_names_the_status_but_no_link(self):
+        error = HttpError(
+            resp=httplib2.Response({"status": 503}),
+            content=b'{"error": {"message": "The service is currently unavailable."}}',
+            uri="https://sheets.googleapis.com/v4/spreadsheets/secret-sheet-id/values/A1:Z9",
+        )
+        request = FakeRequest([error, {"values": [["a"]]}])
+
+        with patch("enrichment.sheets_retry.time.sleep"), self.assertLogs(level="WARNING") as captured:
+            execute(request, repeat_safe=True)
+
+        text = "\n".join(captured.output)
+        self.assertIn("503", text)
+        self.assertIn("try 1 of 4", text)
+        self.assertNotIn("secret-sheet-id", text)
+
+    def test_server_error_is_not_retried_on_an_unsafe_call(self):
         # A 5xx may have happened after the write was done, so repeating it could write rows twice.
         request = FakeRequest([http_error(503), {"values": [["a"]]}])
 

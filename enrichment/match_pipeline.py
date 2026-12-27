@@ -170,14 +170,14 @@ def load_setup_for(pool: ConnectionPool, screened: str | None,
     return load_match_setup(profiles_path)
 
 
-def keep_screened(pool: ConnectionPool, category: str,
-                  selected: list[dict]) -> tuple[list[dict] | None, str | None]:
-    """Only the rows whose case the screening put in PRIORITY and one of our experts covers.
+def keep_screened(pool: ConnectionPool, category: str, selected: list[dict],
+                  decision: str) -> tuple[list[dict] | None, str | None]:
+    """Only the rows whose case the screening gave this decision and one of our experts covers.
 
     Each row kept carries those experts, so the matchmaker knows them whenever the row is worked on.
     """
 
-    covered, error = load_covered_experts(pool, category)
+    covered, error = load_covered_experts(pool, category, decision)
     if error:
         return (None, error)
     kept = []
@@ -186,8 +186,8 @@ def keep_screened(pool: ConnectionPool, category: str,
         if experts:
             kept.append({**row, SCREENED_EXPERTS_KEY: experts})
     if not kept:
-        return (None, f"match: no screened case of {category} in this tab is covered by an expert")
-    logging.info(f"screened {category}: {len(kept)} of {len(selected)} rows are PRIORITY and covered")
+        return (None, f"match: no screened {decision} case of {category} in this tab is covered by an expert")
+    logging.info(f"screened {category}: {len(kept)} of {len(selected)} rows are {decision} and covered")
     return (kept, None)
 
 
@@ -415,7 +415,8 @@ def run_match_pipeline(pool: ConnectionPool, service, mistral_client, openrouter
                        profiles_path: str = DEFAULT_PROFILES_PATH,
                        make_session: Callable[[], object] = get_decisions_session,
                        home_expert: str | None = None,
-                       screened: str | None = None
+                       screened: str | None = None,
+                       screened_decision: str = "PRIORITY"
                        ) -> tuple[dict | None, str | None]:
     """Read a whole tab, plan it, queue the first row of each link, and run every complaint.
 
@@ -423,8 +424,8 @@ def run_match_pipeline(pool: ConnectionPool, service, mistral_client, openrouter
     before a client or a session is built. prompt_change is "stop", "redo" or "keep", as in an
     expert run. Rows with a link an earlier row already had are left out and counted in the run's
     settings. home_expert, the expert whose file this is, is always asked and is stored on the run.
-    screened, a screening category, keeps the PRIORITY cases one of our experts covers and matches them
-    with the HubSpot experts; it is stored on the run too.
+    screened, a screening category, keeps the cases with screened_decision (PRIORITY or REVIEW) one of
+    our experts covers and matches them with the HubSpot experts; both are stored on the run too.
     Returns (summary, None) or (None, error).
     """
 
@@ -446,7 +447,7 @@ def run_match_pipeline(pool: ConnectionPool, service, mistral_client, openrouter
     input_tab = prepared["input_tab"]
     selected = prepared["selected"]
     if screened:
-        selected, error = keep_screened(pool, screened, selected)
+        selected, error = keep_screened(pool, screened, selected, screened_decision)
         if error:
             return (None, error)
         if limit is not None:
@@ -499,6 +500,7 @@ def run_match_pipeline(pool: ConnectionPool, service, mistral_client, openrouter
         "match_version": setup["jev_version"],
         "home_expert": home_expert,
         "screened": screened,
+        "screened_decision": screened_decision if screened else None,
     }
     run_id, error = create_run(pool, sheet_id, input_tab, output_tab, MATCH_RUN_EXPERT, settings)
     if error:

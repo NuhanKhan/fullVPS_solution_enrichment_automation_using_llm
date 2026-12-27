@@ -4,6 +4,8 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
 
+import httplib2
+from googleapiclient.errors import HttpError
 from psycopg_pool import ConnectionPool
 
 from enrichment.config import (
@@ -15,6 +17,7 @@ from enrichment.db import apply_schema
 from enrichment.native_text import extract_native_text
 from enrichment.native_text_runner import read_native_text as child_read_native_text
 from enrichment.pipeline import (
+    open_sheet,
     process_row,
     row_error,
     row_failed,
@@ -693,6 +696,45 @@ class TestRowError(unittest.TestCase):
 
 def row(index, link):
     return {"row_index": index, LINK: link}
+
+
+class FailingSheetService:
+    """A Sheets service that cannot open any sheet: Google always answers with this status."""
+
+    def __init__(self, status: int):
+        self.status = status
+
+    def spreadsheets(self) -> "FailingSheetService":
+        return self
+
+    def get(self, spreadsheetId: str, fields: str) -> "FailingSheetService":
+        return self
+
+    def execute(self) -> dict:
+        raise HttpError(resp=httplib2.Response({"status": self.status}), content=b'{"error": {"message": "boom"}}')
+
+
+class TestOpenSheetErrors(unittest.TestCase):
+
+    LINK = "https://docs.google.com/spreadsheets/d/fake-id/edit?gid=1"
+
+    def open_error(self, status: int) -> str:
+        with patch("enrichment.sheets_retry.time.sleep"), \
+                patch("enrichment.pipeline.get_service_account_email", return_value=("app@example.com", None)):
+            opened, error = open_sheet(FailingSheetService(status), self.LINK, None)
+        self.assertIsNone(opened)
+        self.assertTrue(error.startswith("cannot open the sheet"))
+        self.assertIn(str(status), error)
+        return error
+
+    def test_refused_sheet_asks_if_it_is_shared(self):
+        self.assertIn("Is it shared with app@example.com?", self.open_error(403))
+
+    def test_other_failures_do_not_blame_sharing(self):
+        # A 503 once sent the reader looking for a sharing problem that did not exist.
+        for status in (404, 429, 500, 503):
+            with self.subTest(status=status):
+                self.assertNotIn("shared", self.open_error(status))
 
 
 class TestShouldProcess(unittest.TestCase):

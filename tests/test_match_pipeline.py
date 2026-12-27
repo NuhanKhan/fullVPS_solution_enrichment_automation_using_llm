@@ -852,11 +852,11 @@ class TestScreenedRun(MatchPipelineTestCase):
         self.save_screening("r3", "Medical toxicologist", "an older prompt")
         self.high_for = {URL_A: ["Tox One", EXPERT_A], URL_B: ["Tox One"], URL_C: ["Tox One"]}
 
-    def save_screening(self, radar: str, specialty: str, version: str) -> None:
+    def save_screening(self, radar: str, specialty: str, version: str, decision: str = "PRIORITY") -> None:
         needed = {"specialty": specialty, "relevant_experience": "e", "question_to_evaluate": "q"}
         saved, error = save_screening(self.pool, {
             "category": self.CATEGORY, "radar_link": radar, "version": version, "status": "ok", "kind": None,
-            "row": {"row_index": 2}, "result": {"decision": "PRIORITY", "primary_expert": needed, "secondary_expert": None},
+            "row": {"row_index": 2}, "result": {"decision": decision, "primary_expert": needed, "secondary_expert": None},
             "flags": [], "raw_reply": "{}", "error": None, "cost": 0.0, "provider": "", "tokens_in": 0,
             "tokens_out": 0, "tokens_reasoning": 0, "seconds": 0.0,
         })
@@ -871,6 +871,7 @@ class TestScreenedRun(MatchPipelineTestCase):
             self.pool, self.service(self.tab()), None, kwargs.pop("openrouter", None) or FakeOpenRouter(), SHEET_LINK,
             None, None, 2, kwargs.pop("limit", None), kwargs.pop("lookup_enabled", False), "stop",
             kwargs.pop("dry_run", False), None, 1, make_session=lambda: None, screened=kwargs.pop("screened", self.CATEGORY),
+            **kwargs,
         )
 
     def test_only_covered_cases_run_and_both_kinds_of_expert_write_rows(self):
@@ -887,6 +888,36 @@ class TestScreenedRun(MatchPipelineTestCase):
         self.assertEqual((by_title["attorney_last_name"], by_title["match_fit"]), ("Ruiz", "strong_fit"))
         run, _error = get_run(self.pool, summary["run_id"])
         self.assertEqual(run["settings"]["screened"], self.CATEGORY)
+
+    def test_the_review_cases_run_on_their_own_when_asked_for(self):
+        prompts, _error = load_screening_prompts(self.CATEGORY)
+        self.save_screening("r3", "Medical toxicologist", prompts["version"], "REVIEW")
+
+        with self.assertLogs(level="INFO") as logs:
+            summary, error = self.run_screened(screened_decision="REVIEW")
+
+        self.assertIsNone(error)
+        self.assertEqual({row["pdf_url"] for row in self.job_rows(summary["run_id"])}, {URL_C})
+        run, _error = get_run(self.pool, summary["run_id"])
+        self.assertEqual(run["settings"]["screened_decision"], "REVIEW")
+        self.assertTrue(any("1 of 4 rows are REVIEW and covered" in line for line in logs.output))
+
+    def test_the_priority_cases_stay_the_default(self):
+        prompts, _error = load_screening_prompts(self.CATEGORY)
+        self.save_screening("r3", "Medical toxicologist", prompts["version"], "REVIEW")
+
+        summary, error = self.run_screened()
+
+        self.assertIsNone(error)
+        self.assertEqual({row["pdf_url"] for row in self.job_rows(summary["run_id"])}, {URL_A})
+        run, _error = get_run(self.pool, summary["run_id"])
+        self.assertEqual(run["settings"]["screened_decision"], "PRIORITY")
+
+    def test_no_review_case_is_an_error_that_names_the_decision(self):
+        summary, error = self.run_screened(screened_decision="REVIEW")
+
+        self.assertIsNone(summary)
+        self.assertIn("no screened REVIEW case", error)
 
     def test_only_hubspot_experts_are_asked_about(self):
         asked = []
@@ -1039,7 +1070,7 @@ class TestScreenedRun(MatchPipelineTestCase):
         summary, error = self.run_screened()
 
         self.assertIsNone(summary)
-        self.assertIn("no screened case", error)
+        self.assertIn("no screened PRIORITY case", error)
 
 
 class TestResume(MatchPipelineTestCase):

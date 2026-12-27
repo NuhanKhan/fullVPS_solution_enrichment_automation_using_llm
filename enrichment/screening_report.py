@@ -112,12 +112,12 @@ def case_rows(entries: list[dict], staff: dict | None = None) -> list[dict]:
     return rows
 
 
-def covered_experts(entries: list[dict], staff: dict) -> dict:
-    """{radar link: names} of the PRIORITY cases our experts cover, for either specialty."""
+def covered_experts(entries: list[dict], staff: dict, decision: str = "PRIORITY") -> dict:
+    """{radar link: names} of the cases with this decision our experts cover, for either specialty."""
 
     covered = {}
     for entry in entries:
-        if entry_decision(entry) != "PRIORITY":
+        if entry_decision(entry) != decision:
             continue
         for role in ("primary_expert", "secondary_expert"):
             needed = entry["result"][role]

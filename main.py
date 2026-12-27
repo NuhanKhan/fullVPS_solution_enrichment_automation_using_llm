@@ -78,6 +78,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--screened", default=None, metavar="CATEGORY",
                         help="with --match: only the PRIORITY cases of this screened category that one of our "
                              "HubSpot experts covers, matched with those experts")
+    parser.add_argument("--screened-decision", choices=("PRIORITY", "REVIEW"), default="PRIORITY",
+                        help="with --screened: run the REVIEW cases instead of the PRIORITY ones")
     parser.add_argument("--files", type=positive_int, default=BOARD_FILES,
                         help="files processed at the same time on the board")
     parser.add_argument("--rows", default=None,
@@ -97,6 +99,8 @@ def parse_args() -> argparse.Namespace:
         parser.error("--home-expert only works with --match")
     if args.screened is not None and (not args.match or args.home_expert is not None):
         parser.error("--screened only works with --match, and without --home-expert")
+    if args.screened_decision != "PRIORITY" and args.screened is None:
+        parser.error("--screened-decision only works with --screened")
     if args.match:
         if not args.link:
             parser.error("--match needs --link")
@@ -337,6 +341,7 @@ def main():
                     args.output_tab, args.start_row, args.limit, not args.no_email_lookup,
                     prompt_change_mode(args), args.dry_run, args.max_cost, args.workers,
                     home_expert=args.home_expert, screened=args.screened,
+                    screened_decision=args.screened_decision,
                 )
                 if not error:
                     export_after_run(service, pool, summary)

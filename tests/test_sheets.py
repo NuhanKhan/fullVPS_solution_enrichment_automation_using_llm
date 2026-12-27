@@ -412,7 +412,7 @@ class TestWriteTable(unittest.TestCase):
         self.assertEqual(service.calls[0]["range"], "'Output run 12'!A1")
 
     def test_write_table_returns_export_error_on_http_error(self):
-        service = FakeService(tabs=["Final"], error=http_error())
+        service = FakeService(tabs=["Final"], error=google_error(400))
 
         written, error = write_table(service, "sheet-id", "Final", TABLE_HEADER, TABLE_ROWS)
 
@@ -500,7 +500,7 @@ class TestGetSheetLinks(unittest.TestCase):
         self.assertEqual(links, [["", ""]])
 
     def test_google_error_returns_an_error(self):
-        service = FakeGridService(error=http_error())
+        service = FakeGridService(error=google_error(400))
 
         links, error = get_sheet_links(service, "sheet-id", "'Week'")
 
@@ -524,7 +524,7 @@ class TestUpdateCell(unittest.TestCase):
         }])
 
     def test_google_error_returns_an_error(self):
-        service = FakeService(tabs=["Week"], error=http_error())
+        service = FakeService(tabs=["Week"], error=google_error(400))
 
         written, error = update_cell(service, "sheet-id", "Week", 7, 2, "DONE")
 
@@ -614,7 +614,7 @@ class TestSheetsRateLimit(unittest.TestCase):
         self.assertEqual(len(service.get_executions), 5)
         self.assertEqual([call.args[0] for call in sleep.call_args_list], [5, 10, 20, 40])
 
-    def test_write_rows_append_is_not_repeated_after_a_server_error(self):
+    def test_write_rows_append_is_not_repeated_after_a_google_error(self):
         # A 5xx may have happened after the append, so a second one could duplicate rows.
         service = FakeOutcomeService(
             get_outcomes=[{"values": [["name"]]}],
@@ -643,6 +643,10 @@ class TestSheetsRateLimit(unittest.TestCase):
         self.assertEqual(len(service.append_bodies), 1)
         self.assertEqual(len(service.append_executions), 2)
         self.assertEqual([call.args[0] for call in sleep.call_args_list], [5])
+
+
+def google_error(status: int) -> HttpError:
+    return HttpError(resp=httplib2.Response({"status": status}), content=b'{"error": {"message": "boom"}}')
 
 
 def broken_pipe() -> BrokenPipeError:
@@ -712,7 +716,7 @@ class FakeTableService:
 
 
 class AddSheetRequest:
-    """addSheet lands (or not), then the first answer is lost on the way back."""
+    """addSheet lands (or not), then the first answer is the service's first_error."""
 
     def __init__(self, service: "FakeAddSheetService", title: str):
         self.service = service
@@ -723,15 +727,16 @@ class AddSheetRequest:
         if self.service.add_calls == 1:
             if self.service.creates_before_first_error:
                 self.service.tabs.append(self.title)
-            raise broken_pipe()
+            raise self.service.first_error
         self.service.tabs.append(self.title)
         return {}
 
 
 class FakeAddSheetService:
-    """A service whose only tab is Final; addSheet reports a broken connection once."""
+    """A service whose only tab is Final; addSheet fails once, by default with a broken connection."""
 
-    def __init__(self, creates_before_first_error: bool):
+    def __init__(self, creates_before_first_error: bool, first_error: Exception | None = None):
+        self.first_error = first_error if first_error is not None else broken_pipe()
         self.tabs = ["Final"]
         self.add_calls = 0
         self.creates_before_first_error = creates_before_first_error
@@ -839,6 +844,41 @@ class TestSheetsBrokenConnection(unittest.TestCase):
         self.assertIn("Output", service.tabs)
         sleep.assert_not_called()
 
+    def test_ensure_tab_looks_before_it_repeats_after_a_google_error(self):
+        for landed, calls in ((True, 1), (False, 2)):
+            with self.subTest(landed=landed):
+                service = FakeAddSheetService(landed, google_error(503))
+
+                with patch("enrichment.sheets_retry.time.sleep"):
+                    created, error = ensure_tab(service, "sheet-id", "Output")
+
+                self.assertEqual((created, error), (True, None))
+                self.assertEqual(service.add_calls, calls)
+                self.assertEqual(service.tabs, ["Final", "Output"])
+
+    def test_ensure_tab_does_not_repeat_a_refusal(self):
+        service = FakeAddSheetService(False, google_error(403))
+
+        created, error = ensure_tab(service, "sheet-id", "Output")
+
+        self.assertIsNone(created)
+        self.assertIn("403", error)
+        self.assertEqual(service.add_calls, 1)
+
+    def test_opening_a_sheet_survives_one_503(self):
+        # 2026-12-26: one 503 on opening the sheet dropped a whole file of 208 rows.
+        service = FakeTabsOutcomes([
+            google_error(503),
+            {"sheets": [{"properties": {"title": "Final", "sheetId": 1}}]},
+        ])
+
+        with patch("enrichment.sheets_retry.time.sleep") as sleep:
+            tabs, error = get_tabs(service, "sheet-id")
+
+        self.assertIsNone(error)
+        self.assertEqual(tabs, [{"title": "Final", "sheetId": 1}])
+        self.assertEqual([call.args[0] for call in sleep.call_args_list], [5])
+
     def test_google_errors_cover_dropped_connections(self):
         self.assertIn(httplib2.ServerNotFoundError, GOOGLE_ERRORS)
 
@@ -900,7 +940,7 @@ class FakeClearRequest:
 
     def execute(self) -> dict:
         if self.service.fail:
-            raise http_error()
+            raise google_error(400)
         self.service.cleared.append(self.range_name)
         return {}
 

@@ -271,7 +271,7 @@ For each waiting file the runner sets `STATUS` to `IN PROGRESS` and `Progress` t
 
 A file that cannot be opened, has no `Complaint Link` column, or fails in the database or the export gets `STATUS` `ERROR` and a `Progress` message with the step that failed. Its processed rows stay in the database, and the message says `--resume <id>` or `--export <id>`. The other files keep running. A file stopped by `--max-cost` stays `IN PROGRESS` with `Progress` `stopped at cost limit, run <id>: <done>/<rows>, resume with --resume <id>`.
 
-Google Sheets allows about 60 reads and 60 writes a minute, so a call that Google refuses with a 429 waits 5, 10, 20 and 40 seconds and is tried again; a busy board does not mark a file `ERROR` just for asking too fast. When Google drops an idle connection instead (a `Broken pipe` after minutes of work), a read or a fixed range write is retried on a fresh connection after 1, 5 and 15 seconds, while an append is never repeated, so a finished file still ends `DONE` and no row is written twice.
+Google Sheets allows about 60 reads and 60 writes a minute, so a call that Google refuses with a 429 waits 5, 10, 20 and 40 seconds and is tried again; a busy board does not mark a file `ERROR` just for asking too fast. When Google drops an idle connection instead (a `Broken pipe` after minutes of work), a read or a fixed range write is retried on a fresh connection after 1, 5 and 15 seconds, and when Google itself fails for a moment (500, 502, 503 or 504) the same calls are repeated after 5, 15, 30 and 60 seconds, while an append is never repeated, so a finished file still ends `DONE` and no row is written twice.
 
 The dry run prints one line per waiting file:
 
@@ -314,7 +314,7 @@ Three broad experts stand apart from the ranking, each with its own fit cut-off 
 
 Who gets the full prompt: the first five ranked experts, then every later ranked expert whose `match_percent` is at least `MATCH_SURE_CONFIDENCE` (95, since 2026-12-02), then every apart expert. A later expert keeps its own rank in `match_rank` (6, 7 or 8).
 
-`--screened <category>` is for a sheet that `screen_tool.py` has screened. Only the PRIORITY cases that one of our experts covers by job title are run, and they are matched with the HubSpot experts we may use instead of the experts with a prompt:
+`--screened <category>` is for a sheet that `screen_tool.py` has screened. Only the PRIORITY cases that one of our experts covers by job title are run (`--screened-decision REVIEW` runs the REVIEW cases instead), and they are matched with the HubSpot experts we may use instead of the experts with a prompt:
 
 ```
 uv run python main.py --match --link "<sheet link>" --screened environmental_contamination --dry-run

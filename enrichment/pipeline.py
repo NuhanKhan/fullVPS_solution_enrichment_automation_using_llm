@@ -475,6 +475,8 @@ def open_sheet(service: Resource, link: str, input_tab: str | None) -> tuple[dic
 
     tabs, error = get_tabs(service, parsed["sheet_id"])
     if error:
+        if "HttpError 403" not in error:
+            return (None, f"cannot open the sheet ({error})")
         email, _ = get_service_account_email()
         return (None, f"cannot open the sheet ({error}). Is it shared with {email}?")
 

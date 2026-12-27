@@ -26,8 +26,9 @@ def load_staff(pool: ConnectionPool, groups: list[dict]) -> tuple[dict | None, s
     return {"rules": rules, "groups": groups, "experts": experts}, None
 
 
-def load_covered_experts(pool: ConnectionPool, category: str) -> tuple[dict | None, str | None]:
-    """{radar link: experts} of a category's PRIORITY cases that one of our experts covers.
+def load_covered_experts(pool: ConnectionPool, category: str,
+                         decision: str = "PRIORITY") -> tuple[dict | None, str | None]:
+    """{radar link: experts} of a category's cases with this decision that one of our experts covers.
 
     An expert is given as the matchmaker knows them: the prompt keys if there are any, else the name.
     """
@@ -51,7 +52,7 @@ def load_covered_experts(pool: ConnectionPool, category: str) -> tuple[dict | No
         if expert["prompts"]:
             keys_by_name[expert["name"]] = expert["prompts"]
     covered = {}
-    for link, names in covered_experts(current, staff).items():
+    for link, names in covered_experts(current, staff, decision).items():
         keys = []
         for name in names:
             keys.extend(keys_by_name.get(name, [name]))

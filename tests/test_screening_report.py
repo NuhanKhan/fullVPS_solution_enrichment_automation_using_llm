@@ -339,6 +339,15 @@ class TestExpertColumns(unittest.TestCase):
             "https://radar.example.com/7": names,
         })
 
+    def test_covered_experts_of_the_review_cases_leave_the_priority_ones_out(self):
+        entries = [
+            entry(1, primary=expert("Labor economist", "q")),
+            entry(4, "REVIEW", primary=expert("Labor economist", "q")),
+            entry(5, "REVIEW"), entry(6, "SKIP"), held(7),
+        ]
+
+        self.assertEqual(list(covered_experts(entries, STAFF, "REVIEW")), ["https://radar.example.com/4"])
+
     def test_missing_rows_are_the_priority_cases_nobody_covers(self):
         entries = [
             entry(1, primary=expert("Labor economist", "q")),

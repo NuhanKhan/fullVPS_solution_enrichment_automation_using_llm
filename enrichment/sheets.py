@@ -12,7 +12,7 @@ from enrichment.config import (
     SHEETS_BATCH_SIZE,
     SHEETS_MAX_CELLS_PER_WRITE,
 )
-from enrichment.sheets_retry import execute, is_broken_connection
+from enrichment.sheets_retry import execute, is_broken_connection, is_server_error
 
 SCOPES = ["https://www.googleapis.com/auth/spreadsheets"]
 
@@ -170,11 +170,11 @@ def ensure_tab(service: Resource, sheet_id: str, tab: str) -> tuple[bool | None,
         logging.info(f"Created tab {tab}")
         return (True, None)
     except GOOGLE_ERRORS as e:
-        if not is_broken_connection(e):
+        if not is_broken_connection(e) and not is_server_error(e):
             logging.error(f"Error creating tab {tab}: {e}")
             return (None, str(e))
 
-    # addSheet is not repeated blindly: the broken call may still have made the tab.
+    # addSheet is not repeated blindly: the failed call may still have made the tab.
     tabs, error = get_tabs(service, sheet_id)
     if error:
         return (None, error)

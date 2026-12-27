@@ -8,7 +8,12 @@ from google.auth.exceptions import TransportError
 from googleapiclient.errors import HttpError
 from googleapiclient.http import HttpRequest
 
-from enrichment.config import SHEETS_RECONNECT_WAITS, SHEETS_RETRY_WAITS
+from enrichment.config import (
+    SHEETS_RECONNECT_WAITS,
+    SHEETS_RETRY_WAITS,
+    SHEETS_SERVER_ERROR_WAITS,
+    SHEETS_SERVER_ERRORS,
+)
 
 # Socket level failures that mean the connection died under the request.
 BROKEN_CONNECTION_ERRORS = (
@@ -34,6 +39,14 @@ def is_rate_limited(error: Exception) -> bool:
     if error.resp.status == 429:
         return True
     return False
+
+
+def is_server_error(error: Exception) -> bool:
+    """True for an HttpError where Google itself failed (500, 502, 503, 504)."""
+
+    if not isinstance(error, HttpError):
+        return False
+    return error.resp.status in SHEETS_SERVER_ERRORS
 
 
 def is_broken_connection(error: Exception) -> bool:
@@ -77,8 +90,8 @@ def execute(request: HttpRequest, repeat_safe: bool = False) -> dict:
     """Run a Google Sheets request, waiting and retrying when the call may be repeated.
 
     A 429 is repeated for every call: Google refused the request and did nothing. A dropped
-    connection is repeated only when repeat_safe is True, because an error does not prove Google
-    did nothing: a fixed range gets the same values again, an append could write rows twice.
+    connection or a server error is repeated only when repeat_safe is True, because neither proves
+    Google did nothing: a fixed range gets the same values again, an append could write rows twice.
     Before a repeat the pooled connection is closed, since httplib2 keeps the dead one. Sheets
     calls are free, so the one-attempt paid rule does not apply.
     """
@@ -87,11 +100,20 @@ def execute(request: HttpRequest, repeat_safe: bool = False) -> dict:
     rate_number = 0
     reconnect_attempts = len(SHEETS_RECONNECT_WAITS)
     reconnect_number = 0
+    server_attempts = len(SHEETS_SERVER_ERROR_WAITS)
+    server_number = 0
 
     while True:
         try:
             return request.execute()
         except HttpError as e:
+            if is_server_error(e) and repeat_safe and server_number < server_attempts:
+                wait = SHEETS_SERVER_ERROR_WAITS[server_number]
+                server_number += 1
+                logging.warning(f"sheets: Google answered {e.resp.status}, waiting {wait} s "
+                                f"(try {server_number} of {server_attempts})")
+                time.sleep(wait)
+                continue
             if not is_rate_limited(e):
                 raise
             if rate_number >= rate_attempts:

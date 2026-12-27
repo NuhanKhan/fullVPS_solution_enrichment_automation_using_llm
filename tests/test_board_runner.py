@@ -72,8 +72,8 @@ CELL = re.compile(r"^([A-Z]+)(\d+)$")
 
 
 class FakeResponse:
-    status = 500
-    reason = "Server Error"
+    status = 400
+    reason = "Bad Request"
 
 
 def http_error() -> HttpError:
