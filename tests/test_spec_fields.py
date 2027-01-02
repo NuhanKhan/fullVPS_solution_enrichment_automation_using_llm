@@ -139,6 +139,18 @@ class TestCaseName(unittest.TestCase):
             with self.subTest(name=name):
                 self.assertEqual(spec_case_name(name, "Other v. Name"), wanted)
 
+    def test_a_middle_initial_is_not_the_versus(self):
+        pairs = {
+            "Ravi V. Poe v Acme": "Ravi V. Poe v. Acme",
+            "Ana V Poe vs. Lou V. Roe": "Ana V Poe v. Lou V. Roe",
+            "Roe v Hill V Alley Sports": "Roe v. Hill V Alley Sports",
+            "Acme d/b/a Paper v Love vs. Design": "Acme d/b/a Paper v. Love vs. Design",
+        }
+        for name, wanted in pairs.items():
+            with self.subTest(name=name):
+                self.assertEqual(spec_case_name(name, None), wanted)
+        self.assertEqual(spec_case_name(None, "Ravi V. Poe v. Acme Tools, Inc."), "Ravi V. Poe v. Acme Tools")
+
     def test_without_a_readers_name_the_sheets_name_is_shortened(self):
         for blank in (None, "", "  "):
             self.assertEqual(spec_case_name(blank, "Roe v. Acme Tools, Inc."), "Roe v. Acme Tools")

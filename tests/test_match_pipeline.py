@@ -951,13 +951,14 @@ class TestScreenedRun(MatchPipelineTestCase):
         self.assertEqual((rows[0]["case_name_spec"], rows[0]["expert_specialty_spec"],
                           rows[0]["expert_specialty_spec_no_article"]), ("A v. B", "an archaeologist", "archaeologist"))
 
-    def test_a_strong_match_on_an_uncovered_case_is_an_expert_found(self):
+    def test_an_uncovered_case_has_the_columns_beside_its_strong_match(self):
         summary, error = self.run_screened(screened_cases="uncovered")
 
         self.assertIsNone(error)
         rows = self.job_rows(summary["run_id"])
         self.assertEqual({(row["expert"], row["match_fit"]) for row in rows}, {("Tox One", "strong_fit")})
-        self.assertEqual({row["expert_specialty_spec"] for row in rows}, {""})
+        self.assertNotIn("", {row["expert_specialty_spec"] for row in rows})
+        self.assertNotIn("", {row["case_name_spec"] for row in rows})
 
     def test_no_uncovered_case_is_an_error_that_says_so(self):
         with self.pool.connection() as conn:

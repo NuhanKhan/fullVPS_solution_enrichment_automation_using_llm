@@ -1459,9 +1459,13 @@ class TestSpecCase(MatchRowTestCase):
         from_reading = {**prompts_for(MEDILEX), "from_reading": True}
         self.prompts = {**PROMPTS_BY_EXPERT, self.NAMED: from_reading, "": from_reading}
         self.specialty = "air quality engineer"
+        self.experts = None
 
     def row(self) -> dict:
-        return {**super().row(), "screened_specialty": self.specialty, "Case Name": "Sheet Name v. B"}
+        row = {**super().row(), "screened_specialty": self.specialty, "Case Name": "Sheet Name v. B"}
+        if self.experts is not None:
+            row["screened_experts"] = self.experts
+        return row
 
     def prediction(self, expert: str, fit: str = "possible_fit") -> dict:
         return {"expert": expert, "fit": fit, "confidence": 80, "reason": "", "apart": False}
@@ -1551,6 +1555,26 @@ class TestSpecCase(MatchRowTestCase):
     def test_a_failed_expert_leaves_the_case_open(self):
         failing = self.client(default_extract={"attorneys": "nothing"})
         rows, _cost = self.run_case(self.prediction(EXPERT_A), self.prediction(self.NAMED), openrouter=failing)
+        self.check_spec(rows, None)
+
+    def test_a_case_no_title_covers_has_the_columns_beside_a_match(self):
+        self.experts = []
+        for prediction in (self.prediction(self.NAMED, "strong_fit"), self.prediction(EXPERT_A)):
+            with self.subTest(expert=prediction["expert"]):
+                rows, _cost = self.run_case(prediction)
+                self.assertEqual({row["expert"] for row in rows}, {prediction["expert"]})
+                self.check_spec(rows, SPEC)
+
+    def test_a_case_a_title_covers_keeps_them_blank_beside_a_strong_match(self):
+        self.experts = [self.NAMED]
+        rows, _cost = self.run_case(self.prediction(self.NAMED, "strong_fit"))
+        self.check_spec(rows, None)
+
+    def test_a_failed_expert_leaves_a_case_no_title_covers_open(self):
+        self.experts = []
+        failing = self.client(default_extract={"attorneys": "nothing"})
+        rows, _cost = self.run_case(self.prediction(EXPERT_A), self.prediction(self.NAMED, "strong_fit"),
+                                    openrouter=failing)
         self.check_spec(rows, None)
 
     def test_a_failed_match_leaves_the_case_open(self):

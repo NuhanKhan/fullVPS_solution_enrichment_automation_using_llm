@@ -15,7 +15,11 @@ from enrichment.format_output import build_output_rows, format_value
 from enrichment.pipeline import get_text, process_row
 from enrichment.reader import read_case
 from enrichment.reading_extract import extract_from_reading
-from enrichment.spec_fields import no_suitable_expert, spec_values
+from enrichment.spec_fields import (
+    no_suitable_expert,
+    spec_values,
+    uncovered_and_answered,
+)
 from enrichment.steps import NO_STEPS, elapsed_ms, now_utc
 from enrichment.store import (
     load_extracts_of_url,
@@ -474,8 +478,8 @@ def process_match_row(pool, mistral_client, openrouter_client, engine, reader, p
     it is asked too, with its own rank if the matchmaker ranked it, else the rank home; when nobody
     fits, its rows take the place of the reading's.
 
-    A row with a screened specialty is a case that needs an expert. When none of ours suits it, its
-    rows say which expert to look for, and hold the contacts for the client's general campaign.
+    A row with a screened specialty is a case that needs an expert. When none of ours suits it, or no
+    job title of ours covers that specialty, its rows say which expert to look for, and hold the contacts for the client's general campaign.
     Returns (output rows, dollars spent on this complaint).
     """
 
@@ -571,10 +575,11 @@ def process_match_row(pool, mistral_client, openrouter_client, engine, reader, p
                               reading.get("summary"))
         output_rows.extend(expert_rows)
 
-    if row.get(SCREENED_SPECIALTY_KEY) and no_suitable_expert(output_rows, prompts_by_expert):
+    unsuited = no_suitable_expert(output_rows, prompts_by_expert)
+    if row.get(SCREENED_SPECIALTY_KEY) and (unsuited or uncovered_and_answered(row, output_rows)):
         only_noes = not any(written_from_reading(output_row["expert"], prompts_by_expert.get(output_row["expert"]))
                             for output_row in output_rows)
-        if only_noes:
+        if unsuited and only_noes:
             contacts, contact_cost = contact_rows(
                 pool, openrouter_client, prompts_by_expert.get(NO_EXPERT), row, reading, source, lookup_enabled,
                 known, steps, month, "", matched,

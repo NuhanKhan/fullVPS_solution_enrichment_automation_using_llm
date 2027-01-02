@@ -6,7 +6,7 @@ sentences of its emails: "... looking for an environmental engineer in Roe v. Ac
 
 import re
 
-from enrichment.config import MATCH_FROM_READING
+from enrichment.config import MATCH_FROM_READING, SCREENED_EXPERTS_KEY
 from enrichment.format_output import SPEC_COLUMNS
 from enrichment.not_fit import NOT_FIT_VALUES, row_error, verdict_of
 from enrichment.screening_text import plain, specialty_group
@@ -43,7 +43,8 @@ WORDS_WITHOUT_MEANING = ("and", "or", "of", "expert", "specialist", "analyst", "
 SPOKEN_ACRONYMS = ("hipaa", "nasa", "fema", "rico", "saas", "lidar", "stem", "medicare", "fasb", "nafta")
 LETTERS_WITH_AN = "aefhilmnorsx"
 
-SIDES = re.compile(r"\s+(?:v|vs|versus)\b\.?\s+", re.IGNORECASE)
+SMALL_VERSUS = re.compile(r"\s+(?:v|vs|versus)\b\.?\s+")
+ANY_VERSUS = re.compile(SMALL_VERSUS.pattern, re.IGNORECASE)
 MORE_PARTIES = re.compile(
     r"\s*,?\s+(?:et\.?\s*al\b.*|individually\b.*|(?:and\s+)?on behalf of\b.*|(?:f/)?(?:d/b/a|dba)\b.*|plaintiffs?$|defendants?$)", re.IGNORECASE)
 NAME_ENDING = re.compile(r"^(?:jr|sr|ii|iii|iv|m\.?d|ph\.?d|d\.?o|esq)\b\.?", re.IGNORECASE)
@@ -146,13 +147,24 @@ def short_party(text: str) -> str:
     return party
 
 
+def split_sides(text: str) -> list[str]:
+    """The two sides of a case name, or the whole name in one piece.
+
+    The small v comes first, because a capital one is usually a middle initial: Ravi V. Poe v Acme.
+    """
+
+    if SMALL_VERSUS.search(text):
+        return SMALL_VERSUS.split(text, maxsplit=1)
+    return ANY_VERSUS.split(text, maxsplit=1)
+
+
 def short_case_name(name: str) -> str:
     """A sheet's case name as "First Party v. First Party"; a name without two sides is kept."""
 
     text = " ".join(name.split())
     if text.isupper():
         text = re.sub(r"[A-Za-z]+(?:'[A-Za-z]+)*", lambda word: capitalized(word.group()), text)
-    sides = SIDES.split(text, maxsplit=1)
+    sides = split_sides(text)
     if len(sides) != 2:
         return text
     return f"{short_party(sides[0]) or sides[0]} v. {short_party(sides[1]) or sides[1]}"
@@ -173,7 +185,7 @@ def spec_case_name(read_name: str | None, sheet_name: str | None) -> str:
 
     text = " ".join(str(read_name or "").split())
     if text:
-        return SIDES.sub(" v. ", text, count=1)
+        return " v. ".join(split_sides(text))
     return short_case_name(str(sheet_name or ""))
 
 
@@ -231,6 +243,21 @@ def add_blank_spec_columns(output_rows: list[dict]) -> None:
     for output_row in output_rows:
         for column in SPEC_COLUMNS:
             output_row.setdefault(column, "")
+
+
+def uncovered_and_answered(row: dict, output_rows: list[dict]) -> bool:
+    """True for a screened case whose specialty no job title of ours covers, once every expert answered.
+
+    It belongs in the general campaign even beside a match (user, 2027-01-02): the expert matched is
+    often from a neighbouring field, a trademark attorney on a case that needs a chemist.
+    """
+
+    if row.get(SCREENED_EXPERTS_KEY) != []:
+        return False
+    for output_row in output_rows:
+        if row_error(output_row):
+            return False
+    return True
 
 
 def no_suitable_expert(output_rows: list[dict], prompts_by_expert: dict) -> bool:
