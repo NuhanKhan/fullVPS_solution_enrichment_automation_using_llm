@@ -20,6 +20,7 @@ from enrichment.config import (
 )
 from enrichment.format_output import (
     MATCH_COLUMNS,
+    SPEC_COLUMNS,
     build_output_rows,
     default_columns,
     format_value,
@@ -53,8 +54,8 @@ def build_table(output_rows: list[dict]) -> tuple[list[str], list[list]]:
 
     Every row has all default columns even when only a failed row is present, so every run's tab
     starts with the same columns in the same order. jsonb does not keep key order, which is why the
-    order comes from format_output.default_columns, not from the row dicts. The match run's columns
-    follow the defaults in the order of MATCH_COLUMNS, so a whole match run reads the same way every
+    order comes from format_output.default_columns, not from the row dicts. The columns of the general
+    campaign and the match run's follow the defaults in the order of SPEC_COLUMNS and MATCH_COLUMNS, so a whole match run reads the same way every
     time; every other extra is sorted by name after them.
     """
 
@@ -65,7 +66,7 @@ def build_table(output_rows: list[dict]) -> tuple[list[str], list[list]]:
     present = set()
     for output_row in output_rows:
         present.update(output_row.keys())
-    for column in MATCH_COLUMNS:
+    for column in SPEC_COLUMNS + MATCH_COLUMNS:
         if column in present and column not in header:
             header.append(column)
 

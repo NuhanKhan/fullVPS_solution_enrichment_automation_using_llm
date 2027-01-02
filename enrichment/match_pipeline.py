@@ -32,6 +32,7 @@ from enrichment.config import (
     NON_PDF_HOSTS,
     OPENROUTER_API_KEY,
     SCREENED_EXPERTS_KEY,
+    SCREENED_SPECIALTY_KEY,
 )
 from enrichment.decisions import get_decisions_session
 from enrichment.expert_profiles import DEFAULT_PROFILES_PATH, load_profiles
@@ -39,7 +40,7 @@ from enrichment.fit_field import fit_is_missing
 from enrichment.hubspot_profiles import pool_profiles
 from enrichment.jev_match import JevEngine, jev_version, load_jev_question
 from enrichment.job_queue import add_jobs, create_run, queued_jobs, requeue_working
-from enrichment.match_row import process_match_row, written_from_reading
+from enrichment.match_row import NO_EXPERT, process_match_row, written_from_reading
 from enrichment.pipeline import (
     cleared_run_error,
     load_prompts,
@@ -49,7 +50,7 @@ from enrichment.pipeline import (
 from enrichment.reader import load_reader_prompt, reader_version
 from enrichment.run_lock import acquire_run_lock, release_run_lock
 from enrichment.run_plan import is_non_pdf_link, lookup_still_owed
-from enrichment.screening_staff import load_covered_experts
+from enrichment.screening_staff import load_screened_cases
 from enrichment.screening_store import load_usable_experts
 from enrichment.store import (
     load_extracts_of_urls,
@@ -144,7 +145,7 @@ def load_hubspot_setup(pool: ConnectionPool,
     profiles, from_reading = pool_profiles(experts, setup["profiles"])
     prompts_by_expert = dict(setup["prompts_by_expert"])
     shared = next(iter(prompts_by_expert.values()))
-    for name in from_reading:
+    for name in [*from_reading, NO_EXPERT]:
         prompts_by_expert[name] = {
             "from_reading": True,
             "lookup_system": shared["lookup_system"],
@@ -170,24 +171,28 @@ def load_setup_for(pool: ConnectionPool, screened: str | None,
     return load_match_setup(profiles_path)
 
 
-def keep_screened(pool: ConnectionPool, category: str, selected: list[dict],
-                  decision: str) -> tuple[list[dict] | None, str | None]:
-    """Only the rows whose case the screening gave this decision and one of our experts covers.
+def keep_screened(pool: ConnectionPool, category: str, selected: list[dict], decision: str,
+                  cases: str) -> tuple[list[dict] | None, str | None]:
+    """Only the rows whose case the screening gave this decision, by whether an expert of ours covers it.
 
-    Each row kept carries those experts, so the matchmaker knows them whenever the row is worked on.
+    cases is "covered", "uncovered" or "all". Each row kept carries the experts who cover it and the
+    expert it needs, so both are known whenever the row is worked on.
     """
 
-    covered, error = load_covered_experts(pool, category, decision)
+    screened, error = load_screened_cases(pool, category, decision)
     if error:
         return (None, error)
     kept = []
     for row in selected:
-        experts = covered.get(str(row.get("Radar Link", "")).strip())
-        if experts:
-            kept.append({**row, SCREENED_EXPERTS_KEY: experts})
+        case = screened.get(str(row.get("Radar Link", "")).strip())
+        if case is None:
+            continue
+        if cases == "all" or (cases == "covered") == bool(case["experts"]):
+            kept.append({**row, SCREENED_EXPERTS_KEY: case["experts"], SCREENED_SPECIALTY_KEY: case["specialty"]})
+    which = "" if cases == "all" else f"{cases} by our experts"
     if not kept:
-        return (None, f"match: no screened {decision} case of {category} in this tab is covered by an expert")
-    logging.info(f"screened {category}: {len(kept)} of {len(selected)} rows are {decision} and covered")
+        return (None, f"match: no screened {decision} case of {category} in this tab is {which or 'there'}")
+    logging.info(f"screened {category}: {len(kept)} of {len(selected)} rows are {decision} and {cases}")
     return (kept, None)
 
 
@@ -416,7 +421,8 @@ def run_match_pipeline(pool: ConnectionPool, service, mistral_client, openrouter
                        make_session: Callable[[], object] = get_decisions_session,
                        home_expert: str | None = None,
                        screened: str | None = None,
-                       screened_decision: str = "PRIORITY"
+                       screened_decision: str = "PRIORITY",
+                       screened_cases: str = "covered"
                        ) -> tuple[dict | None, str | None]:
     """Read a whole tab, plan it, queue the first row of each link, and run every complaint.
 
@@ -424,8 +430,9 @@ def run_match_pipeline(pool: ConnectionPool, service, mistral_client, openrouter
     before a client or a session is built. prompt_change is "stop", "redo" or "keep", as in an
     expert run. Rows with a link an earlier row already had are left out and counted in the run's
     settings. home_expert, the expert whose file this is, is always asked and is stored on the run.
-    screened, a screening category, keeps the cases with screened_decision (PRIORITY or REVIEW) one of
-    our experts covers and matches them with the HubSpot experts; both are stored on the run too.
+    screened, a screening category, keeps the cases with screened_decision (PRIORITY or REVIEW) that one
+    of our experts covers (screened_cases "covered"), that none covers ("uncovered"), or both ("all"),
+    and matches them with the HubSpot experts; all three are stored on the run too.
     Returns (summary, None) or (None, error).
     """
 
@@ -447,7 +454,7 @@ def run_match_pipeline(pool: ConnectionPool, service, mistral_client, openrouter
     input_tab = prepared["input_tab"]
     selected = prepared["selected"]
     if screened:
-        selected, error = keep_screened(pool, screened, selected, screened_decision)
+        selected, error = keep_screened(pool, screened, selected, screened_decision, screened_cases)
         if error:
             return (None, error)
         if limit is not None:
@@ -501,6 +508,7 @@ def run_match_pipeline(pool: ConnectionPool, service, mistral_client, openrouter
         "home_expert": home_expert,
         "screened": screened,
         "screened_decision": screened_decision if screened else None,
+        "screened_cases": screened_cases if screened else None,
     }
     run_id, error = create_run(pool, sheet_id, input_tab, output_tab, MATCH_RUN_EXPERT, settings)
     if error:

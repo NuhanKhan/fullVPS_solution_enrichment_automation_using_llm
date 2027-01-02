@@ -1446,6 +1446,126 @@ class TestWholeReadingRows(MatchRowTestCase):
         self.assertEqual(len(self.rows_of("SELECT url FROM reading_lookups")), 2)
 
 
+SPEC = {"case_name_spec": "A v. B", "expert_specialty_spec": "an air quality engineer",
+        "expert_specialty_spec_no_article": "air quality engineer"}
+
+
+class TestSpecCase(MatchRowTestCase):
+    """A screened case none of our experts suits gets the three columns, and contacts of its own."""
+
+    NAMED = "Tox One"
+    def setUp(self):
+        super().setUp()
+        from_reading = {**prompts_for(MEDILEX), "from_reading": True}
+        self.prompts = {**PROMPTS_BY_EXPERT, self.NAMED: from_reading, "": from_reading}
+        self.specialty = "air quality engineer"
+
+    def row(self) -> dict:
+        return {**super().row(), "screened_specialty": self.specialty, "Case Name": "Sheet Name v. B"}
+
+    def prediction(self, expert: str, fit: str = "possible_fit") -> dict:
+        return {"expert": expert, "fit": fit, "confidence": 80, "reason": "", "apart": False}
+
+    def run_case(self, *predictions: dict, **kwargs) -> tuple[list[dict], float]:
+        return self.process(engine=FakeEngine(predictions=list(predictions)), prompts=self.prompts, **kwargs)
+
+    def spec_of(self, output_row: dict) -> dict:
+        return {column: output_row.get(column) for column in SPEC}
+
+    def check_spec(self, rows: list[dict], wanted: dict | None) -> None:
+        for output_row in rows:
+            found = self.spec_of(output_row)
+            if wanted is None:
+                self.assertEqual(set(found.values()) - {None, ""}, set())
+            else:
+                self.assertEqual(found, wanted)
+
+    def test_a_case_nobody_fits_has_the_columns_and_its_missing_emails_are_looked_up(self):
+        openrouter = self.client()
+
+        rows, cost = self.run_case(openrouter=openrouter)
+
+        self.check_spec(rows, SPEC)
+        self.assertEqual([(row["expert"], row["match_rank"]) for row in rows], [("", "none"), ("", "none")])
+        self.assertEqual([row["attorney_email"] for row in rows], ["ana@example-firm.test", "bo@ruizlaw.com"])
+        self.assertEqual([row["attorney_side"] for row in rows], ["plaintiff", "defendant"])
+        self.assertEqual(rows[0]["reader_summary"], SECRET_SUMMARY)
+        self.assertEqual(openrouter.completions.lookup_calls, 1)
+        self.assertAlmostEqual(cost, READ_COST + MATCH_COST + LOOKUP_COST)
+
+    def test_the_lookup_switch_and_saved_lookups_count_here_too(self):
+        off = self.client()
+        self.run_case(openrouter=off, lookup_enabled=False)
+        self.assertEqual(off.completions.lookup_calls, 0)
+        self.run_case(openrouter=self.client())
+        again = self.client()
+        rows, _cost = self.run_case(openrouter=again)
+        self.assertEqual(again.completions.lookup_calls, 0)
+        self.assertEqual(rows[1]["attorney_email"], "bo@ruizlaw.com")
+
+    def test_a_case_without_a_specialty_stays_as_it_was(self):
+        self.specialty = ""
+        openrouter = self.client()
+
+        rows, _cost = self.run_case(openrouter=openrouter)
+
+        self.check_spec(rows, None)
+        self.assertEqual(openrouter.completions.lookup_calls, 0)
+
+    def test_a_possible_match_without_a_specialty_stays_as_it_was(self):
+        self.specialty = ""
+        rows, _cost = self.run_case(self.prediction(self.NAMED))
+        self.check_spec(rows, None)
+
+    def test_a_possible_match_by_title_is_no_suitable_expert(self):
+        rows, _cost = self.run_case(self.prediction(self.NAMED))
+
+        self.assertEqual({row["expert"] for row in rows}, {self.NAMED})
+        self.check_spec(rows, SPEC)
+
+    def test_a_strong_match_or_a_fit_by_a_prompt_leaves_them_blank(self):
+        for prediction in (self.prediction(self.NAMED, "strong_fit"), self.prediction(EXPERT_A)):
+            with self.subTest(expert=prediction["expert"]):
+                rows, _cost = self.run_case(prediction, self.prediction(MEDILEX))
+                self.check_spec(rows, None)
+
+    def test_when_every_prompt_says_no_the_contacts_come_from_the_reading(self):
+        openrouter = self.client(default_extract={**EXTRACT_REPLY, "expert_fit": "not_fit"})
+
+        rows, cost = self.run_case(self.prediction(EXPERT_A, "strong_fit"), openrouter=openrouter)
+
+        self.assertAlmostEqual(cost, READ_COST + MATCH_COST + EXTRACT_COST + LOOKUP_COST)
+        self.assertEqual([(row["expert"], row["attorney_email"]) for row in rows],
+                         [(EXPERT_A, "bo@example.com"), ("", "ana@example-firm.test"), ("", "bo@ruizlaw.com")])
+        self.check_spec(rows, SPEC)
+        self.assertEqual(rows[2]["match_rank"], "none")
+
+    def test_a_no_beside_a_possible_match_by_title_adds_no_second_set_of_contacts(self):
+        openrouter = self.client(default_extract={**EXTRACT_REPLY, "expert_fit": "not_fit"})
+
+        rows, _cost = self.run_case(self.prediction(EXPERT_A), self.prediction(self.NAMED), openrouter=openrouter)
+
+        self.assertEqual({row["expert"] for row in rows}, {EXPERT_A, self.NAMED})
+        self.check_spec(rows, SPEC)
+
+    def test_a_failed_expert_leaves_the_case_open(self):
+        failing = self.client(default_extract={"attorneys": "nothing"})
+        rows, _cost = self.run_case(self.prediction(EXPERT_A), self.prediction(self.NAMED), openrouter=failing)
+        self.check_spec(rows, None)
+
+    def test_a_failed_match_leaves_the_case_open(self):
+        rows, _cost = self.process(engine=FakeEngine(error="decisions: HTTP 500"), prompts=self.prompts)
+        self.assertEqual(rows[0]["extract_error"], "match: decisions: HTTP 500")
+        self.check_spec(rows, None)
+
+    def test_without_a_readers_case_name_the_sheets_name_is_used(self):
+        openrouter = self.client(reading_reply={**READING, "case_name_short": None})
+
+        rows, _cost = self.run_case(openrouter=openrouter)
+
+        self.assertEqual(rows[0]["case_name_spec"], "Sheet Name v. B")
+
+
 @unittest.skipUnless(TEST_DATABASE_URL, "TEST_DATABASE_URL is not set")
 class TestWholeMatchRow(MatchRowTestCase):
     """The whole row with real store, reader and engine, and only the outside calls replaced."""

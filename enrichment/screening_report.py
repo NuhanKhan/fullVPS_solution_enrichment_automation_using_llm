@@ -3,6 +3,7 @@
 import json
 
 from enrichment.config import COMPLAINT_LINK_COLUMN
+from enrichment.format_output import SPEC_COLUMNS
 from enrichment.screening_experts import (
     MAX_EXPERTS_SHOWN,
     expert_cell,
@@ -10,6 +11,7 @@ from enrichment.screening_experts import (
     recruit_text,
 )
 from enrichment.screening_text import plain, specialty_group
+from enrichment.spec_fields import screened_specialty, spec_values
 
 HELD = "HELD FOR REVIEW"
 DECISION_ORDER = ("PRIORITY", "REVIEW", HELD, "SKIP")
@@ -30,7 +32,7 @@ SHORTLIST_COLUMNS = [
 ]
 MISSING_COLUMNS = [
     "case_name", "recruit_for", "why_nobody", "question", "summary", "claims", "radar_link", "complaint_link",
-    "sheet_row",
+    "sheet_row", *SPEC_COLUMNS,
 ]
 # With --experts: the expert next to the case name, and next to the number of cases
 EXPERT_CASE_COLUMNS = [*CASE_COLUMNS[:2], "expert", "second_expert", *CASE_COLUMNS[2:]]
@@ -154,6 +156,7 @@ def missing_rows(entries: list[dict], staff: dict) -> list[dict]:
             "radar_link": entry["radar_link"],
             "complaint_link": source.get(COMPLAINT_LINK_COLUMN) or "",
             "sheet_row": source.get("row_index") or "",
+            **spec_values(screened_specialty(entry["result"], staff["groups"]), None, source.get("Case Name")),
         })
     return rows
 

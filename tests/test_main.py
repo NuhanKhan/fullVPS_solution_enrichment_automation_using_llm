@@ -565,9 +565,19 @@ class TestMatchOption(unittest.TestCase):
             with self.subTest(argv=argv), self.assertRaises(SystemExit):
                 self.parse(argv)
 
+    def test_screened_cases_needs_screened(self):
+        base = ["--link", self.SHEET_LINK, "--max-cost", "5", "--match"]
+        screened = base + ["--screened", "consumer_claims"]
+        self.assertEqual(self.parse(screened).screened_cases, "covered")
+        for choice in ("covered", "uncovered", "all"):
+            self.assertEqual(self.parse(screened + ["--screened-cases", choice]).screened_cases, choice)
+        for argv in (screened + ["--screened-cases", "some"], base + ["--screened-cases", "uncovered"]):
+            with self.subTest(argv=argv), self.assertRaises(SystemExit):
+                self.parse(argv)
+
     def test_screened_reaches_the_match_run(self):
         argv = ["main.py", "--match", "--link", self.SHEET_LINK, "--dry-run", "--screened", "consumer_claims",
-                "--screened-decision", "REVIEW"]
+                "--screened-decision", "REVIEW", "--screened-cases", "uncovered"]
         pool = SimpleNamespace(close=lambda: None)
 
         with patch("sys.argv", argv), \
@@ -578,6 +588,7 @@ class TestMatchOption(unittest.TestCase):
 
         self.assertEqual(match.call_args.kwargs["screened"], "consumer_claims")
         self.assertEqual(match.call_args.kwargs["screened_decision"], "REVIEW")
+        self.assertEqual(match.call_args.kwargs["screened_cases"], "uncovered")
 
     def test_rows_is_not_a_match_option(self):
         with self.assertRaises(SystemExit):

@@ -4,6 +4,7 @@ import tempfile
 import unittest
 
 from enrichment.config import SCREENING_CATEGORIES, SPECIALTY_GROUPS_PATH
+from enrichment.format_output import SPEC_COLUMNS
 from enrichment.screening_experts import find_experts
 from enrichment.screening_report import (
     CASE_COLUMNS,
@@ -372,6 +373,16 @@ class TestExpertColumns(unittest.TestCase):
                                    secondary=expert("Wage and hour expert", "q"))], STAFF)
 
         self.assertEqual(rows[0]["recruit_for"], "Wage-and-hour damages analyst")
+
+    def test_missing_rows_have_the_three_columns_of_the_general_campaign(self):
+        found = entry(1, primary=expert("Payroll/wage-and-hour damages analyst", "q"), secondary=expert("Archaeologist", "q"))
+        found["row"]["Case Name"] = "Roe v. Acme Tools, Inc."
+
+        rows = missing_rows([found], STAFF)
+
+        self.assertEqual(MISSING_COLUMNS[-3:], list(SPEC_COLUMNS))
+        self.assertEqual([rows[0][column] for column in SPEC_COLUMNS],
+                         ["Roe v. Acme Tools", "a wage-and-hour damages analyst", "wage-and-hour damages analyst"])
 
 
 if __name__ == "__main__":

@@ -22,7 +22,12 @@ from enrichment.export import (
     table_text,
     table_to_csv,
 )
-from enrichment.format_output import MATCH_COLUMNS, build_output_rows, default_columns
+from enrichment.format_output import (
+    MATCH_COLUMNS,
+    SPEC_COLUMNS,
+    build_output_rows,
+    default_columns,
+)
 from enrichment.job_queue import add_jobs, claim_job, create_run, finish_job, get_run
 from enrichment.lookup_rules import DEFAULT_RULE
 
@@ -773,6 +778,13 @@ class TestMatchTable(unittest.TestCase):
         self.assertEqual(header, default_columns() + [
             "match_rank", "match_fit", "matched_experts", "attorney_side",
         ])
+
+    def test_the_spec_columns_stand_between_the_defaults_and_the_match_columns(self):
+        header, rows = build_table([{"match_rank": 1, "expert_specialty_spec_no_article": "chemist", "a_field": 1,
+                                     "expert_specialty_spec": "a chemist", "case_name_spec": "A v. B"}])
+
+        self.assertEqual(header, default_columns() + list(SPEC_COLUMNS) + ["match_rank", "a_field"])
+        self.assertEqual(rows[0][len(default_columns()):], ["A v. B", "a chemist", "chemist", 1, 1])
 
     def test_header_of_a_normal_run_is_unchanged(self):
         extract = {"attorneys": [{"first_name": "A", "last_name": "B"}], "case_name_short": "A v B"}

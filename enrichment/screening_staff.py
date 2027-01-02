@@ -6,9 +6,14 @@ from psycopg_pool import ConnectionPool
 
 from enrichment.config import EXPERT_TITLES_PATH, SPECIALTY_GROUPS_PATH
 from enrichment.screening_experts import load_title_rules
-from enrichment.screening_report import covered_experts, load_groups
+from enrichment.screening_report import (
+    covered_experts,
+    entry_decision,
+    load_groups,
+)
 from enrichment.screening_run import load_screening_prompts
 from enrichment.screening_store import load_screenings, load_usable_experts
+from enrichment.spec_fields import screened_specialty
 
 
 def load_staff(pool: ConnectionPool, groups: list[dict]) -> tuple[dict | None, str | None]:
@@ -26,11 +31,12 @@ def load_staff(pool: ConnectionPool, groups: list[dict]) -> tuple[dict | None, s
     return {"rules": rules, "groups": groups, "experts": experts}, None
 
 
-def load_covered_experts(pool: ConnectionPool, category: str,
-                         decision: str = "PRIORITY") -> tuple[dict | None, str | None]:
-    """{radar link: experts} of a category's cases with this decision that one of our experts covers.
+def load_screened_cases(pool: ConnectionPool, category: str,
+                        decision: str = "PRIORITY") -> tuple[dict | None, str | None]:
+    """{radar link: {"experts", "specialty"}} of a category's cases with this decision.
 
-    An expert is given as the matchmaker knows them: the prompt keys if there are any, else the name.
+    The experts are those of ours who cover the case, as the matchmaker knows them: the prompt keys if
+    there are any, else the name. The specialty is the expert the case needs, whether we have one or not.
     """
 
     prompts, error = load_screening_prompts(category)
@@ -51,10 +57,13 @@ def load_covered_experts(pool: ConnectionPool, category: str,
     for expert in staff["experts"]:
         if expert["prompts"]:
             keys_by_name[expert["name"]] = expert["prompts"]
-    covered = {}
-    for link, names in covered_experts(current, staff, decision).items():
+    covered = covered_experts(current, staff, decision)
+    cases = {}
+    for entry in current:
+        if entry_decision(entry) != decision:
+            continue
         keys = []
-        for name in names:
+        for name in covered.get(entry["radar_link"], []):
             keys.extend(keys_by_name.get(name, [name]))
-        covered[link] = keys
-    return covered, None
+        cases[entry["radar_link"]] = {"experts": keys, "specialty": screened_specialty(entry["result"], groups)}
+    return cases, None

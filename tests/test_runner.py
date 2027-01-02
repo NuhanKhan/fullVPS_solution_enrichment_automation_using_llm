@@ -10,6 +10,7 @@ from unittest.mock import patch
 from psycopg_pool import ConnectionPool
 
 from enrichment.db import apply_schema
+from enrichment.format_output import SPEC_COLUMNS
 from enrichment.job_queue import (
     add_jobs,
     claim_job,
@@ -248,6 +249,13 @@ class RunWorkersTestCase(unittest.TestCase):
 
 @unittest.skipUnless(TEST_DATABASE_URL, "TEST_DATABASE_URL is not set")
 class TestRunWorkers(RunWorkersTestCase):
+
+    def test_every_finished_row_has_the_three_spec_columns_even_when_they_are_blank(self):
+        run_id, _summary, error = self.run_rows(make_rows(1), 1, FakeOpenRouter())
+
+        self.assertIsNone(error)
+        output, _error = run_output(self.pool, run_id)
+        self.assertEqual([output[0][column] for column in SPEC_COLUMNS], ["", "", ""])
 
     def test_twenty_rows_with_five_workers_are_each_processed_once(self):
         rows = make_rows(20)

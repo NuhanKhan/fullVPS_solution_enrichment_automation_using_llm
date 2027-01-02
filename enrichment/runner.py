@@ -18,6 +18,7 @@ from enrichment.job_queue import (
     run_progress,
 )
 from enrichment.run_lock import acquire_run_lock, release_run_lock
+from enrichment.spec_fields import add_blank_spec_columns
 from enrichment.steps import StepRecorder
 
 PROGRESS_EVERY_JOBS = 25
@@ -198,6 +199,7 @@ def run_workers(pool: ConnectionPool, mistral_client: Mistral, openrouter_client
                         output_rows, cost = row_worker(job["input_row"], recorder, job.get("no_ocr", False))
                     else:
                         output_rows, cost = row_worker(job["input_row"], recorder)
+                    add_blank_spec_columns(output_rows)
                 # One buggy row must not stop the other workers.
                 except Exception:
                     logging.exception(f"row {row_index}: worker failed: {job['input_row']}")

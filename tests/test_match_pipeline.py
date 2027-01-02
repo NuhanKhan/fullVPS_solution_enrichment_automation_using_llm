@@ -913,6 +913,61 @@ class TestScreenedRun(MatchPipelineTestCase):
         run, _error = get_run(self.pool, summary["run_id"])
         self.assertEqual(run["settings"]["screened_decision"], "PRIORITY")
 
+    def test_the_uncovered_cases_run_on_their_own_when_asked_for(self):
+        with self.assertLogs(level="INFO") as logs:
+            summary, error = self.run_screened(screened_cases="uncovered")
+
+        self.assertIsNone(error)
+        rows = self.job_rows(summary["run_id"])
+        self.assertEqual({row["pdf_url"] for row in rows}, {URL_B})
+        run, _error = get_run(self.pool, summary["run_id"])
+        self.assertEqual(run["settings"]["screened_cases"], "uncovered")
+        self.assertTrue(any("1 of 4 rows are PRIORITY and uncovered" in line for line in logs.output))
+
+    def test_all_runs_both_kinds_and_covered_stays_the_default(self):
+        both, error = self.run_screened(dry_run=True, screened_cases="all")
+        self.assertIsNone(error)
+        self.assertEqual(both["complaints"], 2)
+        prompts, _error = load_screening_prompts(self.CATEGORY)
+        self.save_screening("r3", "Archaeologist", prompts["version"], "REVIEW")
+        for cases, complaints in (("all", 2), ("uncovered", 1)):
+            other, error = self.run_screened(dry_run=True, screened_cases=cases)
+            self.assertIsNone(error)
+            self.assertEqual(other["complaints"], complaints)
+        summary, error = self.run_screened()
+        self.assertIsNone(error)
+        run, _error = get_run(self.pool, summary["run_id"])
+        self.assertEqual(run["settings"]["screened_cases"], "covered")
+
+    def test_an_uncovered_case_nobody_fits_has_the_expert_it_needs_and_its_contacts(self):
+        self.high_for[URL_B] = []
+        openrouter = FakeOpenRouter()
+        with patch.dict(READING["attorneys"][0], {"email": None}):
+            summary, error = self.run_screened(openrouter=openrouter, lookup_enabled=True, screened_cases="uncovered")
+
+        self.assertIsNone(error)
+        rows = self.job_rows(summary["run_id"])
+        self.assertEqual([(row["expert"], row["attorney_email"]) for row in rows], [("", "bo@ruizlaw.com")])
+        self.assertEqual((rows[0]["case_name_spec"], rows[0]["expert_specialty_spec"],
+                          rows[0]["expert_specialty_spec_no_article"]), ("A v. B", "an archaeologist", "archaeologist"))
+
+    def test_a_strong_match_on_an_uncovered_case_is_an_expert_found(self):
+        summary, error = self.run_screened(screened_cases="uncovered")
+
+        self.assertIsNone(error)
+        rows = self.job_rows(summary["run_id"])
+        self.assertEqual({(row["expert"], row["match_fit"]) for row in rows}, {("Tox One", "strong_fit")})
+        self.assertEqual({row["expert_specialty_spec"] for row in rows}, {""})
+
+    def test_no_uncovered_case_is_an_error_that_says_so(self):
+        with self.pool.connection() as conn:
+            conn.execute("DELETE FROM screenings WHERE radar_link = 'r2'")
+
+        summary, error = self.run_screened(screened_cases="uncovered")
+
+        self.assertIsNone(summary)
+        self.assertIn("is uncovered by our experts", error)
+
     def test_no_review_case_is_an_error_that_names_the_decision(self):
         summary, error = self.run_screened(screened_decision="REVIEW")
 

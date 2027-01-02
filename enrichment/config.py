@@ -198,6 +198,8 @@ ESTIMATED_COST_PER_JEV_MATCH = 0.0006
 HUBSPOT_FIT_THRESHOLD = 0.5
 # The key under which a queued row carries the experts its screening named.
 SCREENED_EXPERTS_KEY = "screened_experts"
+# The expert the case needs, in the words of an email, for the cases none of our experts suits
+SCREENED_SPECIALTY_KEY = "screened_specialty"
 ESTIMATED_COST_PER_HUBSPOT_MATCH = 0.004
 
 # The user chooses which providers may answer, and a change needs a look at their location and

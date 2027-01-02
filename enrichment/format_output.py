@@ -52,6 +52,10 @@ MATCH_COLUMNS = (
     "attorney_side",
 )
 
+# For the client's campaign of cases none of our experts suits: every new run has them, blank for any
+# other case. They come right after the default columns.
+SPEC_COLUMNS = ("case_name_spec", "expert_specialty_spec", "expert_specialty_spec_no_article")
+
 
 def default_columns() -> list[str]:
     """Every output column a run has, in its fixed order, before any expert-specific extra."""

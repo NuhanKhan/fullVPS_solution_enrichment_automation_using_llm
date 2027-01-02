@@ -8,12 +8,14 @@ from enrichment.config import (
     ESTIMATED_COST_PER_READING,
     MATCH_FROM_READING,
     SCREENED_EXPERTS_KEY,
+    SCREENED_SPECIALTY_KEY,
 )
 from enrichment.email_lookup import fill_missing_emails, known_from_saved, name_key
 from enrichment.format_output import build_output_rows, format_value
 from enrichment.pipeline import get_text, process_row
 from enrichment.reader import read_case
 from enrichment.reading_extract import extract_from_reading
+from enrichment.spec_fields import no_suitable_expert, spec_values
 from enrichment.steps import NO_STEPS, elapsed_ms, now_utc
 from enrichment.store import (
     load_extracts_of_url,
@@ -31,6 +33,8 @@ READING_ROW_FIELDS = ("plaintiff_firm", "case_name_short", "claim_amount", "summ
 # Rank labels for an apart expert and for a row that no expert fits.
 RANK_APART = "apart"
 RANK_NONE = "none"
+# The key of the rows that belong to no expert, and of the lookup prompts they use
+NO_EXPERT = ""
 # The expert whose file the complaint came from, asked although the matchmaker did not choose it.
 RANK_HOME = "home"
 
@@ -439,6 +443,22 @@ def ask_expert(pool, mistral_client, openrouter_client, prompts_by_expert: dict,
     )
 
 
+def contact_rows(pool, openrouter_client, prompts: dict, row: dict, reading: dict, source: str | None,
+                 lookup_enabled: bool, known: dict, steps, month: MonthBudget | None,
+                 percent, matched: str) -> tuple[list[dict], float]:
+    """The reading's attorneys, with missing emails looked up, for a case none of our experts suits."""
+
+    rows, cost = from_reading_rows(pool, openrouter_client, NO_EXPERT, prompts, row, reading, source,
+                                   lookup_enabled, known, steps, month=month)
+    return add_match_columns(rows, RANK_NONE, "", percent, matched, reading.get("summary")), cost
+
+
+def fill_spec_columns(output_rows: list[dict], row: dict, reading: dict) -> None:
+    values = spec_values(row[SCREENED_SPECIALTY_KEY], reading.get("case_name_short"), row.get("Case Name"))
+    for output_row in output_rows:
+        output_row.update(values)
+
+
 def process_match_row(pool, mistral_client, openrouter_client, engine, reader, prompts_by_expert,
                       row: dict, lookup_enabled: bool, redo_changed: bool,
                       steps=NO_STEPS, month: MonthBudget | None = None,
@@ -453,6 +473,9 @@ def process_match_row(pool, mistral_client, openrouter_client, engine, reader, p
     home_expert is the expert whose file the complaint came from. Whenever the text could be read,
     it is asked too, with its own rank if the matchmaker ranked it, else the rank home; when nobody
     fits, its rows take the place of the reading's.
+
+    A row with a screened specialty is a case that needs an expert. When none of ours suits it, its
+    rows say which expert to look for, and hold the contacts for the client's general campaign.
     Returns (output rows, dollars spent on this complaint).
     """
 
@@ -517,6 +540,13 @@ def process_match_row(pool, mistral_client, openrouter_client, engine, reader, p
             cost += home_cost
             return add_match_columns(home_rows, RANK_HOME, "", "", matched, reading.get("summary")), cost
         logging.info(f"row {row_index}: no expert fits, the reading's attorneys are kept")
+        if row.get(SCREENED_SPECIALTY_KEY):
+            output_rows, contact_cost = contact_rows(
+                pool, openrouter_client, prompts_by_expert.get(NO_EXPERT), row, reading, source, lookup_enabled,
+                saved_lookups(pool, row_index, url), steps, month, percent, matched,
+            )
+            fill_spec_columns(output_rows, row, reading)
+            return output_rows, cost + contact_cost
         return reading_rows(row, reading, source, percent=percent, matched=matched), cost
 
     ranks = rank_map(predictions)
@@ -540,6 +570,18 @@ def process_match_row(pool, mistral_client, openrouter_client, engine, reader, p
             add_match_columns(expert_rows, ranks[expert], entry["fit"], entry["confidence"], matched,
                               reading.get("summary"))
         output_rows.extend(expert_rows)
+
+    if row.get(SCREENED_SPECIALTY_KEY) and no_suitable_expert(output_rows, prompts_by_expert):
+        only_noes = not any(written_from_reading(output_row["expert"], prompts_by_expert.get(output_row["expert"]))
+                            for output_row in output_rows)
+        if only_noes:
+            contacts, contact_cost = contact_rows(
+                pool, openrouter_client, prompts_by_expert.get(NO_EXPERT), row, reading, source, lookup_enabled,
+                known, steps, month, "", matched,
+            )
+            cost += contact_cost
+            output_rows.extend(contacts)
+        fill_spec_columns(output_rows, row, reading)
 
     logging.info(f"row {row_index}: {len(predictions)} experts fit, {len(output_rows)} rows, "
                  f"cost ${cost:.4f}")
